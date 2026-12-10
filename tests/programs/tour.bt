@@ -1,0 +1,30 @@
+// A short tour of BackTape. Run it with: bt run examples/tour.bt
+
+limit := $ 10 * 1000                          // $  = computed at compile time
+
+total := [<                                   // [< = start a rewind block
+    nums    := each n in 0..limit -> n % 100  // each = runs on all cores
+    squares := each n in nums -> n * n        // when the work is big enough
+    sum squares                               // last value is copied out
+>]                                            // >] = rewind, free everything
+
+print! total
+
+type Song { title: str, plays: int }
+
+fn describe(s: Song) -> str {
+    "{s.title} ({s.plays} plays)"
+}
+
+side := [Song { title: "Hiss", plays: 3 }, Song { title: "Click", plays: 8 }]
+push(side, Song { title: "Whirr", plays: 1 })
+for s in side {
+    print! describe(s)
+}
+
+words := split("press play then press rewind", " ")
+sort words
+print! join(words, " ")
+print! words
+print! side[0]
+print! "pi is about {3.14159265}, half of 7 is {7 / 2} or {7.0 / 2.0}"

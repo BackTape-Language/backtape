@@ -291,7 +291,7 @@ impl Parser {
                 return self.err("expected 'in'");
             }
             let iter = self.iter()?;
-            return Ok(Stmt::For { var, iter, body: self.braces()?, line });
+            return Ok(Stmt::For { var, iter, body: self.braces()? });
         }
         if self.eat_kw("break") {
             return Ok(Stmt::Break(line));

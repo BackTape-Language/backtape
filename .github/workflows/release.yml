@@ -1,0 +1,50 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin, name: bt-macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: bt-macos-x64 }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: bt-linux-x64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: bt-linux-arm64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: bt-windows-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
+        env:
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: tar -czf ${{ matrix.name }}.tar.gz -C target/${{ matrix.target }}/release bt
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path target/${{ matrix.target }}/release/bt.exe -DestinationPath ${{ matrix.name }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.name }}.*
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - run: |
+          (cd assets && sha256sum bt-* > SHA256SUMS)
+          dist/manifests.sh "${GITHUB_REF_NAME#v}" assets/SHA256SUMS manifests
+          cp manifests/backtape.rb manifests/backtape.json assets/
+      - run: gh release create "$GITHUB_REF_NAME" assets/* --title "$GITHUB_REF_NAME" --notes "See the README for install commands."
+        env:
+          GH_TOKEN: ${{ github.token }}

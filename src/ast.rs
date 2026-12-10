@@ -116,7 +116,7 @@ pub enum Stmt {
     Assign { target: Expr, op: Option<BinOp>, value: Expr, line: u32 },
     Expr(Expr),
     While { cond: Expr, body: Vec<Stmt> },
-    For { var: String, iter: Iter, body: Vec<Stmt>, line: u32 },
+    For { var: String, iter: Iter, body: Vec<Stmt> },
     Break(u32),
     Continue(u32),
     Return(Option<Expr>, u32),

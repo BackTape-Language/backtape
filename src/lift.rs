@@ -43,13 +43,28 @@ struct Step {
     refers: Option<u64>,
 }
 
+/// What the processor's condition flags currently mean.
+#[derive(Clone, Copy, PartialEq)]
+enum Flags {
+    /// Not known, so nothing may read them.
+    Unknown,
+    /// As if `ca - cb` had just been computed.
+    Int,
+    /// An arm64 logical operation: like comparing with 0, except that carry is clear.
+    Logical,
+    /// An x86 addition or shift: only "zero" and "negative" are meaningful against 0.
+    ZeroSign,
+    Float,
+}
+
 struct Lifter<'a> {
     image: &'a Image,
     base: u64,
     /// Registers that need declaring.
     used: BTreeSet<String>,
-    /// The last comparison was between floating-point numbers.
-    float_flags: bool,
+    flags: Flags,
+    /// First pass, which only looks for the code; conditions are not written yet.
+    scanning: bool,
 }
 
 fn number(v: i64) -> String {
@@ -99,7 +114,7 @@ impl Lifter<'_> {
     }
 
     fn compare(&mut self, a: &str, b: &str, float: bool) -> Vec<String> {
-        self.float_flags = float;
+        self.flags = if float { Flags::Float } else { Flags::Int };
         let (ca, cb) = (self.name("ca".into()), self.name("cb".into()));
         vec![format!("{ca} = {a}"), format!("{cb} = {b}")]
     }
@@ -129,8 +144,16 @@ impl Lifter<'_> {
             "ca == cb", "ca != cb", "not ult(ca, cb)", "ult(ca, cb)", "ca - cb < 0", "ca - cb >= 0", "", "",
             "not ule(ca, cb)", "ule(ca, cb)", "ca >= cb", "ca < cb", "ca > cb", "ca <= cb",
         ];
-        if !self.float_flags {
-            return int.get(code as usize).filter(|c| !c.is_empty()).map(|c| c.to_string());
+        if self.scanning {
+            return Some(String::new());
+        }
+        match self.flags {
+            Flags::Unknown | Flags::ZeroSign => return None,
+            Flags::Logical if matches!(code, 2 | 3 | 8 | 9) => return None,
+            Flags::Int | Flags::Logical => {
+                return int.get(code as usize).filter(|c| !c.is_empty()).map(|c| c.to_string());
+            }
+            Flags::Float => {}
         }
         Some(match code {
             0 => float_test("=="),
@@ -165,7 +188,8 @@ impl Lifter<'_> {
                 // movk keeps the rest of the register
                 _ => {
                     let old = self.x(d);
-                    format!("{old} & {} | {}", number(!(0xFFFFu64 << shift) as i64), number(value as i64))
+                    let keep = !(0xFFFFu64 << shift) & if wide { u64::MAX } else { 0xFFFF_FFFF };
+                    format!("{old} & {} | {}", number(keep as i64), number(value as i64))
                 }
             };
             step.lines = self.set(d, value);
@@ -175,6 +199,9 @@ impl Lifter<'_> {
             let flags = w >> 29 & 1 != 0;
             let left = self.xsp(n);
             let value = plus(&left, if subtract { -imm } else { imm });
+            if flags && !subtract && imm == 0 {
+                return None;
+            }
             if flags {
                 step.lines = self.compare(&left, &number(if subtract { imm } else { -imm }), false);
                 step.lines.extend(self.set(d, value));
@@ -215,10 +242,14 @@ impl Lifter<'_> {
                 (false, _) => format!("{left} - {right}"),
             };
             if !logical && op & 1 != 0 {
-                let other = if op >> 1 != 0 { right.clone() } else { format!("-{right}") };
-                step.lines = self.compare(&left, &other, false);
+                // adds with a register has no exact form as a comparison.
+                if op >> 1 == 0 {
+                    return None;
+                }
+                step.lines = self.compare(&left, &right, false);
             } else if logical && op == 3 {
                 step.lines = self.compare(&value, "0", false);
+                self.flags = Flags::Logical;
             }
             step.lines.extend(self.set(d, value));
         } else if matches!(w & 0xFFC0_0000, 0xD340_0000 | 0x9340_0000) {
@@ -461,7 +492,15 @@ impl Lifter<'_> {
     }
 
     fn x86_condition(&self, code: u8) -> Option<String> {
-        if !self.float_flags {
+        if self.scanning {
+            return Some(String::new());
+        }
+        match self.flags {
+            Flags::Unknown | Flags::Logical => return None,
+            Flags::ZeroSign if !matches!(code, 4 | 5 | 8 | 9) => return None,
+            _ => {}
+        }
+        if self.flags != Flags::Float {
             let c = match code {
                 2 => "ult(ca, cb)",
                 3 => "not ult(ca, cb)",
@@ -513,7 +552,13 @@ impl Lifter<'_> {
             byte = c.byte()?;
         }
         let mut step = Step { len: 0, lines: Vec::new(), flow: Flow::Next, refers: None };
-        // Whether the instruction leaves flags a following jump may read.
+        // 16-bit forms keep the rest of the register; only the ones below handle that.
+        if prefix == 0x66 && !two && !matches!(byte, 0x89 | 0x8B | 0x90) {
+            return None;
+        }
+        // Without a REX byte, byte registers 4 to 7 are ah, ch, dh and bh.
+        let high_byte = |r: u8| rex == 0 && (4..8).contains(&r);
+        // The result the next instruction's flags come from.
         let mut flags_from = None;
 
         match (two, byte) {
@@ -529,6 +574,7 @@ impl Lifter<'_> {
                 };
                 match (byte, o.rm) {
                     (0x8D, Rm::Reg(_)) => return None,
+                    (0x88, _) if high_byte(o.reg) => return None,
                     (0x8D, m) => {
                         if let Rm::Rip(disp) = m {
                             let t = next.wrapping_add(disp as u64);
@@ -537,8 +583,10 @@ impl Lifter<'_> {
                             }
                         }
                         let address = self.address(m, next);
-                        step.lines.push(format!("{reg} = {address}"));
+                        let value = if wide { address } else { format!("{address} & 0xffffffff") };
+                        step.lines.push(format!("{reg} = {value}"));
                     }
+                    (0x8B | 0x89, Rm::Reg(_)) if prefix == 0x66 => return None,
                     (0x8B, Rm::Reg(s)) => {
                         let s = self.r(s);
                         let value = if wide { s } else { format!("{s} & 0xffffffff") };
@@ -585,23 +633,39 @@ impl Lifter<'_> {
                     return None;
                 } else {
                     let sym = ["+", "|", "", "", "&", "-", "^"][op as usize];
+                    self.flags = Flags::Unknown;
+                    // A subtraction sets the flags of the comparison, from the values before it.
+                    if op == 5 && flags_are_read(code, c.pos) {
+                        step.lines = self.compare(&to, &from, false);
+                    } else {
+                        flags_from = Some((to.clone(), if op == 0 { Flags::ZeroSign } else { Flags::Int }));
+                    }
                     step.lines.push(format!("{to} = {to} {sym} {from}"));
-                    flags_from = Some(to);
                 }
             }
             (false, 0x08 | 0x20) => {
                 // or al, cl / and al, cl
                 let o = c.modrm(rex)?;
                 let Rm::Reg(n) = o.rm else { return None };
+                if high_byte(n) || high_byte(o.reg) {
+                    return None;
+                }
                 let (to, from) = (self.r(n), self.r(o.reg));
-                step.lines.push(format!("{to} = {to} {} {from}", if byte == 8 { "|" } else { "&" }));
+                let value = if byte == 8 { format!("{to} | {from} & 0xff") } else { format!("{to} & ({from} | -256)") };
+                step.lines.push(format!("{to} = {value}"));
+                self.flags = Flags::Unknown;
             }
             (false, 0x85) => {
                 let o = c.modrm(rex)?;
                 // `test [rsp], rax` only touches a stack page.
+                self.flags = Flags::Unknown;
                 if let Rm::Reg(n) = o.rm {
                     let (x, y) = (self.r(n), self.r(o.reg));
-                    let value = if x == y { x } else { format!("{x} & {y}") };
+                    let mut value = if x == y { x } else { format!("({x} & {y})") };
+                    if !wide {
+                        // Moves bit 31 to the sign, so zero and negative read the same.
+                        value = format!("{value} << 32");
+                    }
                     step.lines = self.compare(&value, "0", false);
                 }
             }
@@ -616,9 +680,10 @@ impl Lifter<'_> {
                 let ext = o.reg & 7;
                 let to = match o.rm {
                     Rm::Reg(n) => self.r(n),
-                    m if byte == 0xC7 && ext == 0 && wide => {
+                    m if byte == 0xC7 && ext == 0 => {
                         let address = self.address(m, next);
-                        step.lines.push(format!("poke64({address}, {})", number(imm?)));
+                        let size = if wide { 64 } else { 32 };
+                        step.lines.push(format!("poke{size}({address}, {})", number(imm?)));
                         step.len = c.pos as u64;
                         return Some(step);
                     }
@@ -638,8 +703,13 @@ impl Lifter<'_> {
                             if sym.is_empty() {
                                 return None;
                             }
+                            self.flags = Flags::Unknown;
+                            if ext == 5 && flags_are_read(code, c.pos) {
+                                step.lines = self.compare(&to, &v, false);
+                            } else {
+                                flags_from = Some((to.clone(), if ext == 0 { Flags::ZeroSign } else { Flags::Int }));
+                            }
                             step.lines.push(format!("{to} = {to} {sym} {v}"));
-                            flags_from = Some(to);
                         }
                     }
                     _ => {
@@ -654,7 +724,11 @@ impl Lifter<'_> {
                             _ => return None,
                         };
                         step.lines.push(format!("{to} = {value}"));
-                        flags_from = Some(to);
+                        self.flags = Flags::Unknown;
+                        // Shifting by zero leaves the flags alone, so only a known count says anything.
+                        if imm.is_some_and(|v| v & 63 != 0) {
+                            flags_from = Some((to, Flags::ZeroSign));
+                        }
                     }
                 }
             }
@@ -670,6 +744,9 @@ impl Lifter<'_> {
                 let ext = o.reg & 7;
                 if !wide {
                     return None;
+                }
+                if ext != 2 {
+                    self.flags = Flags::Unknown;
                 }
                 if ext == 2 || ext == 3 {
                     step.lines.push(format!("{x} = {}{x}", if ext == 2 { "~" } else { "-" }));
@@ -704,6 +781,7 @@ impl Lifter<'_> {
                 if !wide {
                     return None;
                 }
+                self.flags = Flags::Unknown;
                 let value = imm.map_or_else(|| format!("{to} * {other}"), |v| format!("{other} * {}", number(v)));
                 step.lines.push(format!("{to} = {value}"));
             }
@@ -758,9 +836,13 @@ impl Lifter<'_> {
             (true, 0x90..=0x9F) => {
                 let o = c.modrm(rex)?;
                 let Rm::Reg(n) = o.rm else { return None };
+                if high_byte(n) {
+                    return None;
+                }
                 let condition = self.x86_condition(byte & 15)?;
                 let to = self.r(n);
-                step.lines.push(format!("{to} = {}", choose(&condition)));
+                // setcc writes one byte and keeps the rest.
+                step.lines.push(format!("{to} = {to} & -256 | {}", choose(&condition)));
             }
             (true, 0xB6 | 0xB7) => {
                 let o = c.modrm(rex)?;
@@ -768,6 +850,7 @@ impl Lifter<'_> {
                 let to = self.r(o.reg);
                 let size = if byte == 0xB6 { 8 } else { 16 };
                 let value = match o.rm {
+                    Rm::Reg(n) if size == 8 && high_byte(n) => return None,
                     Rm::Reg(n) => format!("{} & {:#x}", self.r(n), (1u32 << size) - 1),
                     m => format!("peek{size}({})", self.address(m, next)),
                 };
@@ -779,6 +862,10 @@ impl Lifter<'_> {
                 let Rm::Reg(n) = o.rm else { return None };
                 let x = self.r(n);
                 let mask = 1u64 << (bit & 63);
+                self.flags = Flags::Unknown;
+                if !wide {
+                    return None;
+                }
                 match o.reg & 7 {
                     6 => step.lines.push(format!("{x} = {x} & {}", number(!mask as i64))),
                     7 => step.lines.push(format!("{x} = {x} ^ {}", number(mask as i64))),
@@ -790,7 +877,7 @@ impl Lifter<'_> {
                 let (ax, dx) = (self.r(0), self.r(2));
                 step.lines.push(format!("{dx} = {ax} >> 63"));
             }
-            (false, 0x90) => {}
+            (false, 0x90) if rex & 1 == 0 => {}
             (true, 0x1F) => drop(c.modrm(rex)?),
             (false, 0xCC) | (true, 0x0B) => step.flow = Flow::Stop,
             (true, 0x05) => {
@@ -853,10 +940,11 @@ impl Lifter<'_> {
             _ => return None,
         }
         step.len = c.pos as u64;
-        if let Some(value) = flags_from
-            && matches!(code.get(c.pos..c.pos + 2), Some([0x70..=0x7F, _] | [0x0F, 0x80..=0x8F]))
+        if let Some((value, kind)) = flags_from
+            && flags_are_read(code, c.pos)
         {
             step.lines.extend(self.compare(&value, "0", false));
+            self.flags = kind;
         }
         Some(step)
     }
@@ -896,6 +984,16 @@ impl Lifter<'_> {
             format!("cannot translate the instruction at {at:#x} (bytes{bytes}) exactly, so nothing was written")
         })
     }
+}
+
+/// Whether the instruction at `at` is a conditional jump or set.
+fn flags_are_read(code: &[u8], at: usize) -> bool {
+    let rest = code.get(at..).unwrap_or_default();
+    let rest = match rest {
+        [0x40..=0x4F, tail @ ..] => tail,
+        _ => rest,
+    };
+    matches!(rest, [0x70..=0x7F, ..] | [0x0F, 0x80..=0x9F, ..])
 }
 
 fn push(lines: &mut Vec<String>, value: &str) {
@@ -989,7 +1087,7 @@ struct Call {
 
 pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     let base = image.base();
-    let mut lifter = Lifter { image, base, used: BTreeSet::new(), float_flags: false };
+    let mut lifter = Lifter { image, base, used: BTreeSet::new(), flags: Flags::Unknown, scanning: true };
 
     let known = crate::compile::runtime_externs();
     let mut calls = Vec::new();
@@ -1014,20 +1112,13 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     let mut leaders = BTreeSet::from([image.entry]);
     let mut seen: BTreeMap<u64, u64> = BTreeMap::new();
     let mut work = vec![image.entry];
+    let mut jumped_to = BTreeSet::new();
     while let Some(mut at) = work.pop() {
         while !seen.contains_key(&at) {
             if seen.len() >= MAX_INSTRUCTIONS {
                 return Err("the program is too large to translate".into());
             }
-            // Which comparison a jump reads is only known when the code is written out in order.
-            lifter.float_flags = false;
-            let step = match lifter.step(at) {
-                Ok(s) => s,
-                Err(e) => {
-                    lifter.float_flags = true;
-                    lifter.step(at).map_err(|_| e)?
-                }
-            };
+            let step = lifter.step(at)?;
             seen.insert(at, step.len);
             let next = at + step.len;
             let mut visit = |t: u64| {
@@ -1040,10 +1131,16 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
             match step.flow {
                 Flow::Next => {}
                 Flow::Goto(t) => {
+                    jumped_to.insert(t);
                     visit(t);
                     break;
                 }
-                Flow::Branch(_, t) | Flow::Call(t) => {
+                Flow::Branch(_, t) => {
+                    jumped_to.insert(t);
+                    visit(t);
+                    leaders.insert(next);
+                }
+                Flow::Call(t) => {
                     visit(t);
                     leaders.insert(next);
                 }
@@ -1059,7 +1156,7 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     // Write it out.
     let arm = image.arch == Arch::Arm64;
     let mut arms = String::new();
-    lifter.float_flags = false;
+    lifter.scanning = false;
     lifter.used.clear();
     let (link, result) = if arm { (lifter.x(30), lifter.x(0)) } else { (String::new(), lifter.r(0)) };
     let back = |value: &str| plus(&format!("{value} - mem"), base as i64);
@@ -1093,7 +1190,13 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
         arms.push_str("        }\n");
     }
 
+    // Flags carry over only into a block that is reached by running off the end of the one before.
+    let mut falls_into = None;
     for &leader in &leaders {
+        if falls_into != Some(leader) || jumped_to.contains(&leader) {
+            lifter.flags = Flags::Unknown;
+        }
+        falls_into = None;
         let _ = writeln!(arms, "        {leader:#x} => {{");
         let mut at = leader;
         loop {
@@ -1113,6 +1216,9 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
                 out.push(format!("pc = {target}"));
                 out
             };
+            if matches!(step.flow, Flow::Next | Flow::Branch(..)) {
+                falls_into = Some(next);
+            }
             let end = match step.flow {
                 Flow::Next if leaders.contains(&next) => vec![format!("pc = {next:#x}")],
                 Flow::Next => {

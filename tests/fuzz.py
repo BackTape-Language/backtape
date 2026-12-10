@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Differential testing: random programs must print the same under the interpreter, every native
+target this machine can run, and a stripped binary translated back and rebuilt."""
+import os, random, subprocess, sys, tempfile, platform
+
+BT = os.path.abspath(os.environ.get("BT", "target/release/bt"))
+INTS = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]
+CMPS = ["<", "<=", ">", ">=", "==", "!="]
+EDGE = [0, 1, -1, 2, 3, 7, 8, 63, 255, 4095, 4096, 65535, 65536, 2147483647, -2147483648,
+        4294967295, 4294967296, 9223372036854775807, -9223372036854775807, -4095, -4096]
+
+class Gen:
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+
+    def const(self):
+        v = self.r.choice(EDGE) if self.r.random() < 0.4 else self.r.randrange(-1000, 1000)
+        return f"({v})" if v < 0 else str(v)
+
+    def iexpr(self, ints, floats, depth=0):
+        r = self.r
+        if depth > 3 or r.random() < 0.3:
+            return r.choice(ints) if ints and r.random() < 0.75 else self.const()
+        k = r.random()
+        a, b = self.iexpr(ints, floats, depth + 1), self.iexpr(ints, floats, depth + 1)
+        if k < 0.6:
+            op = r.choice(INTS)
+            if op in "/%":
+                b = f"({b} | 1)"
+            if op in ("<<", ">>"):
+                b = f"({b} & 63)"
+            return f"({a} {op} {b})"
+        if k < 0.7:
+            return f"(if {self.cond(ints, floats, depth + 1)} {{ {a} }} else {{ {b} }})"
+        if k < 0.75:
+            return f"{r.choice(['min', 'max'])}({a}, {b})"
+        if k < 0.8:
+            return f"(-{a})"
+        if k < 0.85:
+            return f"int({self.fexpr(ints, floats, depth + 1)})"
+        if k < 0.9:
+            return f"{r.choice(['mulh', 'umulh'])}({a}, {b})"
+        if k < 0.95:
+            return f"{r.choice(['udiv', 'urem'])}({a}, ({b} | 1))"
+        return f"ushr({a}, {b} & 63)"
+
+    def fexpr(self, ints, floats, depth=0):
+        r = self.r
+        if depth > 3 or r.random() < 0.35:
+            if floats and r.random() < 0.7:
+                return r.choice(floats)
+            return r.choice(["0.0", "1.5", "(0.0 - 2.25)", "1.0e18", "1.0e300", "3.0"])
+        k = r.random()
+        a, b = self.fexpr(ints, floats, depth + 1), self.fexpr(ints, floats, depth + 1)
+        if k < 0.65:
+            return f"({a} {r.choice('+-*/')} {b})"
+        if k < 0.75:
+            return f"float({self.iexpr(ints, floats, depth + 1)})"
+        if k < 0.82:
+            return f"sqrt(abs({a}))"
+        if k < 0.9:
+            return f"floor({a})"
+        return f"(-{a})"
+
+    def cond(self, ints, floats, depth=0):
+        r = self.r
+        if r.random() < 0.65:
+            a, b = self.iexpr(ints, floats, depth + 1), self.iexpr(ints, floats, depth + 1)
+        else:
+            a, b = self.fexpr(ints, floats, depth + 1), self.fexpr(ints, floats, depth + 1)
+        c = f"{a} {r.choice(CMPS)} {b}"
+        if depth < 2 and r.random() < 0.2:
+            c = f"{c} {r.choice(['and', 'or'])} {self.cond(ints, floats, depth + 1)}"
+        if r.random() < 0.1:
+            c = f"not ({c})"
+        return c
+
+    def block(self, ints, floats, fns, depth, indent):
+        r, out = self.r, []
+        pad = "    " * indent
+        for _ in range(r.randrange(2, 7)):
+            k = r.random()
+            if k < 0.4 or depth > 2:
+                v = r.choice([x for x in ints if x.startswith("v")])
+                out.append(f"{pad}{v} = {self.iexpr(ints, floats)}")
+            elif k < 0.55:
+                out.append(f"{pad}{r.choice(floats)} = {self.fexpr(ints, floats)}")
+            elif k < 0.65:
+                out.append(f"{pad}if {self.cond(ints, floats)} {{")
+                out += self.block(ints, floats, fns, depth + 1, indent + 1)
+                out.append(f"{pad}}} else {{")
+                out += self.block(ints, floats, fns, depth + 1, indent + 1)
+                out.append(f"{pad}}}")
+            elif k < 0.73:
+                i = f"i{depth}_{indent}_{r.randrange(10**6)}"
+                out.append(f"{pad}for {i} in 0..{r.randrange(1, 8)} {{")
+                out += self.block(ints + [i], floats, fns, depth + 1, indent + 1)
+                out.append(f"{pad}}}")
+            elif k < 0.8 and fns:
+                name, n = r.choice(fns)
+                args = ", ".join(self.iexpr(ints, floats, 2) for _ in range(n))
+                v = r.choice([x for x in ints if x.startswith("v")])
+                out.append(f"{pad}{v} ^= {name}({args})")
+            elif k < 0.88:
+                out.append(f"{pad}xs.push({self.iexpr(ints, floats)})")
+                out.append(f"{pad}{r.choice([x for x in ints if x.startswith('v')])} += xs[udiv({self.iexpr(ints, floats)}, 3) % len(xs)]")
+            elif k < 0.94:
+                keys = r.sample(range(0, 12), r.randrange(1, 8))
+                v = r.choice([x for x in ints if x.startswith("v")])
+                out.append(f"{pad}match {self.iexpr(ints, floats)} & 15 {{")
+                for key in keys:
+                    out.append(f"{pad}    {key} => {v} = {self.iexpr(ints, floats, 2)}")
+                out.append(f"{pad}    else => {v} += 1")
+                out.append(f"{pad}}}")
+            elif self.top:
+                out.append(f'{pad}print! "{{{self.iexpr(ints, floats)}}}"')
+        return out
+
+    def program(self):
+        r, out, fns = self.r, [], []
+        self.top = False  # functions without '!' may not print
+        for f in range(r.randrange(1, 5)):
+            n = r.choice([0, 1, 2, 3, 6, 7, 9, 12])
+            params = [f"p{i}" for i in range(n)]
+            nv, nf = r.randrange(2, 14), r.randrange(1, 6)
+            ints, floats = [f"v{i}" for i in range(nv)] + params, [f"f{i}" for i in range(nf)]
+            out.append(f"fn fun{f}({', '.join(p + ': int' for p in params)}) -> int {{")
+            out += [f"    v{i} := {self.iexpr(params, [], 2)}" for i in range(nv)]
+            out += [f"    f{i} := {self.fexpr(params, [], 2)}" for i in range(nf)]
+            out.append("    xs := [1, 2, 3]")
+            out += self.block(ints, floats, fns, 0, 1)
+            out.append("    " + " + ".join([f"v{i}" for i in range(nv)] + params) + " + " + " + ".join(f"int({x})" for x in floats))
+            out.append("}")
+            fns.append((f"fun{f}", n))
+        self.top = True
+        out.append("xs: [int] := [0]")
+        nv, nf = r.randrange(3, 20), r.randrange(2, 24)
+        ints, floats = [f"v{i}" for i in range(nv)], [f"g{i}" for i in range(nf)]
+        out += [f"v{i} := {self.const()}" for i in range(nv)]
+        out += [f"g{i} := {self.fexpr([], [], 2)}" for i in range(nf)]
+        out += self.block(ints, floats, fns, 0, 0)
+        for name, n in fns:
+            out.append(f"print! {name}({', '.join(self.iexpr(ints, floats, 2) for _ in range(n))})" if n else f"print! {name}()")
+        out.append('print! "' + " ".join("{%s}" % v for v in ints) + '"')
+        out.append('print! "' + " ".join("{int(%s)} {bits(%s) == bits(%s)}" % (g, g, g) for g in floats) + '"')
+        out.append("print! sum(xs)")
+        return "\n".join(out) + "\n"
+
+def run(cmd, cwd):
+    p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=60)
+    return p.returncode, p.stdout, p.stderr
+
+def main():
+    first, count = int(sys.argv[1]) if len(sys.argv) > 1 else 0, int(sys.argv[2]) if len(sys.argv) > 2 else 200
+    host = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
+    cpu = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    targets = [f"{host}-{cpu}"] + (["macos-x64"] if host == "macos" and cpu == "arm64" else [])
+    failures = 0
+    with tempfile.TemporaryDirectory() as d:
+        for seed in range(first, first + count):
+            src = os.path.join(d, "p.bt")
+            open(src, "w").write(Gen(seed).program())
+            want = run([BT, "run", "--interpret", src], d)
+            problems = []
+            if want[0] != 0:
+                problems.append(f"interpreter failed: {want[2][:300]}")
+            for t in targets:
+                exe = os.path.join(d, t)
+                got = run([BT, "build", src, "--target", t, "--strip", "-o", exe], d)
+                if got[0] != 0:
+                    problems.append(f"{t} build: {got[2][:300]}")
+                    continue
+                got = run([exe], d)
+                if got[:2] != want[:2]:
+                    problems.append(f"{t} differs (exit {got[0]}) {got[2][:200]}")
+                back = os.path.join(d, "back.bt")
+                step = run([BT, "decompile", exe, "-o", back], d)
+                if step[0] == 0:
+                    step = run([BT, "build", back, "--target", t, "-o", exe + "2"], d)
+                if step[0] != 0:
+                    problems.append(f"{t} round trip: {step[2][:300]}")
+                    continue
+                got = run([exe + "2"], d)
+                if got[:2] != want[:2]:
+                    problems.append(f"{t} translated differs (exit {got[0]}) {got[1][-200:]!r}")
+            if problems:
+                failures += 1
+                keep = os.path.abspath(f"fuzz-fail-{seed}.bt")
+                open(keep, "w").write(open(src).read())
+                print(f"seed {seed}: " + "; ".join(problems) + f"  (kept {keep})", flush=True)
+                if failures >= 5:
+                    break
+    print(f"{count} programs, {failures} failing")
+    sys.exit(1 if failures else 0)
+
+if __name__ == "__main__":
+    main()

@@ -727,7 +727,7 @@ impl Checker<'_> {
 
 pub fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
     f(e);
-    let mut body = |b: &[Stmt], f: &mut _, g: &mut _| walk(b, f, g);
+    let body = |b: &[Stmt], f: &mut _, g: &mut _| walk(b, f, g);
     match &e.kind {
         ExprKind::Str(parts) => {
             for p in parts {

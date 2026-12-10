@@ -1,0 +1,33 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+      - name: Random programs, interpreter against compiled and translated
+        shell: bash
+        run: python3 tests/fuzz.py 0 60 || python tests/fuzz.py 0 60
+      - name: Installer syntax
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors; exit 1 }
+      - name: One-file script on Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          target\release\bt.exe build tests\programs\hello.bt --polyglot -o %RUNNER_TEMP%\hello.cmd
+          call %RUNNER_TEMP%\hello.cmd
