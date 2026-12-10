@@ -79,7 +79,10 @@ pub fn lex(src: &str, line: u32, col: u32) -> Result<Vec<Token>, Error> {
                     }
                     push(Tok::Punct(p));
                 }
-                None => return Err(Error::new(line, col, format!("unexpected character '{c}'"))),
+                None => {
+                    let hint = if c == '!' { ": write 'not x' to negate ('!' only ends effect names)" } else { "" };
+                    return Err(Error::new(line, col, format!("unexpected character '{c}'{hint}")));
+                }
             }
         }
     }

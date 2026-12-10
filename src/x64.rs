@@ -31,22 +31,31 @@ const LE: u8 = 0xE;
 
 struct Abi {
     args: &'static [u8],
-    caller: &'static [u8],
-    callee: &'static [u8],
+    regs: Regs,
     shadow: u32,
 }
 
 const SYSV: Abi = Abi {
     args: &[RDI, RSI, RDX, RCX, R8, R9],
-    caller: &[RSI, RDI, R8, R9, R10, R11],
-    callee: &[RBX, 12, 13, 14, 15],
+    // xmm0 and xmm1 are scratch. System V keeps no xmm register across calls.
+    regs: Regs {
+        caller: &[RSI, RDI, R8, R9, R10, R11],
+        callee: &[RBX, 12, 13, 14, 15],
+        fp_caller: &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        fp_callee: &[],
+    },
     shadow: 0,
 };
 
 const WIN: Abi = Abi {
     args: &[RCX, RDX, R8, R9],
-    caller: &[R8, R9, R10, R11],
-    callee: &[RBX, RSI, RDI, 12, 13, 14, 15],
+    // Windows keeps xmm6 and up across calls; they are simply left alone.
+    regs: Regs {
+        caller: &[R8, R9, R10, R11],
+        callee: &[RBX, RSI, RDI, 12, 13, 14, 15],
+        fp_caller: &[2, 3, 4, 5],
+        fp_callee: &[],
+    },
     shadow: 32,
 };
 
@@ -174,6 +183,10 @@ impl Asm {
             },
             Op::V(v) => match f.alloc.loc[v as usize] {
                 Loc::Reg(r) => Src::Reg(r),
+                Loc::Fp(r) => {
+                    self.movq_from(scratch, r);
+                    Src::Reg(scratch)
+                }
                 Loc::Spill(s) => Src::Mem(Self::spill(f, s)),
             },
         }
@@ -202,14 +215,53 @@ impl Asm {
     fn dest(f: &Frame, v: V) -> u8 {
         match f.alloc.loc[v as usize] {
             Loc::Reg(r) => r,
-            Loc::Spill(_) => RAX,
+            Loc::Fp(_) | Loc::Spill(_) => RAX,
         }
     }
 
     fn done(&mut self, f: &Frame, v: V, r: u8) {
         match f.alloc.loc[v as usize] {
             Loc::Reg(home) => self.mov(home, r),
+            Loc::Fp(home) => self.movq_to(home, r),
             Loc::Spill(s) => self.rm(true, &[0x89], r, RBP, Self::spill(f, s)),
+        }
+    }
+
+    /// `movq xmm, r64`
+    fn movq_to(&mut self, x: u8, r: u8) {
+        self.byte(0x66);
+        self.rr(true, &[0x0F, 0x6E], x, r);
+    }
+
+    /// `movq r64, xmm`
+    fn movq_from(&mut self, r: u8, x: u8) {
+        self.byte(0x66);
+        self.rr(true, &[0x0F, 0x7E], x, r);
+    }
+
+    fn movaps(&mut self, d: u8, s: u8) {
+        if d != s {
+            self.rr(false, &[0x0F, 0x28], d, s);
+        }
+    }
+
+    /// The xmm register holding `op`, loading it into `scratch` if it is in none.
+    fn fget(&mut self, f: &Frame, op: Op, scratch: u8) -> u8 {
+        if let Op::V(v) = op
+            && let Loc::Fp(r) = f.alloc.loc[v as usize]
+        {
+            return r;
+        }
+        let r = self.get(f, op, RAX);
+        self.movq_to(scratch, r);
+        scratch
+    }
+
+    /// Stores an xmm result, unless it was computed in place.
+    fn fdone(&mut self, f: &Frame, v: V, x: u8) {
+        if f.alloc.loc[v as usize] != Loc::Fp(x) {
+            self.movq_from(RAX, x);
+            self.done(f, v, RAX);
         }
     }
 
@@ -246,23 +298,16 @@ impl Asm {
         }
     }
 
-    fn float_operands(&mut self, f: &Frame, a: Op, b: Op) {
-        let x = self.get(f, a, RAX);
-        self.byte(0x66);
-        self.rr(true, &[0x0F, 0x6E], 0, x); // movq xmm0, x
-        let y = self.get(f, b, RCX);
-        self.byte(0x66);
-        self.rr(true, &[0x0F, 0x6E], 1, y); // movq xmm1, y
-    }
-
     /// Compares and returns the condition that means "true". Not for float equality.
     fn compare(&mut self, f: &Frame, k: BinK, a: Op, b: Op) -> u8 {
         use BinK::*;
         match k {
             FLt | FLe => {
-                self.float_operands(f, a, b);
+                let x = self.fget(f, a, 0);
+                let y = self.fget(f, b, 1);
                 // Swapped, so that an unordered result reads as false.
-                self.bytes(&[0x66, 0x0F, 0x2E, 0xC8]);
+                self.byte(0x66);
+                self.rr(false, &[0x0F, 0x2E], y, x);
                 if k == FLt { A } else { AE }
             }
             _ => {
@@ -290,8 +335,10 @@ impl Asm {
         use BinK::*;
         if k.is_compare() {
             if matches!(k, FEq | FNe) {
-                self.float_operands(f, a, b);
-                self.bytes(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+                let x = self.fget(f, a, 0);
+                let y = self.fget(f, b, 1);
+                self.byte(0x66);
+                self.rr(false, &[0x0F, 0x2E], x, y); // ucomisd
                 if k == FEq {
                     self.setcc(E, RAX);
                     self.setcc(NP, RCX);
@@ -310,17 +357,23 @@ impl Asm {
         }
         match k {
             FAdd | FSub | FMul | FDiv => {
-                self.float_operands(f, a, b);
+                let x = self.fget(f, a, 0);
+                let y = self.fget(f, b, 1);
                 let op = match k {
                     FAdd => 0x58,
                     FSub => 0x5C,
                     FMul => 0x59,
                     _ => 0x5E,
                 };
-                self.bytes(&[0xF2, 0x0F, op, 0xC1]);
-                self.byte(0x66);
-                self.rr(true, &[0x0F, 0x7E], 0, RAX);
-                self.done(f, d, RAX);
+                // Work in place unless that would overwrite the second operand first.
+                let rd = match f.alloc.loc[d as usize] {
+                    Loc::Fp(r) if r != y || r == x => r,
+                    _ => 0,
+                };
+                self.movaps(rd, x);
+                self.byte(0xF2);
+                self.rr(false, &[0x0F, op], rd, y);
+                self.fdone(f, d, rd);
             }
             Add | Sub | And | Or | Xor | Mul => {
                 let home = f.alloc.loc[d as usize];
@@ -406,37 +459,44 @@ impl Asm {
             }
             UnK::IToF => {
                 let x = self.get(f, a, RAX);
+                let rd = match f.alloc.loc[d as usize] {
+                    Loc::Fp(r) => r,
+                    _ => 0,
+                };
                 self.byte(0xF2);
-                self.rr(true, &[0x0F, 0x2A], 0, x);
-                self.byte(0x66);
-                self.rr(true, &[0x0F, 0x7E], 0, RAX);
-                self.done(f, d, RAX);
+                self.rr(true, &[0x0F, 0x2A], rd, x);
+                self.fdone(f, d, rd);
             }
-            UnK::FSqrt | UnK::FFloor | UnK::FToI => {
-                let x = self.get(f, a, RAX);
-                self.byte(0x66);
-                self.rr(true, &[0x0F, 0x6E], 0, x);
-                if k == UnK::FToI {
-                    // NaN gives 0 and large values saturate, as on arm64.
-                    self.bytes(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
-                    self.imm(RCX, 0x43E0_0000_0000_0000); // 2^63 as a double
-                    self.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
-                    self.bytes(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
-                    self.bytes(&[0x7A, 14]); // jp nan
-                    self.bytes(&[0x72, 14]); // jb done
-                    self.bytes(&[0x48, 0xB8]);
-                    self.bytes(&i64::MAX.to_le_bytes());
-                    self.bytes(&[0xEB, 2]); // jmp done
-                    self.bytes(&[0x31, 0xC0]); // nan: xor eax, eax
+            UnK::FSqrt | UnK::FFloor => {
+                let x = self.fget(f, a, 0);
+                let rd = match f.alloc.loc[d as usize] {
+                    Loc::Fp(r) => r,
+                    _ => 0,
+                };
+                if k == UnK::FSqrt {
+                    self.byte(0xF2);
+                    self.rr(false, &[0x0F, 0x51], rd, x);
                 } else {
-                    if k == UnK::FSqrt {
-                        self.bytes(&[0xF2, 0x0F, 0x51, 0xC0]);
-                    } else {
-                        self.bytes(&[0x66, 0x0F, 0x3A, 0x0B, 0xC0, 0x09]); // roundsd, down
-                    }
                     self.byte(0x66);
-                    self.rr(true, &[0x0F, 0x7E], 0, RAX);
+                    self.rr(false, &[0x0F, 0x3A, 0x0B], rd, x); // roundsd, down
+                    self.byte(0x09);
                 }
+                self.fdone(f, d, rd);
+            }
+            UnK::FToI => {
+                let x = self.fget(f, a, 0);
+                self.movaps(0, x);
+                // NaN gives 0 and large values saturate, as on arm64.
+                self.bytes(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+                self.imm(RCX, 0x43E0_0000_0000_0000); // 2^63 as a double
+                self.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+                self.bytes(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+                self.bytes(&[0x7A, 14]); // jp nan
+                self.bytes(&[0x72, 14]); // jb done
+                self.bytes(&[0x48, 0xB8]);
+                self.bytes(&i64::MAX.to_le_bytes());
+                self.bytes(&[0xEB, 2]); // jmp done
+                self.bytes(&[0x31, 0xC0]); // nan: xor eax, eax
                 self.done(f, d, RAX);
             }
         }
@@ -480,6 +540,11 @@ impl Asm {
     fn inst(&mut self, f: &Frame, i: &Inst) {
         match i {
             Inst::Mov(d, s) => {
+                if let Loc::Fp(home) = f.alloc.loc[*d as usize] {
+                    let x = self.fget(f, *s, home);
+                    self.movaps(home, x);
+                    return;
+                }
                 let rd = Self::dest(f, *d);
                 match (f.alloc.loc[*d as usize], *s) {
                     (Loc::Spill(slot), Op::C(c)) if i32::try_from(c).is_ok() => {
@@ -638,7 +703,7 @@ impl Asm {
 
     fn function(&mut self, func: &mut Func) {
         let abi = self.abi;
-        let alloc = allocate(func, abi.caller, abi.callee);
+        let alloc = allocate(func, &abi.regs);
         let most_args = func
             .blocks
             .iter()
@@ -676,6 +741,10 @@ impl Asm {
         for p in (0..in_registers).rev() {
             match frame.alloc.loc[p as usize] {
                 Loc::Reg(r) => self.pop(r),
+                Loc::Fp(r) => {
+                    self.pop(RAX);
+                    self.movq_to(r, RAX);
+                }
                 Loc::Spill(s) => self.rm(false, &[0x8F], 0, RBP, Self::spill(&frame, s)),
             }
         }

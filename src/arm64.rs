@@ -9,10 +9,13 @@ const XZR: u8 = 31;
 const T0: u8 = 16;
 const T1: u8 = 17;
 const T2: u8 = 8;
-/// x9..x15
-const CALLER: [u8; 7] = [9, 10, 11, 12, 13, 14, 15];
-/// x19..x28
-const CALLEE: [u8; 10] = [19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
+// d0 and d1 are scratch; d8..d15 keep their low halves across calls.
+const REGS: Regs = Regs {
+    caller: &[9, 10, 11, 12, 13, 14, 15],
+    callee: &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+    fp_caller: &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
+    fp_callee: &[8, 9, 10, 11, 12, 13, 14, 15],
+};
 
 const EQ: u32 = 0;
 const NE: u32 = 1;
@@ -143,6 +146,10 @@ impl Asm {
             }
             Op::V(v) => match f.alloc.loc[v as usize] {
                 Loc::Reg(r) => r,
+                Loc::Fp(r) => {
+                    self.fmov_from(scratch, r);
+                    scratch
+                }
                 Loc::Spill(s) => {
                     self.mem(true, 8, scratch, 31, Self::spill_offset(f, s));
                     scratch
@@ -165,24 +172,59 @@ impl Asm {
     fn dest(f: &Frame, v: V) -> u8 {
         match f.alloc.loc[v as usize] {
             Loc::Reg(r) => r,
-            Loc::Spill(_) => T0,
+            Loc::Fp(_) | Loc::Spill(_) => T0,
         }
     }
 
     fn done(&mut self, f: &Frame, v: V, r: u8) {
         match f.alloc.loc[v as usize] {
             Loc::Reg(home) => self.mov(home, r),
+            Loc::Fp(home) => self.fmov_to(home, r),
             Loc::Spill(s) => self.mem(false, 8, r, 31, Self::spill_offset(f, s)),
+        }
+    }
+
+    /// `fmov d, x`
+    fn fmov_to(&mut self, d: u8, x: u8) {
+        self.put(0x9E670000 | (x as u32) << 5 | d as u32);
+    }
+
+    /// `fmov x, d`
+    fn fmov_from(&mut self, x: u8, d: u8) {
+        self.put(0x9E660000 | (d as u32) << 5 | x as u32);
+    }
+
+    /// The floating-point register holding `op`, loading it into `scratch` if it is in none.
+    fn fget(&mut self, f: &Frame, op: Op, scratch: u8) -> u8 {
+        if let Op::V(v) = op
+            && let Loc::Fp(r) = f.alloc.loc[v as usize]
+        {
+            return r;
+        }
+        let x = self.get(f, op, T0);
+        self.fmov_to(scratch, x);
+        scratch
+    }
+
+    fn fdest(f: &Frame, v: V) -> u8 {
+        match f.alloc.loc[v as usize] {
+            Loc::Fp(r) => r,
+            _ => 0,
+        }
+    }
+
+    fn fdone(&mut self, f: &Frame, v: V, r: u8) {
+        if !matches!(f.alloc.loc[v as usize], Loc::Fp(_)) {
+            self.fmov_from(T0, r);
+            self.done(f, v, T0);
         }
     }
 
     fn compare(&mut self, f: &Frame, k: BinK, a: Op, b: Op) {
         if matches!(k, BinK::FEq | BinK::FNe | BinK::FLt | BinK::FLe) {
-            let x = self.get(f, a, T0);
-            self.put(0x9E670000 | (x as u32) << 5); // fmov d0, x
-            let y = self.get(f, b, T1);
-            self.put(0x9E670000 | (y as u32) << 5 | 1); // fmov d1, y
-            self.put(0x1E612000); // fcmp d0, d1
+            let x = self.fget(f, a, 0);
+            let y = self.fget(f, b, 1);
+            self.put(0x1E602000 | (y as u32) << 16 | (x as u32) << 5); // fcmp
             return;
         }
         let x = self.get(f, a, T0);
@@ -207,19 +249,17 @@ impl Asm {
             return self.done(f, d, rd);
         }
         if matches!(k, FAdd | FSub | FMul | FDiv) {
-            let x = self.get(f, a, T0);
-            self.put(0x9E670000 | (x as u32) << 5);
-            let y = self.get(f, b, T1);
-            self.put(0x9E670000 | (y as u32) << 5 | 1);
+            let x = self.fget(f, a, 0);
+            let y = self.fget(f, b, 1);
             let base = match k {
                 FAdd => 0x1E602800,
                 FSub => 0x1E603800,
                 FMul => 0x1E600800,
                 _ => 0x1E601800,
             };
-            self.rrr(base, 0, 0, 1);
-            self.put(0x9E660000 | rd as u32); // fmov xd, d0
-            return self.done(f, d, rd);
+            let rd = Self::fdest(f, d);
+            self.rrr(base, rd, x, y);
+            return self.fdone(f, d, rd);
         }
         let x = self.get(f, a, T0);
         match (k, b) {
@@ -270,32 +310,38 @@ impl Asm {
     }
 
     fn unary(&mut self, f: &Frame, k: UnK, d: V, a: Op) {
-        let rd = Self::dest(f, d);
-        let x = self.get(f, a, T0);
-        let from_fp = |asm: &mut Asm| asm.put(0x9E660000 | rd as u32);
         match k {
-            UnK::Neg => self.rrr(0xCB000000, rd, XZR, x),
-            UnK::Not => self.rrr(0xAA200000, rd, XZR, x),
+            UnK::Neg | UnK::Not => {
+                let rd = Self::dest(f, d);
+                let x = self.get(f, a, T0);
+                self.rrr(if k == UnK::Neg { 0xCB000000 } else { 0xAA200000 }, rd, XZR, x);
+                self.done(f, d, rd);
+            }
             UnK::IToF => {
-                self.put(0x9E620000 | (x as u32) << 5); // scvtf d0, x
-                from_fp(self);
+                let x = self.get(f, a, T0);
+                let rd = Self::fdest(f, d);
+                self.put(0x9E620000 | (x as u32) << 5 | rd as u32); // scvtf
+                self.fdone(f, d, rd);
             }
             UnK::FToI => {
-                self.put(0x9E670000 | (x as u32) << 5);
-                self.put(0x9E780000 | rd as u32); // fcvtzs
+                let x = self.fget(f, a, 0);
+                let rd = Self::dest(f, d);
+                self.put(0x9E780000 | (x as u32) << 5 | rd as u32); // fcvtzs
+                self.done(f, d, rd);
             }
             UnK::FNeg | UnK::FAbs | UnK::FSqrt | UnK::FFloor => {
-                self.put(0x9E670000 | (x as u32) << 5);
-                self.put(match k {
+                let x = self.fget(f, a, 0);
+                let rd = Self::fdest(f, d);
+                let base = match k {
                     UnK::FNeg => 0x1E614000,
                     UnK::FAbs => 0x1E60C000,
                     UnK::FSqrt => 0x1E61C000,
                     _ => 0x1E654000,
-                });
-                from_fp(self);
+                };
+                self.put(base | (x as u32) << 5 | rd as u32);
+                self.fdone(f, d, rd);
             }
         }
-        self.done(f, d, rd);
     }
 
     /// Loads call arguments: x0..x7, the rest on the stack.
@@ -322,6 +368,13 @@ impl Asm {
     fn inst(&mut self, f: &Frame, i: &Inst) {
         match i {
             Inst::Mov(d, s) => {
+                if let Loc::Fp(home) = f.alloc.loc[*d as usize] {
+                    let x = self.fget(f, *s, home);
+                    if x != home {
+                        self.put(0x1E604000 | (x as u32) << 5 | home as u32); // fmov d, d
+                    }
+                    return;
+                }
                 let rd = Self::dest(f, *d);
                 self.into(f, *s, rd);
                 self.done(f, *d, rd);
@@ -428,10 +481,18 @@ impl Asm {
 
     fn epilogue(&mut self, f: &Frame) {
         self.put(0x910003BF); // mov sp, x29
-        if !f.alloc.saved.is_empty() {
-            let bytes = (f.alloc.saved.len() as u32).div_ceil(2) * 16;
+        if !f.alloc.saved.is_empty() || !f.alloc.fp_saved.is_empty() {
+            let pairs = f.alloc.saved.len().div_ceil(2) + f.alloc.fp_saved.len().div_ceil(2);
+            let bytes = pairs as u32 * 16;
             // sub sp, x29, #bytes
             self.put(0xD10003BF | bytes << 10);
+            for pair in f.alloc.fp_saved.chunks(2).rev() {
+                match pair {
+                    [a, b] => self.put(0x6CC10000 | (*b as u32) << 10 | 31 << 5 | *a as u32),
+                    [a] => self.put(0xFC4107E0 | *a as u32),
+                    _ => unreachable!(),
+                }
+            }
             for pair in f.alloc.saved.chunks(2).rev() {
                 match pair {
                     [a, b] => self.put(0xA8C10000 | (*b as u32) << 10 | 31 << 5 | *a as u32),
@@ -445,7 +506,7 @@ impl Asm {
     }
 
     fn function(&mut self, func: &mut Func) {
-        let alloc = allocate(func, &CALLER, &CALLEE);
+        let alloc = allocate(func, &REGS);
         let most_args = func
             .blocks
             .iter()
@@ -466,6 +527,13 @@ impl Asm {
             match pair {
                 [a, b] => self.put(0xA9BF0000 | (*b as u32) << 10 | 31 << 5 | *a as u32),
                 [a] => self.put(0xF81F0FE0 | *a as u32),
+                _ => unreachable!(),
+            }
+        }
+        for pair in frame.alloc.fp_saved.chunks(2) {
+            match pair {
+                [a, b] => self.put(0x6DBF0000 | (*b as u32) << 10 | 31 << 5 | *a as u32),
+                [a] => self.put(0xFC1F0FE0 | *a as u32),
                 _ => unreachable!(),
             }
         }

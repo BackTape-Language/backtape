@@ -1,0 +1,5 @@
+parts: [str] := []
+for i in 0..300000 { parts.push("item {i}") }
+text := join(parts, ",")
+print! len(text)
+print! len(split(text, ","))

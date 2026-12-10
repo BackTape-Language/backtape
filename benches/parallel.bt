@@ -1,0 +1,11 @@
+fn collatz(n: int) -> int {
+    x := n
+    steps := 0
+    while x != 1 {
+        x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 }
+        steps += 1
+    }
+    steps
+}
+steps := each n in 1..3000000 -> collatz(n)
+print! max(steps[0], 0) + sum(steps)

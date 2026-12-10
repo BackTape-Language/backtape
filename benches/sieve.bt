@@ -1,0 +1,15 @@
+n := 20000000
+composite: [bool] := []
+for i in 0..n { composite.push(false) }
+count := 0
+for i in 2..n {
+    if not composite[i] {
+        count += 1
+        j := i * i
+        while j < n {
+            composite[j] = true
+            j += i
+        }
+    }
+}
+print! count

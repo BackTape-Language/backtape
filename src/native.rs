@@ -44,7 +44,17 @@ impl Layout {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Loc {
     Reg(u8),
+    /// A floating-point register.
+    Fp(u8),
     Spill(u32),
+}
+
+/// The registers a back end offers, caller-saved and callee-saved.
+pub struct Regs {
+    pub caller: &'static [u8],
+    pub callee: &'static [u8],
+    pub fp_caller: &'static [u8],
+    pub fp_callee: &'static [u8],
 }
 
 pub struct Alloc {
@@ -52,6 +62,7 @@ pub struct Alloc {
     pub spills: u32,
     /// Callee-saved registers the function uses, to be saved on entry.
     pub saved: Vec<u8>,
+    pub fp_saved: Vec<u8>,
     /// Block emission order.
     pub order: Vec<usize>,
     pub uses: Vec<u32>,
@@ -131,7 +142,47 @@ fn used(i: &mut Inst) -> Vec<V> {
     out
 }
 
-pub fn allocate(f: &mut Func, caller: &[u8], callee: &[u8]) -> Alloc {
+/// Which values are mostly handled by floating-point instructions.
+fn float_values(f: &mut Func) -> Vec<bool> {
+    let mut votes = vec![0i32; f.nvregs as usize];
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        let (def_float, use_float) = match i {
+            Inst::Bin(k, ..) => {
+                use BinK::*;
+                let arithmetic = matches!(k, FAdd | FSub | FMul | FDiv);
+                (Some(arithmetic), Some(arithmetic || matches!(k, FEq | FNe | FLt | FLe)))
+            }
+            Inst::Un(k, ..) => (Some(*k != UnK::FToI && !matches!(k, UnK::Neg | UnK::Not)), Some(matches!(k, UnK::FToI | UnK::FSqrt | UnK::FFloor))),
+            _ => (None, None),
+        };
+        let weigh = |float: bool| if float { 2 } else { -1 };
+        if let (Some(d), Some(float)) = (i.def(), def_float) {
+            votes[d as usize] += weigh(float);
+        }
+        if let Some(float) = use_float {
+            for v in used(i) {
+                votes[v as usize] += weigh(float);
+            }
+        }
+    }
+    // A copy takes after the other side.
+    for _ in 0..2 {
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            if let Inst::Mov(d, Op::V(s)) = *i {
+                let (d, s) = (d as usize, s as usize);
+                if votes[d] == 0 {
+                    votes[d] = votes[s].signum();
+                } else if votes[s] == 0 {
+                    votes[s] = votes[d].signum();
+                }
+            }
+        }
+    }
+    votes.into_iter().map(|v| v > 0).collect()
+}
+
+pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
+    let float = float_values(f);
     let n = f.nvregs as usize;
     let words = n.div_ceil(64).max(1);
     let order = block_order(f);
@@ -285,29 +336,38 @@ pub fn allocate(f: &mut Func, caller: &[u8], callee: &[u8]) -> Alloc {
 
     let mut by_weight: Vec<usize> = (0..n).filter(|&v| !ranges[v].is_empty()).collect();
     by_weight.sort_by_key(|&v| (std::cmp::Reverse(weight[v]), v));
-    let mut taken: Vec<Ranges> = vec![Vec::new(); 32];
+    // Integer registers are 0..32 here, floating-point ones 32..64.
+    let mut taken: Vec<Ranges> = vec![Vec::new(); 64];
     let mut slots: Vec<Ranges> = Vec::new();
     let mut loc = vec![Loc::Spill(u32::MAX); n];
-    let mut saved = Vec::new();
+    let (mut saved, mut fp_saved) = (Vec::new(), Vec::new());
     for v in by_weight {
         let r = &ranges[v];
         let across = crosses(r);
+        let (caller, callee, bank) = if float[v] {
+            (regs.fp_caller, regs.fp_callee, 32)
+        } else {
+            (regs.caller, regs.callee, 0)
+        };
+        let free = |reg: u8| !overlaps(&taken[bank + reg as usize], r);
         let allowed = |reg: u8| callee.contains(&reg) || (!across && caller.contains(&reg));
         let hint = moves[v].iter().find_map(|&m| match loc[m as usize] {
-            Loc::Reg(reg) if allowed(reg) && !overlaps(&taken[reg as usize], r) => Some(reg),
+            Loc::Reg(reg) if !float[v] && allowed(reg) && free(reg) => Some(reg),
+            Loc::Fp(reg) if float[v] && allowed(reg) && free(reg) => Some(reg),
             _ => None,
         });
         let reg = hint.or_else(|| {
             let first: &[u8] = if across { &[] } else { caller };
-            first.iter().chain(callee).copied().find(|&reg| !overlaps(&taken[reg as usize], r))
+            first.iter().chain(callee).copied().find(|&reg| free(reg))
         });
         loc[v] = match reg {
             Some(reg) => {
-                occupy(&mut taken[reg as usize], r);
-                if callee.contains(&reg) && !saved.contains(&reg) {
-                    saved.push(reg);
+                occupy(&mut taken[bank + reg as usize], r);
+                let list = if float[v] { &mut fp_saved } else { &mut saved };
+                if callee.contains(&reg) && !list.contains(&reg) {
+                    list.push(reg);
                 }
-                Loc::Reg(reg)
+                if float[v] { Loc::Fp(reg) } else { Loc::Reg(reg) }
             }
             None => {
                 let slot = slots.iter().position(|s| !overlaps(s, r)).unwrap_or_else(|| {
@@ -327,5 +387,6 @@ pub fn allocate(f: &mut Func, caller: &[u8], callee: &[u8]) -> Alloc {
         }
     }
     saved.sort_unstable();
-    Alloc { loc, spills, saved, order, uses }
+    fp_saved.sort_unstable();
+    Alloc { loc, spills, saved, fp_saved, order, uses }
 }
