@@ -1,0 +1,57 @@
+name: Install check
+# Installs the published release the way the README says, then runs it. Start by hand after a release.
+on: workflow_dispatch
+jobs:
+  script:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: curl | sh
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
+          echo 'print! "hello"' > hello.bt
+          bt="$HOME/.local/bin/bt"
+          [ "$("$bt" run hello.bt)" = hello ]
+          "$bt" build hello.bt -o hello
+          [ "$(./hello)" = hello ]
+          "$bt" decompile hello | grep -q 'print! "hello"'
+  brew:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Homebrew tap
+        run: |
+          [ -x /home/linuxbrew/.linuxbrew/bin/brew ] && eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew install BackTape-Language/tap/backtape
+          brew test BackTape-Language/tap/backtape
+  windows-script:
+    runs-on: windows-latest
+    steps:
+      - name: irm | iex
+        shell: powershell
+        run: |
+          irm https://raw.githubusercontent.com/${{ github.repository }}/main/install.ps1 | iex
+          $bt = "$env:LOCALAPPDATA\Programs\bt\bt.exe"
+          Set-Content hello.bt 'print! "hello"'
+          if ((& $bt run hello.bt) -ne 'hello') { throw 'run' }
+          & $bt build hello.bt -o hello.exe
+          if ((.\hello.exe) -ne 'hello') { throw 'build' }
+          if (-not ((& $bt decompile hello.exe) -match 'print! "hello"')) { throw 'decompile' }
+  windows-scoop:
+    runs-on: windows-latest
+    steps:
+      - name: Scoop
+        shell: powershell
+        run: |
+          iex "& {$(irm get.scoop.sh)} -RunAsAdmin"
+          $env:Path = "$env:USERPROFILE\scoop\shims;$env:Path"
+          scoop bucket add backtape https://github.com/BackTape-Language/scoop-bucket
+          scoop install backtape
+          Set-Content hello.bt 'print! "hello"'
+          if ((bt run hello.bt) -ne 'hello') { throw 'run' }
