@@ -1,0 +1,1295 @@
+//! Checked syntax tree to IR. Runtime behaviour that is not a handful of instructions is a call into
+//! the prelude; per-type copy and print routines are generated here as BackTape source.
+
+use crate::Error;
+use crate::ast::*;
+use crate::check::{Checked, expr_unshareable, walk_expr};
+use crate::ir::{BinK, Block, Import, Inst, Module, Op, Term, UnK, V};
+use crate::ir;
+use std::collections::{HashMap, HashSet};
+
+/// Bss slot 0 holds the current rewind depth.
+const DEPTH_SLOT: u32 = 0;
+/// Size of the zeroed memory the runtime lays out for itself (see prelude.bt).
+pub const BSS_SIZE: u32 = 256 * 1024;
+/// A parallel `each` over cheap work needs at least this many items to be worth threads.
+const PARALLEL_MIN: i64 = 20_000;
+
+type R<T> = Result<T, Error>;
+
+#[derive(Clone)]
+struct Local {
+    name: String,
+    v: V,
+    ty: Ty,
+    /// Number of rewind blocks open where it was declared.
+    level: u32,
+}
+
+struct Cx {
+    blocks: Vec<Block>,
+    cur: usize,
+    nv: u32,
+    scopes: Vec<Vec<Local>>,
+    /// continue target, break target, rewind level
+    loops: Vec<(usize, usize, u32)>,
+    level: u32,
+    ret: Ty,
+}
+
+impl Cx {
+    fn new(params: u32) -> Cx {
+        Cx {
+            blocks: vec![Block { insts: Vec::new(), term: Term::Trap }],
+            cur: 0,
+            nv: params,
+            scopes: vec![Vec::new()],
+            loops: Vec::new(),
+            level: 0,
+            ret: Ty::Unit,
+        }
+    }
+
+    fn reg(&mut self) -> V {
+        self.nv += 1;
+        self.nv - 1
+    }
+
+    fn block(&mut self) -> usize {
+        self.blocks.push(Block { insts: Vec::new(), term: Term::Trap });
+        self.blocks.len() - 1
+    }
+
+    fn emit(&mut self, i: Inst) {
+        self.blocks[self.cur].insts.push(i);
+    }
+
+    /// Ends the current block and continues in `next`.
+    fn end(&mut self, term: Term, next: usize) {
+        self.blocks[self.cur].term = term;
+        self.cur = next;
+    }
+
+    /// Ends the current block; whatever follows is unreachable.
+    fn leave_flow(&mut self, term: Term) {
+        let dead = self.block();
+        self.end(term, dead);
+    }
+
+    fn bin(&mut self, k: BinK, a: Op, b: Op) -> Op {
+        let d = self.reg();
+        self.emit(Inst::Bin(k, d, a, b));
+        Op::V(d)
+    }
+
+    fn un(&mut self, k: UnK, a: Op) -> Op {
+        let d = self.reg();
+        self.emit(Inst::Un(k, d, a));
+        Op::V(d)
+    }
+
+    fn load(&mut self, addr: Op, off: i64, size: u8) -> Op {
+        let d = self.reg();
+        self.emit(Inst::Load(d, addr, off, size));
+        Op::V(d)
+    }
+
+    fn copy(&mut self, a: Op) -> V {
+        let d = self.reg();
+        self.emit(Inst::Mov(d, a));
+        d
+    }
+
+    fn find(&self, name: &str) -> Option<&Local> {
+        self.scopes.iter().rev().find_map(|s| s.iter().rev().find(|l| l.name == name))
+    }
+
+    fn declare(&mut self, name: &str, v: V, ty: Ty) {
+        let level = self.level;
+        self.scopes.last_mut().unwrap().push(Local { name: name.into(), v, ty, level });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Helper {
+    Promote,
+    Show,
+}
+
+pub struct Lowerer<'a> {
+    prog: &'a Program,
+    checked: &'a Checked,
+    module: Module,
+    ids: HashMap<String, usize>,
+    sources: HashMap<String, &'a Func>,
+    /// Functions referenced but not lowered yet.
+    queue: Vec<usize>,
+    generated: HashMap<String, Func>,
+    strings: HashMap<Vec<u8>, u32>,
+    users: HashSet<String>,
+    file: String,
+}
+
+fn mangle(t: &Ty) -> String {
+    match t {
+        Ty::Int => "i".into(),
+        Ty::Float => "f".into(),
+        Ty::Bool => "b".into(),
+        Ty::Str => "s".into(),
+        Ty::List(t) => format!("L{}", mangle(t)),
+        Ty::Rec(i) => format!("R{i}_"),
+        _ => "x".into(),
+    }
+}
+
+fn internal<T>(line: u32, msg: String) -> R<T> {
+    Err(Error::new(line, 1, msg))
+}
+
+impl<'a> Lowerer<'a> {
+    /// Lowers `main` and everything reachable from it.
+    pub fn run(prog: &'a Program, checked: &'a Checked, main: &[Stmt], file: &str, comptime: bool) -> R<Module> {
+        let mut lw = Lowerer {
+            prog,
+            checked,
+            module: Module { bss: BSS_SIZE, ..Module::default() },
+            ids: HashMap::new(),
+            sources: prog.funcs.iter().map(|f| (f.name.clone(), f)).collect(),
+            queue: Vec::new(),
+            generated: HashMap::new(),
+            strings: HashMap::new(),
+            users: prog.funcs.iter().map(|f| f.name.clone()).collect(),
+            file: file.to_string(),
+        };
+        lw.module.imports =
+            prog.externs.iter().map(|x| Import { lib: x.lib.clone(), symbol: x.symbol.clone() }).collect();
+
+        let main_id = lw.add_func("main");
+        let mut cx = Cx::new(0);
+        if !comptime {
+            lw.call(&mut cx, "__rt_init", vec![], false)?;
+        }
+        lw.stmts(&mut cx, main)?;
+        if !comptime {
+            lw.call(&mut cx, "__rt_exit", vec![Op::C(0)], false)?;
+        }
+        lw.module.funcs[main_id] = ir::Func { name: "main".into(), params: 0, nvregs: cx.nv, blocks: cx.blocks };
+        lw.module.main = main_id;
+
+        while let Some(id) = lw.queue.pop() {
+            let name = lw.module.funcs[id].name.clone();
+            if let Some(f) = lw.generated.get(&name).cloned() {
+                lw.func(id, &f)?;
+            } else {
+                let f = lw.sources[&name];
+                lw.func(id, f)?;
+            }
+        }
+        Ok(lw.module)
+    }
+
+    fn add_func(&mut self, name: &str) -> usize {
+        let id = self.module.funcs.len();
+        self.module.funcs.push(ir::Func { name: name.into(), params: 0, nvregs: 0, blocks: Vec::new() });
+        self.ids.insert(name.into(), id);
+        id
+    }
+
+    fn func_id(&mut self, name: &str) -> R<usize> {
+        if let Some(id) = self.ids.get(name) {
+            return Ok(*id);
+        }
+        if !self.sources.contains_key(name) && !self.generated.contains_key(name) {
+            return internal(1, format!("internal: missing function '{name}'"));
+        }
+        let id = self.add_func(name);
+        self.queue.push(id);
+        Ok(id)
+    }
+
+    fn call(&mut self, cx: &mut Cx, name: &str, args: Vec<Op>, value: bool) -> R<Op> {
+        let f = self.func_id(name)?;
+        let d = value.then(|| cx.reg());
+        cx.emit(Inst::Call(d, f, args));
+        Ok(d.map_or(Op::C(0), Op::V))
+    }
+
+    fn func(&mut self, id: usize, f: &Func) -> R<()> {
+        let params = f.params.len() as u32;
+        let mut cx = Cx::new(params);
+        let sig = self.checked.sigs.get(&f.name);
+        for (i, (name, _)) in f.params.iter().enumerate() {
+            let ty = sig.map_or(Ty::Int, |s| s.params[i].clone());
+            cx.declare(name, i as V, ty);
+        }
+        cx.ret = sig.map_or(Ty::Int, |s| s.ret.clone());
+        // Generated helpers have no signature; their last expression is their value.
+        let returns = sig.is_none_or(|s| s.ret != Ty::Unit);
+
+        // `$` constants are visible in every function.
+        if !f.prelude {
+            let consts: Vec<&Stmt> = self
+                .prog
+                .main
+                .iter()
+                .filter(|s| matches!(s, Stmt::Let { name, .. } if self.checked.consts.contains(name)))
+                .collect();
+            let used = used_names(&f.body);
+            for s in consts {
+                if let Stmt::Let { name, .. } = s
+                    && used.contains(name)
+                    && cx.find(name).is_none()
+                {
+                    self.stmt(&mut cx, s)?;
+                }
+            }
+        }
+
+        let value = self.body_value(&mut cx, &f.body)?;
+        let value = if returns { value.unwrap_or(Op::C(0)) } else { Op::C(0) };
+        cx.leave_flow(Term::Ret(value));
+        self.module.funcs[id] = ir::Func { name: f.name.clone(), params, nvregs: cx.nv, blocks: cx.blocks };
+        Ok(())
+    }
+
+    fn stmts(&mut self, cx: &mut Cx, body: &[Stmt]) -> R<()> {
+        for s in body {
+            self.stmt(cx, s)?;
+        }
+        Ok(())
+    }
+
+    /// Runs a block in its own scope and returns the value of its last expression.
+    fn body_value(&mut self, cx: &mut Cx, body: &[Stmt]) -> R<Option<Op>> {
+        cx.scopes.push(Vec::new());
+        let mut value = None;
+        for (i, s) in body.iter().enumerate() {
+            if i + 1 == body.len()
+                && let Stmt::Expr(e) = s
+            {
+                value = Some(self.expr(cx, e)?);
+            } else {
+                self.stmt(cx, s)?;
+            }
+        }
+        cx.scopes.pop();
+        Ok(value)
+    }
+
+    fn depth(&mut self, cx: &mut Cx) -> Op {
+        let a = cx.reg();
+        cx.emit(Inst::Bss(a, DEPTH_SLOT));
+        cx.load(Op::V(a), 0, 8)
+    }
+
+    /// Copies a heap value into the arena at `depth` if it lives in a deeper one.
+    fn promote(&mut self, cx: &mut Cx, v: Op, ty: &Ty, depth: Op) -> R<Op> {
+        if !ty.is_heap() {
+            return Ok(v);
+        }
+        let name = self.helper(Helper::Promote, ty)?;
+        self.call(cx, &name, vec![v, depth], true)
+    }
+
+    fn helper(&mut self, kind: Helper, ty: &Ty) -> R<String> {
+        match (kind, ty) {
+            (Helper::Promote, Ty::Str) => return Ok("__promote_str".into()),
+            (Helper::Promote, Ty::List(t)) if !t.is_heap() => return Ok("__promote_flat".into()),
+            _ => {}
+        }
+        let prefix = match kind {
+            Helper::Promote => "__promote_",
+            Helper::Show => "__show_",
+        };
+        let name = format!("{prefix}{}", mangle(ty));
+        if self.generated.contains_key(&name) {
+            return Ok(name);
+        }
+        // Reserve the name first: a record may contain a list of itself.
+        self.generated.insert(name.clone(), Func { name: String::new(), params: Vec::new(), ret: None, body: Vec::new(), line: 1, prelude: true });
+        let src = match kind {
+            Helper::Promote => self.promote_source(&name, ty)?,
+            Helper::Show => self.show_source(&name, ty)?,
+        };
+        let mut prog = Program::default();
+        crate::parse::parse(&src, &mut prog, true, &[])?;
+        let f = prog.funcs.pop().expect("generated helper");
+        self.generated.insert(name.clone(), f);
+        Ok(name)
+    }
+
+    fn promote_source(&mut self, name: &str, ty: &Ty) -> R<String> {
+        let head = format!("fn {name}(v: int, d: int) -> int {{\n if peek64(v) <= d {{ return v }}\n");
+        Ok(match ty {
+            Ty::List(elem) => {
+                let inner = self.helper(Helper::Promote, elem)?;
+                format!(
+                    "{head} n := peek64(v + 8)\n out := __list_new_at(n, d)\n src := peek64(v + 24)\n dst := peek64(out + 24)\n i := 0\n while i < n {{\n poke64(dst + i * 8, {inner}(peek64(src + i * 8), d))\n i += 1\n }}\n poke64(out + 8, n)\n out\n}}"
+                )
+            }
+            Ty::Rec(r) => {
+                let fields = self.checked.records[*r].fields.clone();
+                let mut src = format!("{head} out := __alloc_at(d, {})\n", 8 * (fields.len() + 1));
+                for (i, (_, t)) in fields.iter().enumerate() {
+                    let off = 8 * (i + 1);
+                    if t.is_heap() {
+                        let inner = self.helper(Helper::Promote, t)?;
+                        src += &format!(" poke64(out + {off}, {inner}(peek64(v + {off}), d))\n");
+                    } else {
+                        src += &format!(" poke64(out + {off}, peek64(v + {off}))\n");
+                    }
+                }
+                src + " out\n}"
+            }
+            _ => return internal(1, "internal: nothing to copy".into()),
+        })
+    }
+
+    /// Source for an expression that turns the value in `v` into text, as it appears inside a list.
+    fn show_expr(&mut self, ty: &Ty, v: &str) -> R<String> {
+        Ok(match ty {
+            Ty::Int => format!("__str_int({v})"),
+            Ty::Float => format!("__str_float({v})"),
+            Ty::Bool => format!("__str_bool({v})"),
+            Ty::Str => format!("__str_quote({v})"),
+            _ => {
+                let f = self.helper(Helper::Show, ty)?;
+                format!("{f}({v})")
+            }
+        })
+    }
+
+    fn show_source(&mut self, name: &str, ty: &Ty) -> R<String> {
+        let head = format!("fn {name}(v: int) -> int {{\n");
+        Ok(match ty {
+            Ty::List(elem) => {
+                let item = self.show_expr(elem, "peek64(src + i * 8)")?;
+                format!(
+                    "{head} n := peek64(v + 8)\n src := peek64(v + 24)\n parts := __list_new(n)\n i := 0\n while i < n {{\n __list_push(parts, {item})\n i += 1\n }}\n __str_concat(__str_concat(\"[\", __join(parts, \", \")), \"]\")\n}}"
+                )
+            }
+            Ty::Rec(r) => {
+                let rec = &self.checked.records[*r];
+                let (rname, fields) = (rec.name.clone(), rec.fields.clone());
+                let mut src = format!("{head} out := \"{rname} \\{{ \"\n");
+                for (i, (f, t)) in fields.iter().enumerate() {
+                    let item = self.show_expr(t, &format!("peek64(v + {})", 8 * (i + 1)))?;
+                    let comma = if i == 0 { "" } else { ", " };
+                    src += &format!(" out = __str_concat(__str_concat(out, \"{comma}{f}: \"), {item})\n");
+                }
+                src + " __str_concat(out, \" \\}\")\n}"
+            }
+            _ => return internal(1, "internal: nothing to show".into()),
+        })
+    }
+
+    fn to_str(&mut self, cx: &mut Cx, v: Op, ty: &Ty) -> R<Op> {
+        let f = match ty {
+            Ty::Str => return Ok(v),
+            Ty::Int | Ty::Unknown => "__str_int".to_string(),
+            Ty::Float => "__str_float".to_string(),
+            Ty::Bool => "__str_bool".to_string(),
+            _ => self.helper(Helper::Show, ty)?,
+        };
+        self.call(cx, &f, vec![v], true)
+    }
+
+    fn data(&mut self, cx: &mut Cx, s: &[u8]) -> Op {
+        let off = match self.strings.get(s) {
+            Some(off) => *off,
+            None => {
+                while self.module.data.len() % 8 != 0 {
+                    self.module.data.push(0);
+                }
+                let off = self.module.data.len() as u32;
+                self.module.data.extend_from_slice(&0u64.to_le_bytes());
+                self.module.data.extend_from_slice(&(s.len() as u64).to_le_bytes());
+                self.module.data.extend_from_slice(s);
+                self.module.data.push(0);
+                self.strings.insert(s.to_vec(), off);
+                off
+            }
+        };
+        let d = cx.reg();
+        cx.emit(Inst::Data(d, off));
+        Op::V(d)
+    }
+
+    fn place(&mut self, cx: &mut Cx, line: u32) -> Op {
+        let text = format!("{}:{line}: ", self.file);
+        self.data(cx, text.as_bytes())
+    }
+
+    /// Calls `__fail(place, message)` unless `ok`.
+    fn require(&mut self, cx: &mut Cx, ok: Op, line: u32, message: &str) -> R<()> {
+        let (bad, good) = (cx.block(), cx.block());
+        cx.end(Term::Br(ok, good, bad), bad);
+        let place = self.place(cx, line);
+        let msg = self.data(cx, message.as_bytes());
+        self.call(cx, "__fail", vec![place, msg], false)?;
+        cx.end(Term::Trap, good);
+        Ok(())
+    }
+
+    /// Stops with a readable message unless `0 <= index < len`.
+    fn bounds(&mut self, cx: &mut Cx, index: Op, len: Op, line: u32) -> R<()> {
+        let ok = cx.bin(BinK::ULt, index, len);
+        let (bad, good) = (cx.block(), cx.block());
+        cx.end(Term::Br(ok, good, bad), bad);
+        let place = self.place(cx, line);
+        self.call(cx, "__fail_index", vec![place, index, len], false)?;
+        cx.end(Term::Trap, good);
+        Ok(())
+    }
+
+    fn divide(&mut self, cx: &mut Cx, rem: bool, a: Op, b: Op, line: u32) -> R<Op> {
+        let k = if rem { BinK::SRem } else { BinK::SDiv };
+        if let Op::C(c) = b
+            && c != 0
+            && c != -1
+        {
+            return Ok(cx.bin(k, a, b));
+        }
+        let ok = cx.bin(BinK::Ne, b, Op::C(0));
+        self.require(cx, ok, line, "division by zero")?;
+        // The smallest int divided by -1 overflows, which traps on x86. Wrap instead, everywhere.
+        let d = cx.reg();
+        let (minus, normal, done) = (cx.block(), cx.block(), cx.block());
+        let is_minus = cx.bin(BinK::Eq, b, Op::C(-1));
+        cx.end(Term::Br(is_minus, minus, normal), minus);
+        let neg = if rem { Op::C(0) } else { cx.un(UnK::Neg, a) };
+        cx.emit(Inst::Mov(d, neg));
+        cx.end(Term::Jmp(done), normal);
+        let q = cx.bin(k, a, b);
+        cx.emit(Inst::Mov(d, q));
+        cx.end(Term::Jmp(done), done);
+        Ok(Op::V(d))
+    }
+
+    fn binary(&mut self, cx: &mut Cx, op: BinOp, ty: &Ty, a: Op, b: Op, line: u32) -> R<Op> {
+        use BinOp::*;
+        let float = *ty == Ty::Float;
+        Ok(match (op, ty) {
+            (Add, Ty::Str) => self.call(cx, "__str_concat", vec![a, b], true)?,
+            (Add, Ty::List(_)) => self.call(cx, "__list_concat", vec![a, b], true)?,
+            (Eq | Ne, Ty::Str) => {
+                let eq = self.call(cx, "__str_eq", vec![a, b], true)?;
+                if op == Eq { eq } else { cx.bin(BinK::Xor, eq, Op::C(1)) }
+            }
+            (Lt | Le | Gt | Ge, Ty::Str) => {
+                let c = self.call(cx, "__str_cmp", vec![a, b], true)?;
+                self.binary(cx, op, &Ty::Int, c, Op::C(0), line)?
+            }
+            (Div, _) if float => cx.bin(BinK::FDiv, a, b),
+            (Div, _) => self.divide(cx, false, a, b, line)?,
+            (Rem, _) => self.divide(cx, true, a, b, line)?,
+            (Add, _) => cx.bin(if float { BinK::FAdd } else { BinK::Add }, a, b),
+            (Sub, _) => cx.bin(if float { BinK::FSub } else { BinK::Sub }, a, b),
+            (Mul, _) => cx.bin(if float { BinK::FMul } else { BinK::Mul }, a, b),
+            (BitAnd | And, _) => cx.bin(BinK::And, a, b),
+            (BitOr | Or, _) => cx.bin(BinK::Or, a, b),
+            (BitXor, _) => cx.bin(BinK::Xor, a, b),
+            (Shl, _) => cx.bin(BinK::Shl, a, b),
+            (Shr, _) => cx.bin(BinK::Sar, a, b),
+            (Eq, _) => cx.bin(if float { BinK::FEq } else { BinK::Eq }, a, b),
+            (Ne, _) => cx.bin(if float { BinK::FNe } else { BinK::Ne }, a, b),
+            (Lt, _) => cx.bin(if float { BinK::FLt } else { BinK::Lt }, a, b),
+            (Le, _) => cx.bin(if float { BinK::FLe } else { BinK::Le }, a, b),
+            (Gt, _) => cx.bin(if float { BinK::FLt } else { BinK::Lt }, b, a),
+            (Ge, _) => cx.bin(if float { BinK::FLe } else { BinK::Le }, b, a),
+        })
+    }
+
+    fn stmt(&mut self, cx: &mut Cx, s: &Stmt) -> R<()> {
+        match s {
+            Stmt::Let { name, ann, value, .. } => {
+                let v = self.expr(cx, value)?;
+                let mut ty = value.ty.clone();
+                if let (Some(ann), Ty::Never) = (ann, &ty) {
+                    ty = if matches!(ann, TyExpr::List(_)) { Ty::List(Box::new(Ty::Int)) } else { Ty::Int };
+                }
+                let r = cx.copy(v);
+                cx.declare(name, r, ty);
+            }
+            Stmt::Assign { target, op, value, line } => self.assign(cx, target, *op, value, *line)?,
+            Stmt::Expr(e) => {
+                self.expr(cx, e)?;
+            }
+            Stmt::While { cond, body } => {
+                let (head, inner, done) = (cx.block(), cx.block(), cx.block());
+                cx.end(Term::Jmp(head), head);
+                let c = self.expr(cx, cond)?;
+                cx.end(Term::Br(c, inner, done), inner);
+                cx.loops.push((head, done, cx.level));
+                self.body_value(cx, body)?;
+                cx.loops.pop();
+                cx.end(Term::Jmp(head), done);
+            }
+            Stmt::For { var, iter, body, .. } => {
+                let x = cx.reg();
+                cx.scopes.push(Vec::new());
+                let (head, inner, step, done) = (cx.block(), cx.block(), cx.block(), cx.block());
+                let (i, end, list, ty) = match iter {
+                    Iter::Range(a, b) => {
+                        let a = self.expr(cx, a)?;
+                        let i = cx.copy(a);
+                        let b = self.expr(cx, b)?;
+                        (i, Some(Op::V(cx.copy(b))), None, Ty::Int)
+                    }
+                    Iter::List(l) => {
+                        let ty = match &l.ty {
+                            Ty::List(t) => (**t).clone(),
+                            _ => Ty::Int,
+                        };
+                        let l = self.expr(cx, l)?;
+                        let l = Op::V(cx.copy(l));
+                        (cx.copy(Op::C(0)), None, Some(l), ty)
+                    }
+                };
+                cx.declare(var, x, ty);
+                cx.end(Term::Jmp(head), head);
+                // A list may grow while we walk it, so its length is read every time.
+                let limit = match (end, list) {
+                    (Some(end), _) => end,
+                    (None, Some(l)) => cx.load(l, 8, 8),
+                    (None, None) => unreachable!(),
+                };
+                let more = cx.bin(BinK::Lt, Op::V(i), limit);
+                cx.end(Term::Br(more, inner, done), inner);
+                match list {
+                    Some(l) => {
+                        let data = cx.load(l, 24, 8);
+                        let off = cx.bin(BinK::Shl, Op::V(i), Op::C(3));
+                        let at = cx.bin(BinK::Add, data, off);
+                        cx.emit(Inst::Load(x, at, 0, 8));
+                    }
+                    None => cx.emit(Inst::Mov(x, Op::V(i))),
+                }
+                cx.loops.push((step, done, cx.level));
+                self.body_value(cx, body)?;
+                cx.loops.pop();
+                cx.end(Term::Jmp(step), step);
+                cx.emit(Inst::Bin(BinK::Add, i, Op::V(i), Op::C(1)));
+                cx.end(Term::Jmp(head), done);
+                cx.scopes.pop();
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {
+                let &(next, done, level) = cx.loops.last().expect("checked: inside a loop");
+                for _ in level..cx.level {
+                    self.call(cx, "__leave", vec![], false)?;
+                }
+                cx.leave_flow(Term::Jmp(if matches!(s, Stmt::Break(_)) { done } else { next }));
+            }
+            Stmt::Return(value, _) => {
+                let v = match value {
+                    Some(e) => {
+                        let v = self.expr(cx, e)?;
+                        let v = Op::V(cx.copy(v));
+                        if cx.level > 0 && e.ty.is_heap() {
+                            let d = self.depth(cx);
+                            let d = cx.bin(BinK::Sub, d, Op::C(cx.level as i64));
+                            self.promote(cx, v, &e.ty, d)?
+                        } else {
+                            v
+                        }
+                    }
+                    None => Op::C(0),
+                };
+                for _ in 0..cx.level {
+                    self.call(cx, "__leave", vec![], false)?;
+                }
+                cx.leave_flow(Term::Ret(v));
+            }
+        }
+        Ok(())
+    }
+
+    fn assign(&mut self, cx: &mut Cx, target: &Expr, op: Option<BinOp>, value: &Expr, line: u32) -> R<()> {
+        match &target.kind {
+            ExprKind::Var(name) => {
+                let local = cx.find(name).cloned().ok_or_else(|| Error::new(line, 1, format!("'{name}' does not exist")))?;
+                let mut v = self.expr(cx, value)?;
+                if let Some(op) = op {
+                    v = self.binary(cx, op, &local.ty, Op::V(local.v), v, line)?;
+                }
+                if local.ty.is_heap() && local.level < cx.level {
+                    let d = self.depth(cx);
+                    let d = cx.bin(BinK::Sub, d, Op::C((cx.level - local.level) as i64));
+                    v = self.promote(cx, v, &local.ty, d)?;
+                }
+                cx.emit(Inst::Mov(local.v, v));
+            }
+            ExprKind::Index(base, index) => {
+                let list = self.expr(cx, base)?;
+                let list = Op::V(cx.copy(list));
+                let i = self.expr(cx, index)?;
+                let i = Op::V(cx.copy(i));
+                let len = cx.load(list, 8, 8);
+                self.bounds(cx, i, len, line)?;
+                let mut v = self.expr(cx, value)?;
+                // The value may have grown the list and moved its data: look it up afterwards.
+                let data = cx.load(list, 24, 8);
+                let off = cx.bin(BinK::Shl, i, Op::C(3));
+                let at = cx.bin(BinK::Add, data, off);
+                if let Some(op) = op {
+                    let old = cx.load(at, 0, 8);
+                    v = self.binary(cx, op, &target.ty, old, v, line)?;
+                }
+                if target.ty.is_heap() {
+                    let d = cx.load(list, 0, 8);
+                    v = self.promote(cx, v, &target.ty, d)?;
+                }
+                cx.emit(Inst::Store(at, 0, v, 8));
+            }
+            ExprKind::Field(base, field) => {
+                let rec = self.expr(cx, base)?;
+                let rec = Op::V(cx.copy(rec));
+                let off = self.field_offset(&base.ty, field);
+                let mut v = self.expr(cx, value)?;
+                if let Some(op) = op {
+                    let old = cx.load(rec, off, 8);
+                    v = self.binary(cx, op, &target.ty, old, v, line)?;
+                }
+                if target.ty.is_heap() {
+                    let d = cx.load(rec, 0, 8);
+                    v = self.promote(cx, v, &target.ty, d)?;
+                }
+                cx.emit(Inst::Store(rec, off, v, 8));
+            }
+            _ => return internal(line, "internal: bad assignment".into()),
+        }
+        Ok(())
+    }
+
+    fn field_offset(&self, ty: &Ty, field: &str) -> i64 {
+        let Ty::Rec(r) = ty else { return 8 };
+        let i = self.checked.records[*r].fields.iter().position(|f| f.0 == field).unwrap_or(0);
+        8 * (i as i64 + 1)
+    }
+
+    /// Opens an arena level, runs `f`, copies its value out and closes the level.
+    fn rewind(&mut self, cx: &mut Cx, ty: &Ty, f: impl FnOnce(&mut Self, &mut Cx) -> R<Option<Op>>) -> R<Op> {
+        self.call(cx, "__enter", vec![], false)?;
+        cx.level += 1;
+        let mut v = f(self, cx)?.unwrap_or(Op::C(0));
+        if ty.is_heap() {
+            let d = self.depth(cx);
+            let d = cx.bin(BinK::Sub, d, Op::C(1));
+            v = self.promote(cx, v, ty, d)?;
+        }
+        let v = cx.copy(v);
+        cx.level -= 1;
+        self.call(cx, "__leave", vec![], false)?;
+        Ok(Op::V(v))
+    }
+
+    fn expr(&mut self, cx: &mut Cx, e: &Expr) -> R<Op> {
+        Ok(match &e.kind {
+            ExprKind::Int(v) => Op::C(*v),
+            ExprKind::Float(v) => Op::C(v.to_bits() as i64),
+            ExprKind::Bool(v) => Op::C(*v as i64),
+            ExprKind::Str(parts) => {
+                let mut out: Option<Op> = None;
+                for p in parts {
+                    let piece = match p {
+                        StrPart::Lit(s) => self.data(cx, s.as_bytes()),
+                        StrPart::Expr(x) => {
+                            let v = self.expr(cx, x)?;
+                            self.to_str(cx, v, &x.ty)?
+                        }
+                    };
+                    out = Some(match out {
+                        None => piece,
+                        Some(prev) => self.call(cx, "__str_concat", vec![prev, piece], true)?,
+                    });
+                }
+                match out {
+                    Some(v) => v,
+                    None => self.data(cx, b""),
+                }
+            }
+            ExprKind::Var(name) => match cx.find(name) {
+                // Copy: a later part of the same expression may reassign the variable.
+                Some(l) => {
+                    let v = l.v;
+                    Op::V(cx.copy(Op::V(v)))
+                }
+                None => return internal(e.line, format!("'{name}' does not exist")),
+            },
+            ExprKind::Unary(op, x) => {
+                let v = self.expr(cx, x)?;
+                match op {
+                    UnOp::Not => cx.bin(BinK::Xor, v, Op::C(1)),
+                    UnOp::BitNot => cx.un(UnK::Not, v),
+                    UnOp::Neg if x.ty == Ty::Float => cx.un(UnK::FNeg, v),
+                    UnOp::Neg => cx.un(UnK::Neg, v),
+                }
+            }
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+                let a = self.expr(cx, a)?;
+                let d = cx.copy(a);
+                let (more, done) = (cx.block(), cx.block());
+                let term = if *op == BinOp::And {
+                    Term::Br(Op::V(d), more, done)
+                } else {
+                    Term::Br(Op::V(d), done, more)
+                };
+                cx.end(term, more);
+                let b = self.expr(cx, b)?;
+                cx.emit(Inst::Mov(d, b));
+                cx.end(Term::Jmp(done), done);
+                Op::V(d)
+            }
+            ExprKind::Binary(op, a, b) => {
+                let ty = if a.ty == Ty::Never { b.ty.clone() } else { a.ty.clone() };
+                let x = self.expr(cx, a)?;
+                let y = self.expr(cx, b)?;
+                self.binary(cx, *op, &ty, x, y, e.line)?
+            }
+            ExprKind::Index(base, index) => {
+                let b = self.expr(cx, base)?;
+                let i = self.expr(cx, index)?;
+                let len = cx.load(b, 8, 8);
+                self.bounds(cx, i, len, e.line)?;
+                if base.ty == Ty::Str {
+                    let at = cx.bin(BinK::Add, b, i);
+                    cx.load(at, 16, 1)
+                } else {
+                    let data = cx.load(b, 24, 8);
+                    let off = cx.bin(BinK::Shl, i, Op::C(3));
+                    let at = cx.bin(BinK::Add, data, off);
+                    cx.load(at, 0, 8)
+                }
+            }
+            ExprKind::Field(base, field) => {
+                let off = self.field_offset(&base.ty, field);
+                let b = self.expr(cx, base)?;
+                cx.load(b, off, 8)
+            }
+            ExprKind::List(items) => {
+                let list = self.call(cx, "__list_new", vec![Op::C(items.len() as i64)], true)?;
+                for item in items {
+                    let v = self.expr(cx, item)?;
+                    self.call(cx, "__list_push", vec![list, v], false)?;
+                }
+                list
+            }
+            ExprKind::Record(_, fields) => {
+                let Ty::Rec(r) = e.ty else { return internal(e.line, "internal: record without type".into()) };
+                let n = self.checked.records[r].fields.len();
+                // Evaluate before allocating, in the order written.
+                let mut values = Vec::new();
+                for (name, x) in fields {
+                    let v = self.expr(cx, x)?;
+                    values.push((self.field_offset(&e.ty, name), v));
+                }
+                let rec = self.call(cx, "__record", vec![Op::C(8 * (n as i64 + 1))], true)?;
+                for (off, v) in values {
+                    cx.emit(Inst::Store(rec, off, v, 8));
+                }
+                rec
+            }
+            ExprKind::Rewind(body) => {
+                let ty = e.ty.clone();
+                self.rewind(cx, &ty, |lw, cx| lw.body_value(cx, body))?
+            }
+            ExprKind::If(cond, then, other) => {
+                let c = self.expr(cx, cond)?;
+                let d = cx.reg();
+                cx.emit(Inst::Mov(d, Op::C(0)));
+                let (yes, no, done) = (cx.block(), cx.block(), cx.block());
+                cx.end(Term::Br(c, yes, no), yes);
+                if let Some(v) = self.body_value(cx, then)? {
+                    cx.emit(Inst::Mov(d, v));
+                }
+                cx.end(Term::Jmp(done), no);
+                if let Some(other) = other
+                    && let Some(v) = self.body_value(cx, other)?
+                {
+                    cx.emit(Inst::Mov(d, v));
+                }
+                cx.end(Term::Jmp(done), done);
+                Op::V(d)
+            }
+            ExprKind::Match(value, arms, other) => {
+                let v = self.expr(cx, value)?;
+                let start = cx.cur;
+                let done = cx.block();
+                let mut cases = Vec::new();
+                for (keys, body) in arms {
+                    let b = cx.block();
+                    cx.cur = b;
+                    cases.extend(keys.iter().map(|k| (*k, b)));
+                    self.body_value(cx, body)?;
+                    cx.blocks[cx.cur].term = Term::Jmp(done);
+                }
+                let b = cx.block();
+                cx.cur = b;
+                self.body_value(cx, other)?;
+                cx.blocks[cx.cur].term = Term::Jmp(done);
+                // The first arm that lists a value wins.
+                let mut seen = HashSet::new();
+                cases.retain(|c| seen.insert(c.0));
+                cases.sort_by_key(|c| c.0);
+                cx.blocks[start].term = Term::Switch(v, cases, b);
+                cx.cur = done;
+                Op::C(0)
+            }
+            ExprKind::Each { var, source, filter, body, gpu } => {
+                self.each(cx, e, var, source, filter.as_deref(), body, *gpu)?
+            }
+            ExprKind::Comptime(inner) => self.expr(cx, inner)?,
+            ExprKind::Call(name, args) => self.invoke(cx, e, name, args)?,
+        })
+    }
+
+    fn invoke(&mut self, cx: &mut Cx, e: &Expr, name: &str, args: &[Expr]) -> R<Op> {
+        if self.sources.contains_key(name) {
+            let mut vals = Vec::new();
+            for a in args {
+                vals.push(self.expr(cx, a)?);
+            }
+            let returns = self.checked.sigs.get(name).is_none_or(|s| s.ret != Ty::Unit);
+            return self.call(cx, name, vals, returns);
+        }
+        if let Some(i) = self.prog.externs.iter().position(|x| x.name == name) {
+            let mut vals = Vec::new();
+            for a in args {
+                vals.push(self.expr(cx, a)?);
+            }
+            let d = self.prog.externs[i].returns.then(|| cx.reg());
+            cx.emit(Inst::CallExt(d, i, vals));
+            return Ok(d.map_or(Op::C(0), Op::V));
+        }
+        if self.generated.contains_key(name) || name.starts_with("__show_") || name.starts_with("__promote_") {
+            let mut vals = Vec::new();
+            for a in args {
+                vals.push(self.expr(cx, a)?);
+            }
+            return self.call(cx, name, vals, true);
+        }
+        if matches!(name, "print!" | "show!") {
+            return self.print(cx, name == "print!", args);
+        }
+        if name == "__funcptr" {
+            let ExprKind::Str(parts) = &args[0].kind else { return internal(e.line, "internal: __funcptr".into()) };
+            let [StrPart::Lit(f)] = &parts[..] else { return internal(e.line, "internal: __funcptr".into()) };
+            let id = self.func_id(f)?;
+            let d = cx.reg();
+            cx.emit(Inst::FuncAddr(d, id));
+            return Ok(Op::V(d));
+        }
+        let mut a = Vec::with_capacity(args.len());
+        for x in args {
+            a.push(self.expr(cx, x)?);
+        }
+        let ty = args.first().map_or(Ty::Int, |x| x.ty.clone());
+        let elem = match &ty {
+            Ty::List(t) => (**t).clone(),
+            _ => Ty::Int,
+        };
+        let float = |t: &Ty| *t == Ty::Float;
+        let size = |n: &str| (n[4..].parse::<u8>().unwrap_or(64) / 8).max(1);
+        let simple = |f: &str| -> Option<(&'static str, bool)> {
+            Some(match f {
+                "input!" => ("__input", true),
+                "eof!" => ("__eof", true),
+                "args!" => ("__args", true),
+                "exit!" => ("__rt_exit", false),
+                "clock!" => ("__clock", true),
+                "sleep!" => ("__sleep", false),
+                "random!" => ("__random", true),
+                "write!" => ("__write_file", false),
+                "split" => ("__split", true),
+                "lines" => ("__lines", true),
+                "words" => ("__words", true),
+                "join" => ("__join", true),
+                "trim" => ("__trim", true),
+                "upper" => ("__upper", true),
+                "lower" => ("__lower", true),
+                "find" => ("__find", true),
+                "repeat" => ("__repeat", true),
+                "chr" => ("__chr", true),
+                "range" => ("__range", true),
+                _ => return None,
+            })
+        };
+        if let Some((f, value)) = simple(name) {
+            return self.call(cx, f, a, value);
+        }
+        Ok(match name {
+            "read!" if a.len() == 1 => self.call(cx, "__read_file", a, true)?,
+            "read!" => self.call(cx, "__read_ints", a, true)?,
+            "len" => cx.load(a[0], 8, 8),
+            "push" => {
+                let mut v = a[1];
+                if elem.is_heap() {
+                    let d = cx.load(a[0], 0, 8);
+                    v = self.promote(cx, v, &elem, d)?;
+                }
+                self.call(cx, "__list_push", vec![a[0], v], false)?
+            }
+            "pop" => {
+                let place = self.place(cx, e.line);
+                self.call(cx, "__list_pop", vec![a[0], place], true)?
+            }
+            "sum" => {
+                let f = if float(&elem) { "__sum_float" } else { "__sum_int" };
+                self.call(cx, f, a, true)?
+            }
+            "min" | "max" if a.len() == 1 => {
+                let f = format!("__{name}_{}", if float(&elem) { "float" } else { "int" });
+                let place = self.place(cx, e.line);
+                self.call(cx, &f, vec![a[0], place], true)?
+            }
+            "min" | "max" => {
+                let k = if float(&ty) { BinK::FLt } else { BinK::Lt };
+                let (x, y) = if name == "min" { (a[1], a[0]) } else { (a[0], a[1]) };
+                // second when `x < y`
+                let c = cx.bin(k, x, y);
+                let d = cx.reg();
+                cx.emit(Inst::Mov(d, a[0]));
+                let (yes, done) = (cx.block(), cx.block());
+                cx.end(Term::Br(c, yes, done), yes);
+                cx.emit(Inst::Mov(d, a[1]));
+                cx.end(Term::Jmp(done), done);
+                Op::V(d)
+            }
+            "abs" if float(&ty) => cx.un(UnK::FAbs, a[0]),
+            "abs" => self.call(cx, "__abs", a, true)?,
+            "sqrt" => cx.un(UnK::FSqrt, a[0]),
+            "floor" => cx.un(UnK::FFloor, a[0]),
+            "str" => self.to_str(cx, a[0], &ty)?,
+            "int" => match ty {
+                Ty::Float => cx.un(UnK::FToI, a[0]),
+                Ty::Str => {
+                    let place = self.place(cx, e.line);
+                    self.call(cx, "__parse_int", vec![a[0], place], true)?
+                }
+                _ => a[0],
+            },
+            "float" => match ty {
+                Ty::Int => cx.un(UnK::IToF, a[0]),
+                Ty::Str => {
+                    let place = self.place(cx, e.line);
+                    self.call(cx, "__parse_float", vec![a[0], place], true)?
+                }
+                _ => a[0],
+            },
+            "sort" => {
+                let f = match elem {
+                    Ty::Float => "__sort_float",
+                    Ty::Str => "__sort_str",
+                    _ => "__sort_int",
+                };
+                self.call(cx, f, a, false)?
+            }
+            "contains" => {
+                let f = match (&ty, &elem) {
+                    (Ty::Str, _) => "__str_contains",
+                    (_, Ty::Str) => "__list_contains_str",
+                    (_, Ty::Float) => "__list_contains_float",
+                    _ => "__list_contains",
+                };
+                self.call(cx, f, a, true)?
+            }
+            "slice" => {
+                let f = if ty == Ty::Str { "__str_slice" } else { "__list_slice" };
+                let place = self.place(cx, e.line);
+                a.push(place);
+                self.call(cx, f, a, true)?
+            }
+            "ord" => {
+                let place = self.place(cx, e.line);
+                let len = cx.load(a[0], 8, 8);
+                let ok = cx.bin(BinK::Ne, len, Op::C(0));
+                self.require(cx, ok, e.line, "ord() of empty text")?;
+                let _ = place;
+                cx.load(a[0], 16, 1)
+            }
+            "copy" => self.call(cx, "__list_copy", a, true)?,
+            "assert" => {
+                let place = self.place(cx, e.line);
+                let msg = match a.get(1) {
+                    Some(m) => *m,
+                    None => self.data(cx, b"assertion failed"),
+                };
+                let (bad, good) = (cx.block(), cx.block());
+                cx.end(Term::Br(a[0], good, bad), bad);
+                self.call(cx, "__fail", vec![place, msg], false)?;
+                cx.end(Term::Trap, good);
+                Op::C(0)
+            }
+            "syscall!" => {
+                let d = cx.reg();
+                cx.emit(Inst::Syscall(d, a));
+                Op::V(d)
+            }
+            "peek8" | "peek16" | "peek32" | "peek64" => cx.load(a[0], 0, size(name)),
+            "poke8" | "poke16" | "poke32" | "poke64" => {
+                cx.emit(Inst::Store(a[0], 0, a[1], size(name)));
+                Op::C(0)
+            }
+            "bytes" => self.call(cx, "__bytes", a, true)?,
+            "addr" | "bits" | "frombits" => a[0],
+            "ushr" => cx.bin(BinK::Shr, a[0], a[1]),
+            "udiv" => cx.bin(BinK::UDiv, a[0], a[1]),
+            "urem" => cx.bin(BinK::URem, a[0], a[1]),
+            "umulh" => cx.bin(BinK::UMulH, a[0], a[1]),
+            "mulh" => cx.bin(BinK::MulH, a[0], a[1]),
+            "ult" => cx.bin(BinK::ULt, a[0], a[1]),
+            "ule" => cx.bin(BinK::ULe, a[0], a[1]),
+            "__global" => {
+                let Op::C(slot) = a[0] else { return internal(e.line, "internal: __global".into()) };
+                let d = cx.reg();
+                cx.emit(Inst::Bss(d, slot as u32 * 8));
+                Op::V(d)
+            }
+            "__alloc_raw" => return internal(e.line, "internal: __alloc_raw".into()),
+            "__argc" | "__argv" => {
+                let d = cx.reg();
+                cx.emit(Inst::Bss(d, if name == "__argc" { 8 } else { 16 }));
+                cx.load(Op::V(d), 0, 8)
+            }
+            "__callptr3" => {
+                let d = cx.reg();
+                cx.emit(Inst::CallPtr(Some(d), a[0], a[1..].to_vec()));
+                Op::V(d)
+            }
+            "__clone" => {
+                let d = cx.reg();
+                cx.emit(Inst::Clone(d, a[0], a[1], a[2], a[3]));
+                Op::V(d)
+            }
+            _ => return internal(e.line, format!("internal: unknown builtin '{name}'")),
+        })
+    }
+
+    fn print(&mut self, cx: &mut Cx, newline: bool, args: &[Expr]) -> R<Op> {
+        let allocates = args
+            .iter()
+            .any(|a| a.ty.is_heap() && expr_unshareable(a, &self.users, &self.checked.unshareable) || matches!(a.ty, Ty::List(_) | Ty::Rec(_)));
+        let emit = |lw: &mut Self, cx: &mut Cx| -> R<Option<Op>> {
+            for (i, x) in args.iter().enumerate() {
+                if i > 0 {
+                    lw.call(cx, "__out_space", vec![], false)?;
+                }
+                let v = lw.expr(cx, x)?;
+                match x.ty {
+                    Ty::Int => lw.call(cx, "__out_int", vec![v], false)?,
+                    Ty::Str => lw.call(cx, "__out_str", vec![v], false)?,
+                    _ => {
+                        let s = lw.to_str(cx, v, &x.ty)?;
+                        lw.call(cx, "__out_str", vec![s], false)?
+                    }
+                };
+            }
+            Ok(None)
+        };
+        // Text built only for printing is dropped straight away, so printing in a loop never piles up.
+        if allocates {
+            self.rewind(cx, &Ty::Unit, emit)?;
+        } else {
+            emit(self, cx)?;
+        }
+        if newline {
+            self.call(cx, "__out_newline", vec![], false)?;
+        }
+        Ok(Op::C(0))
+    }
+
+    fn each(
+        &mut self,
+        cx: &mut Cx,
+        e: &Expr,
+        var: &str,
+        source: &Iter,
+        filter: Option<&Expr>,
+        body: &Expr,
+        gpu: bool,
+    ) -> R<Op> {
+        let out_elem = match &e.ty {
+            Ty::List(t) => (**t).clone(),
+            _ => Ty::Int,
+        };
+        let elem = match source {
+            Iter::List(l) => match &l.ty {
+                Ty::List(t) => (**t).clone(),
+                _ => Ty::Int,
+            },
+            Iter::Range(..) => Ty::Int,
+        };
+        // `base` is the first number of a range; `list` is the source list.
+        let (base, list, count) = match source {
+            Iter::Range(a, b) => {
+                let a = self.expr(cx, a)?;
+                let a = Op::V(cx.copy(a));
+                let b = self.expr(cx, b)?;
+                let n = cx.bin(BinK::Sub, b, a);
+                let n = Op::V(cx.copy(n));
+                // An empty or backwards range gives an empty list.
+                let neg = cx.bin(BinK::Lt, n, Op::C(0));
+                let (fix, done) = (cx.block(), cx.block());
+                cx.end(Term::Br(neg, fix, done), fix);
+                let Op::V(nv) = n else { unreachable!() };
+                cx.emit(Inst::Mov(nv, Op::C(0)));
+                cx.end(Term::Jmp(done), done);
+                (a, None, n)
+            }
+            Iter::List(l) => {
+                let l = self.expr(cx, l)?;
+                let l = Op::V(cx.copy(l));
+                let n = cx.load(l, 8, 8);
+                (Op::C(0), Some(l), n)
+            }
+        };
+        let parallel = filter.is_none()
+            && !out_elem.is_heap()
+            && !expr_unshareable(body, &self.users, &self.checked.unshareable);
+        if parallel {
+            return self.each_parallel(cx, var, &elem, base, list, count, body, gpu);
+        }
+
+        let cap = if filter.is_none() { count } else { Op::C(8) };
+        let out = self.call(cx, "__list_new", vec![cap], true)?;
+        let i = cx.copy(Op::C(0));
+        let x = cx.reg();
+        let (head, inner, step, done) = (cx.block(), cx.block(), cx.block(), cx.block());
+        cx.end(Term::Jmp(head), head);
+        let more = cx.bin(BinK::Lt, Op::V(i), count);
+        cx.end(Term::Br(more, inner, done), inner);
+        self.fetch(cx, x, i, base, list);
+        cx.scopes.push(Vec::new());
+        cx.declare(var, x, elem);
+        if let Some(f) = filter {
+            let c = self.expr(cx, f)?;
+            let keep = cx.block();
+            cx.end(Term::Br(c, keep, step), keep);
+        }
+        let mut v = self.expr(cx, body)?;
+        if out_elem.is_heap() {
+            let d = cx.load(out, 0, 8);
+            v = self.promote(cx, v, &out_elem, d)?;
+        }
+        self.call(cx, "__list_push", vec![out, v], false)?;
+        cx.scopes.pop();
+        cx.end(Term::Jmp(step), step);
+        cx.emit(Inst::Bin(BinK::Add, i, Op::V(i), Op::C(1)));
+        cx.end(Term::Jmp(head), done);
+        Ok(out)
+    }
+
+    /// Loads item `i` of the source into `x`.
+    fn fetch(&mut self, cx: &mut Cx, x: V, i: V, base: Op, list: Option<Op>) {
+        match list {
+            Some(l) => {
+                let data = cx.load(l, 24, 8);
+                let off = cx.bin(BinK::Shl, Op::V(i), Op::C(3));
+                let at = cx.bin(BinK::Add, data, off);
+                cx.emit(Inst::Load(x, at, 0, 8));
+            }
+            None => cx.emit(Inst::Bin(BinK::Add, x, base, Op::V(i))),
+        }
+    }
+
+    /// The body becomes a function over a slice of the work, which the runtime may spread over threads.
+    #[allow(clippy::too_many_arguments)]
+    fn each_parallel(
+        &mut self,
+        cx: &mut Cx,
+        var: &str,
+        elem: &Ty,
+        base: Op,
+        list: Option<Op>,
+        count: Op,
+        body: &Expr,
+        gpu: bool,
+    ) -> R<Op> {
+        // Outer variables the body reads travel in the context block.
+        let mut captured: Vec<Local> = Vec::new();
+        let mut heavy = false;
+        walk_expr(
+            body,
+            &mut |x| match &x.kind {
+                ExprKind::Var(n) if n != var => {
+                    if let Some(l) = cx.find(n)
+                        && !captured.iter().any(|c| c.name == *n)
+                    {
+                        captured.push(l.clone());
+                    }
+                }
+                ExprKind::Call(n, _) if self.users.contains(n) => heavy = true,
+                _ => {}
+            },
+            &mut |_| {},
+        );
+
+        let out = self.call(cx, "__list_sized", vec![count], true)?;
+        let ctx = self.call(cx, "__record", vec![Op::C(8 * (captured.len() as i64 + 2))], true)?;
+        cx.emit(Inst::Store(ctx, 0, list.unwrap_or(base), 8));
+        cx.emit(Inst::Store(ctx, 8, out, 8));
+        for (i, c) in captured.iter().enumerate() {
+            cx.emit(Inst::Store(ctx, 16 + 8 * i as i64, Op::V(c.v), 8));
+        }
+
+        let name = format!("each${}", self.module.funcs.len());
+        let id = self.add_func(&name);
+        let mut w = Cx::new(3);
+        let (ctxv, lo, hi) = (Op::V(0), 1, Op::V(2));
+        for (i, c) in captured.iter().enumerate() {
+            let r = w.reg();
+            w.emit(Inst::Load(r, ctxv, 16 + 8 * i as i64, 8));
+            w.declare(&c.name, r, c.ty.clone());
+        }
+        let src = w.load(ctxv, 0, 8);
+        let dst = w.load(ctxv, 8, 8);
+        let dst = w.load(dst, 24, 8);
+        let x = w.reg();
+        w.declare(var, x, elem.clone());
+        let (head, inner, done) = (w.block(), w.block(), w.block());
+        w.end(Term::Jmp(head), head);
+        let more = w.bin(BinK::Lt, Op::V(lo), hi);
+        w.end(Term::Br(more, inner, done), inner);
+        self.fetch(&mut w, x, lo, src, list.map(|_| src));
+        let v = self.expr(&mut w, body)?;
+        let off = w.bin(BinK::Shl, Op::V(lo), Op::C(3));
+        let at = w.bin(BinK::Add, dst, off);
+        w.emit(Inst::Store(at, 0, v, 8));
+        w.emit(Inst::Bin(BinK::Add, lo, Op::V(lo), Op::C(1)));
+        w.end(Term::Jmp(head), done);
+        w.leave_flow(Term::Ret(Op::C(0)));
+        self.module.funcs[id] = ir::Func { name, params: 3, nvregs: w.nv, blocks: w.blocks };
+
+        let worker = cx.reg();
+        cx.emit(Inst::FuncAddr(worker, id));
+        let min = Op::C(if heavy { 2 } else { PARALLEL_MIN });
+        let done = cx.block();
+        if gpu
+            && let Some(shader) = crate::msl::kernel(body, var, elem, list.is_some(), &captured.iter().map(|c| (c.name.clone(), c.ty.clone())).collect::<Vec<_>>())
+        {
+            let shader = self.data(cx, shader.as_bytes());
+            let ncap = Op::C(captured.len() as i64);
+            let ok = self.call(cx, "__gpu_each", vec![shader, ctx, count, ncap, Op::C(list.is_some() as i64)], true)?;
+            let cpu = cx.block();
+            cx.end(Term::Br(ok, done, cpu), cpu);
+        }
+        self.call(cx, "__parallel", vec![Op::V(worker), ctx, count, min], false)?;
+        cx.end(Term::Jmp(done), done);
+        Ok(out)
+    }
+}
+
+fn used_names(body: &[Stmt]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let wrapper = Expr::new(ExprKind::Rewind(body.to_vec()), 1, 1);
+    walk_expr(
+        &wrapper,
+        &mut |e| {
+            if let ExprKind::Var(n) = &e.kind {
+                out.insert(n.clone());
+            }
+        },
+        &mut |_| {},
+    );
+    out
+}

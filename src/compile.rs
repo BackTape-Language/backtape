@@ -1,0 +1,287 @@
+//! The pipeline from source text to an optimized IR module.
+
+use crate::ast::*;
+use crate::check::{Checked, check};
+use crate::ir::Module;
+use crate::lower::Lowerer;
+use crate::parse::parse;
+use crate::vm::{Stop, Vm};
+use crate::{Error, opt};
+use std::collections::HashMap;
+use std::path::Path;
+
+const PRELUDE: &str = include_str!("prelude.bt");
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    /// The interpreter and `.btb` files.
+    Vm,
+    MacArm,
+    MacX64,
+    LinuxX64,
+    LinuxArm,
+    WindowsX64,
+}
+
+pub const NATIVE: [Target; 5] =
+    [Target::MacArm, Target::MacX64, Target::LinuxX64, Target::LinuxArm, Target::WindowsX64];
+
+impl Target {
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Vm => "btb",
+            Target::MacArm => "macos-arm64",
+            Target::MacX64 => "macos-x64",
+            Target::LinuxX64 => "linux-x64",
+            Target::LinuxArm => "linux-arm64",
+            Target::WindowsX64 => "windows-x64",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Target> {
+        NATIVE.iter().copied().find(|t| t.name() == s)
+    }
+
+    pub fn host() -> Option<Target> {
+        let arm = cfg!(target_arch = "aarch64");
+        Some(if cfg!(target_os = "macos") {
+            if arm { Target::MacArm } else { Target::MacX64 }
+        } else if cfg!(target_os = "linux") {
+            if arm { Target::LinuxArm } else { Target::LinuxX64 }
+        } else if cfg!(target_os = "windows") {
+            Target::WindowsX64
+        } else {
+            return None;
+        })
+    }
+
+    /// Which `os "..."` blocks of the prelude apply.
+    fn tags(self) -> &'static [&'static str] {
+        match self {
+            Target::Vm => &["vm"],
+            Target::MacArm => &["macos", "macos-arm64"],
+            Target::MacX64 => &["macos", "macos-x64"],
+            Target::LinuxX64 => &["linux-x64"],
+            Target::LinuxArm => &["linux-arm64"],
+            Target::WindowsX64 => &["windows"],
+        }
+    }
+}
+
+/// Parses and checks the runtime plus `source`.
+pub fn front(source: &str, target: Target) -> Result<(Program, Checked), Error> {
+    let mut prog = Program::default();
+    parse(PRELUDE, &mut prog, true, target.tags()).map_err(|e| e.within("prelude"))?;
+    parse(source, &mut prog, false, target.tags())?;
+    let checked = check(&mut prog)?;
+    Ok((prog, checked))
+}
+
+pub fn compile(source: &str, file: &Path, target: Target) -> Result<Module, Error> {
+    let (mut prog, checked) = front(source, target)?;
+    let name = file.file_name().map_or_else(|| "main.bt".into(), |n| n.to_string_lossy().into_owned());
+    let dir = file.parent().unwrap_or_else(|| Path::new(""));
+    let values = evaluate_comptime(source, &name, dir)?;
+    if !values.is_empty() {
+        for_each_expr(&mut prog, &mut |e| {
+            if matches!(e.kind, ExprKind::Comptime(_))
+                && let Some(v) = values.get(&(e.line, e.col))
+            {
+                *e = v.clone();
+            }
+            Ok(())
+        })?;
+    }
+    let mut module = Lowerer::run(&prog, &checked, &prog.main, &name, false)?;
+    opt::optimize(&mut module);
+    Ok(module)
+}
+
+/// Runs every `$` expression in the interpreter and returns its value by source position.
+fn evaluate_comptime(source: &str, name: &str, dir: &Path) -> Result<HashMap<(u32, u32), Expr>, Error> {
+    let mut values = HashMap::new();
+    if !source.contains('$') {
+        return Ok(values);
+    }
+    let (mut prog, checked) = front(source, Target::Vm)?;
+    // Top-level constants in order, so that later `$` expressions can use earlier ones.
+    let mut consts: Vec<Stmt> = Vec::new();
+    let mut main = std::mem::take(&mut prog.main);
+    let base = prog.clone();
+    let mut eval = |e: &mut Expr, consts: &[Stmt]| -> Result<(), Error> {
+        let ExprKind::Comptime(inner) = &e.kind else { return Ok(()) };
+        let key = (e.line, e.col);
+        let mut run = consts.to_vec();
+        run.push(Stmt::Return(Some((**inner).clone()), e.line));
+        let mut module = Lowerer::run(&base, &checked, &run, name, true)?;
+        opt::optimize(&mut module);
+        let mut vm = Vm::new(&module, &[]);
+        vm.dir = dir.to_path_buf();
+        let fail = |why: String| Error::new(key.0, key.1, format!("'$' failed while compiling: {why}"));
+        let value = match vm.run() {
+            Ok(v) => v,
+            Err(Stop::Exit(code)) => return Err(fail(format!("stopped with code {code}"))),
+            Err(Stop::Fault(why)) => return Err(fail(why)),
+        };
+        let literal = literal(&vm, &checked, &inner.ty, value, key, 0).map_err(fail)?;
+        values.insert(key, literal.clone());
+        *e = literal;
+        Ok(())
+    };
+    for s in &mut main {
+        for_each_in_stmt(s, &mut |e| eval(e, &consts))?;
+        if let Stmt::Let { name, .. } = s
+            && checked.consts.contains(name)
+        {
+            consts.push(s.clone());
+        }
+    }
+    for f in &mut prog.funcs {
+        for s in &mut f.body {
+            for_each_in_stmt(s, &mut |e| eval(e, &consts))?;
+        }
+    }
+    Ok(values)
+}
+
+fn literal(vm: &Vm, checked: &Checked, ty: &Ty, v: i64, at: (u32, u32), depth: u32) -> Result<Expr, String> {
+    let stop = |_| "bad value".to_string();
+    let kind = match ty {
+        Ty::Int => ExprKind::Int(v),
+        Ty::Bool => ExprKind::Bool(v != 0),
+        Ty::Float => ExprKind::Float(f64::from_bits(v as u64)),
+        Ty::Str => {
+            let len = vm.load(v + 8, 8).map_err(stop)?;
+            let bytes = vm.bytes(v + 16, len).map_err(stop)?;
+            let text = std::str::from_utf8(bytes).map_err(|_| "the text is not valid UTF-8".to_string())?;
+            ExprKind::Str(vec![StrPart::Lit(text.to_string())])
+        }
+        Ty::List(elem) => {
+            let len = vm.load(v + 8, 8).map_err(stop)?;
+            if len > 100_000 {
+                return Err(format!("a list of {len} items is too big to build into the program"));
+            }
+            let data = vm.load(v + 24, 8).map_err(stop)?;
+            let mut items = Vec::new();
+            for i in 0..len {
+                let item = vm.load(data + i * 8, 8).map_err(stop)?;
+                items.push(literal(vm, checked, elem, item, at, depth + 1)?);
+            }
+            ExprKind::List(items)
+        }
+        Ty::Rec(r) => {
+            if depth > 100 {
+                return Err("the value is nested too deeply".into());
+            }
+            let rec = &checked.records[*r];
+            let mut fields = Vec::new();
+            for (i, (name, t)) in rec.fields.iter().enumerate() {
+                let item = vm.load(v + 8 * (i as i64 + 1), 8).map_err(stop)?;
+                fields.push((name.clone(), literal(vm, checked, t, item, at, depth + 1)?));
+            }
+            ExprKind::Record(rec.name.clone(), fields)
+        }
+        _ => return Err("it gives no value".into()),
+    };
+    let mut e = Expr::new(kind, at.0, at.1);
+    e.ty = ty.clone();
+    Ok(e)
+}
+
+type Visit<'a> = dyn FnMut(&mut Expr) -> Result<(), Error> + 'a;
+
+fn for_each_expr(prog: &mut Program, f: &mut Visit) -> Result<(), Error> {
+    for s in &mut prog.main {
+        for_each_in_stmt(s, f)?;
+    }
+    for func in &mut prog.funcs {
+        for s in &mut func.body {
+            for_each_in_stmt(s, f)?;
+        }
+    }
+    Ok(())
+}
+
+fn for_each_in_stmt(s: &mut Stmt, f: &mut Visit) -> Result<(), Error> {
+    match s {
+        Stmt::Let { value, .. } => for_each_in_expr(value, f),
+        Stmt::Assign { target, value, .. } => {
+            for_each_in_expr(target, f)?;
+            for_each_in_expr(value, f)
+        }
+        Stmt::Expr(e) | Stmt::Return(Some(e), _) => for_each_in_expr(e, f),
+        Stmt::While { cond, body } => {
+            for_each_in_expr(cond, f)?;
+            body.iter_mut().try_for_each(|s| for_each_in_stmt(s, f))
+        }
+        Stmt::For { iter, body, .. } => {
+            for_each_in_iter(iter, f)?;
+            body.iter_mut().try_for_each(|s| for_each_in_stmt(s, f))
+        }
+        Stmt::Return(None, _) | Stmt::Break(_) | Stmt::Continue(_) => Ok(()),
+    }
+}
+
+fn for_each_in_iter(i: &mut Iter, f: &mut Visit) -> Result<(), Error> {
+    match i {
+        Iter::Range(a, b) => {
+            for_each_in_expr(a, f)?;
+            for_each_in_expr(b, f)
+        }
+        Iter::List(a) => for_each_in_expr(a, f),
+    }
+}
+
+/// Visits `e` first, then what is inside it.
+fn for_each_in_expr(e: &mut Expr, f: &mut Visit) -> Result<(), Error> {
+    f(e)?;
+    let block = |b: &mut Vec<Stmt>, f: &mut Visit| b.iter_mut().try_for_each(|s| for_each_in_stmt(s, f));
+    match &mut e.kind {
+        ExprKind::Str(parts) => {
+            for p in parts {
+                if let StrPart::Expr(x) = p {
+                    for_each_in_expr(x, f)?;
+                }
+            }
+        }
+        ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::Comptime(a) => for_each_in_expr(a, f)?,
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+            for_each_in_expr(a, f)?;
+            for_each_in_expr(b, f)?;
+        }
+        ExprKind::Call(_, args) | ExprKind::List(args) => {
+            for a in args {
+                for_each_in_expr(a, f)?;
+            }
+        }
+        ExprKind::Record(_, fields) => {
+            for (_, a) in fields {
+                for_each_in_expr(a, f)?;
+            }
+        }
+        ExprKind::Rewind(b) => block(b, f)?,
+        ExprKind::If(c, a, b) => {
+            for_each_in_expr(c, f)?;
+            block(a, f)?;
+            if let Some(b) = b {
+                block(b, f)?;
+            }
+        }
+        ExprKind::Match(v, arms, other) => {
+            for_each_in_expr(v, f)?;
+            for (_, b) in arms {
+                block(b, f)?;
+            }
+            block(other, f)?;
+        }
+        ExprKind::Each { source, filter, body, .. } => {
+            for_each_in_iter(source, f)?;
+            if let Some(x) = filter {
+                for_each_in_expr(x, f)?;
+            }
+            for_each_in_expr(body, f)?;
+        }
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) => {}
+    }
+    Ok(())
+}

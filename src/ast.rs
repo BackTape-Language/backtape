@@ -1,0 +1,159 @@
+//! Syntax tree. The checker fills in `Expr::ty`.
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Ty {
+    Unknown,
+    Unit,
+    Int,
+    Float,
+    Bool,
+    Str,
+    List(Box<Ty>),
+    Rec(usize),
+    /// `return`, `break` and `exit!` never produce a value.
+    Never,
+}
+
+impl Ty {
+    pub fn is_heap(&self) -> bool {
+        matches!(self, Ty::Str | Ty::List(_) | Ty::Rec(_))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum TyExpr {
+    Name(String, u32),
+    List(Box<TyExpr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    And,
+    Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    BitNot,
+}
+
+#[derive(Debug, Clone)]
+pub enum Iter {
+    Range(Box<Expr>, Box<Expr>),
+    List(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub enum StrPart {
+    Lit(String),
+    Expr(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(Vec<StrPart>),
+    Var(String),
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    Call(String, Vec<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Field(Box<Expr>, String),
+    List(Vec<Expr>),
+    Record(String, Vec<(String, Expr)>),
+    /// `[< ... >]`
+    Rewind(Vec<Stmt>),
+    If(Box<Expr>, Vec<Stmt>, Option<Vec<Stmt>>),
+    Each {
+        var: String,
+        source: Iter,
+        filter: Option<Box<Expr>>,
+        body: Box<Expr>,
+        gpu: bool,
+    },
+    Match(Box<Expr>, Vec<(Vec<i64>, Vec<Stmt>)>, Vec<Stmt>),
+    /// `$ expr`
+    Comptime(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub line: u32,
+    pub col: u32,
+    pub ty: Ty,
+}
+
+impl Expr {
+    pub fn new(kind: ExprKind, line: u32, col: u32) -> Self {
+        Expr { kind, line, col, ty: Ty::Unknown }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let { name: String, ann: Option<TyExpr>, value: Expr, line: u32 },
+    Assign { target: Expr, op: Option<BinOp>, value: Expr, line: u32 },
+    Expr(Expr),
+    While { cond: Expr, body: Vec<Stmt> },
+    For { var: String, iter: Iter, body: Vec<Stmt>, line: u32 },
+    Break(u32),
+    Continue(u32),
+    Return(Option<Expr>, u32),
+}
+
+#[derive(Debug, Clone)]
+pub struct Func {
+    pub name: String,
+    pub params: Vec<(String, TyExpr)>,
+    pub ret: Option<TyExpr>,
+    pub body: Vec<Stmt>,
+    pub line: u32,
+    /// Runtime code: lives in the prelude, may do anything.
+    pub prelude: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Extern {
+    pub name: String,
+    /// Library and symbol, e.g. ("libSystem", "_write"). Library "vm" is the interpreter.
+    pub lib: String,
+    pub symbol: String,
+    pub params: usize,
+    pub returns: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Record {
+    pub name: String,
+    pub fields: Vec<(String, TyExpr)>,
+    pub line: u32,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Program {
+    pub records: Vec<Record>,
+    pub funcs: Vec<Func>,
+    pub externs: Vec<Extern>,
+    pub main: Vec<Stmt>,
+}

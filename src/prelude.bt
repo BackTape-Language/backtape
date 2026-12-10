@@ -1,0 +1,1334 @@
+// The BackTape runtime, written in BackTape. Only what a program uses ends up in its binary.
+//
+// str    [depth, length, bytes..., 0]
+// list   [depth, length, capacity, data]   every element is 8 bytes
+// record [depth, field, field, ...]
+//
+// Zeroed memory (__global): slot 0 depth, 1 argc, 2 argv, 3 stdout is a terminal, 4 output used,
+// 5 input length, 6 input position, 7 end of input, 8 processors, 9 random state, 10 cached output
+// handle. 64..127 thread stacks. Bytes: 1024 output buffer, 66560 input buffer, 70656 scratch,
+// 71680 arena table (3 words per depth).
+
+// ---- memory ----------------------------------------------------------------------------------
+
+fn __depth() -> int { peek64(__global(0)) }
+
+fn __entry(d: int) -> int { __global(0) + 71680 + d * 24 }
+
+fn __alloc_at(d: int, size: int) -> int {
+    size = (size + 15) & ~7
+    e := __entry(d)
+    chunk := peek64(e + 8)
+    if chunk != 0 {
+        at := peek64(e + 16)
+        if at + size <= peek64(chunk + 8) {
+            poke64(e + 16, at + size)
+            return at
+        }
+    }
+    __grow(e, size)
+}
+
+// Move to the next chunk, adding one when the next is missing or too small.
+fn __grow(e: int, size: int) -> int {
+    chunk := peek64(e + 8)
+    next := peek64(e)
+    want := 65536
+    if chunk != 0 {
+        next = peek64(chunk)
+        want = (peek64(chunk + 8) - chunk) * 2
+        if want > 67108864 { want = 67108864 }
+    }
+    if next == 0 or peek64(next + 8) - next - 16 < size {
+        if want < size + 16 { want = size + 16 }
+        fresh := __os_alloc(want)
+        if fresh == 0 { __die("out of memory") }
+        poke64(fresh, next)
+        poke64(fresh + 8, fresh + want)
+        if chunk == 0 { poke64(e, fresh) } else { poke64(chunk, fresh) }
+        next = fresh
+    }
+    poke64(e + 8, next)
+    poke64(e + 16, next + 16 + size)
+    next + 16
+}
+
+fn __alloc(size: int) -> int { __alloc_at(__depth(), size) }
+
+fn __enter() {
+    d := __depth() + 1
+    if d >= 4000 { __die("too many rewind blocks inside each other") }
+    poke64(__global(0), d)
+}
+
+fn __leave() {
+    d := __depth()
+    e := __entry(d)
+    head := peek64(e)
+    poke64(e + 8, head)
+    if head != 0 { poke64(e + 16, head + 16) }
+    poke64(__global(0), d - 1)
+}
+
+fn __bytes(n: int) -> int {
+    p := __os_alloc(n + 16)
+    if p == 0 { __die("out of memory") }
+    p
+}
+
+fn __copy8(dst: int, src: int, words: int) {
+    i := 0
+    while i < words {
+        poke64(dst + i * 8, peek64(src + i * 8))
+        i += 1
+    }
+}
+
+fn __copy1(dst: int, src: int, n: int) {
+    i := 0
+    while i + 8 <= n {
+        poke64(dst + i, peek64(src + i))
+        i += 8
+    }
+    while i < n {
+        poke8(dst + i, peek8(src + i))
+        i += 1
+    }
+}
+
+fn __record(size: int) -> int {
+    p := __alloc(size)
+    poke64(p, __depth())
+    p
+}
+
+// ---- lists -----------------------------------------------------------------------------------
+
+fn __list_new_at(cap: int, d: int) -> int {
+    if cap < 4 { cap = 4 }
+    list := __alloc_at(d, 32)
+    poke64(list, d)
+    poke64(list + 8, 0)
+    poke64(list + 16, cap)
+    poke64(list + 24, __alloc_at(d, cap * 8))
+    list
+}
+
+fn __list_new(cap: int) -> int { __list_new_at(cap, __depth()) }
+
+fn __list_sized(n: int) -> int {
+    list := __list_new(n)
+    poke64(list + 8, n)
+    list
+}
+
+fn __list_push(list: int, value: int) {
+    n := peek64(list + 8)
+    cap := peek64(list + 16)
+    if n == cap {
+        data := __alloc_at(peek64(list), cap * 16)
+        __copy8(data, peek64(list + 24), n)
+        poke64(list + 16, cap * 2)
+        poke64(list + 24, data)
+    }
+    poke64(peek64(list + 24) + n * 8, value)
+    poke64(list + 8, n + 1)
+}
+
+fn __list_pop(list: int, place: int) -> int {
+    n := peek64(list + 8) - 1
+    if n < 0 { __fail(place, "pop() of an empty list") }
+    poke64(list + 8, n)
+    peek64(peek64(list + 24) + n * 8)
+}
+
+fn __promote_str(s: int, d: int) -> int {
+    if peek64(s) <= d { return s }
+    n := peek64(s + 8)
+    out := __alloc_at(d, n + 17)
+    poke64(out, d)
+    poke64(out + 8, n)
+    __copy1(out + 16, s + 16, n + 1)
+    out
+}
+
+fn __promote_flat(list: int, d: int) -> int {
+    if peek64(list) <= d { return list }
+    n := peek64(list + 8)
+    out := __list_new_at(n, d)
+    __copy8(peek64(out + 24), peek64(list + 24), n)
+    poke64(out + 8, n)
+    out
+}
+
+fn __list_part(list: int, from: int, n: int) -> int {
+    out := __list_new(n)
+    __copy8(peek64(out + 24), peek64(list + 24) + from * 8, n)
+    poke64(out + 8, n)
+    out
+}
+
+fn __list_copy(list: int) -> int { __list_part(list, 0, peek64(list + 8)) }
+
+fn __list_concat(a: int, b: int) -> int {
+    na := peek64(a + 8)
+    nb := peek64(b + 8)
+    out := __list_new(na + nb)
+    __copy8(peek64(out + 24), peek64(a + 24), na)
+    __copy8(peek64(out + 24) + na * 8, peek64(b + 24), nb)
+    poke64(out + 8, na + nb)
+    out
+}
+
+fn __list_slice(list: int, from: int, to: int, place: int) -> int {
+    __check_slice(from, to, peek64(list + 8), place)
+    __list_part(list, from, to - from)
+}
+
+fn __check_slice(from: int, to: int, len: int, place: int) {
+    if from < 0 or to < from or to > len {
+        __fail(place, __str_concat(__str_concat(__str_concat(__str_concat(__str_concat(
+            "slice ", __str_int(from)), ".."), __str_int(to)), " is outside length "), __str_int(len)))
+    }
+}
+
+fn __list_contains(list: int, v: int) -> int {
+    data := peek64(list + 24)
+    i := 0
+    while i < peek64(list + 8) {
+        if peek64(data + i * 8) == v { return 1 }
+        i += 1
+    }
+    0
+}
+
+fn __list_contains_float(list: int, v: float) -> int {
+    data := peek64(list + 24)
+    i := 0
+    while i < peek64(list + 8) {
+        if frombits(peek64(data + i * 8)) == v { return 1 }
+        i += 1
+    }
+    0
+}
+
+fn __list_contains_str(list: int, v: int) -> int {
+    data := peek64(list + 24)
+    i := 0
+    while i < peek64(list + 8) {
+        if __str_eq(peek64(data + i * 8), v) == 1 { return 1 }
+        i += 1
+    }
+    0
+}
+
+fn __range(a: int, b: int) -> int {
+    n := b - a
+    if n < 0 { n = 0 }
+    out := __list_sized(n)
+    data := peek64(out + 24)
+    i := 0
+    while i < n {
+        poke64(data + i * 8, a + i)
+        i += 1
+    }
+    out
+}
+
+// ---- numbers over lists ----------------------------------------------------------------------
+
+fn __abs(v: int) -> int {
+    if v < 0 { return -v }
+    v
+}
+
+fn __sum_int(list: int) -> int {
+    data := peek64(list + 24)
+    n := peek64(list + 8)
+    total := 0
+    i := 0
+    while i < n {
+        total += peek64(data + i * 8)
+        i += 1
+    }
+    total
+}
+
+fn __sum_float(list: int) -> float {
+    data := peek64(list + 24)
+    n := peek64(list + 8)
+    total := 0.0
+    i := 0
+    while i < n {
+        total += frombits(peek64(data + i * 8))
+        i += 1
+    }
+    total
+}
+
+// kind: 0 int, 1 float, 2 str
+fn __less(a: int, b: int, kind: int) -> bool {
+    if kind == 0 { return a < b }
+    if kind == 1 { return frombits(a) < frombits(b) }
+    __str_cmp(a, b) < 0
+}
+
+fn __pick(list: int, kind: int, biggest: bool, place: int) -> int {
+    n := peek64(list + 8)
+    if n == 0 { __fail(place, "min() or max() of an empty list") }
+    data := peek64(list + 24)
+    best := peek64(data)
+    i := 1
+    while i < n {
+        v := peek64(data + i * 8)
+        take := false
+        if biggest { take = __less(best, v, kind) } else { take = __less(v, best, kind) }
+        if take { best = v }
+        i += 1
+    }
+    best
+}
+
+fn __min_int(list: int, place: int) -> int { __pick(list, 0, false, place) }
+fn __max_int(list: int, place: int) -> int { __pick(list, 0, true, place) }
+fn __min_float(list: int, place: int) -> int { __pick(list, 1, false, place) }
+fn __max_float(list: int, place: int) -> int { __pick(list, 1, true, place) }
+
+// Heapsort: in place, no worst case, no extra memory.
+fn __sink(data: int, start: int, n: int, kind: int) {
+    root := start
+    v := peek64(data + root * 8)
+    while root * 2 + 1 < n {
+        child := root * 2 + 1
+        c := peek64(data + child * 8)
+        if child + 1 < n {
+            d := peek64(data + child * 8 + 8)
+            if __less(c, d, kind) {
+                child += 1
+                c = d
+            }
+        }
+        if not __less(v, c, kind) { break }
+        poke64(data + root * 8, c)
+        root = child
+    }
+    poke64(data + root * 8, v)
+}
+
+fn __sort(list: int, kind: int) {
+    data := peek64(list + 24)
+    n := peek64(list + 8)
+    i := n / 2 - 1
+    while i >= 0 {
+        __sink(data, i, n, kind)
+        i -= 1
+    }
+    last := n - 1
+    while last > 0 {
+        v := peek64(data)
+        poke64(data, peek64(data + last * 8))
+        poke64(data + last * 8, v)
+        __sink(data, 0, last, kind)
+        last -= 1
+    }
+}
+
+fn __sort_int(list: int) { __sort(list, 0) }
+fn __sort_float(list: int) { __sort(list, 1) }
+fn __sort_str(list: int) { __sort(list, 2) }
+
+// ---- text ------------------------------------------------------------------------------------
+
+fn __str_new(n: int) -> int {
+    s := __alloc(n + 17)
+    poke64(s, __depth())
+    poke64(s + 8, n)
+    poke8(s + 16 + n, 0)
+    s
+}
+
+fn __str_from(at: int, n: int) -> int {
+    s := __str_new(n)
+    __copy1(s + 16, at, n)
+    s
+}
+
+fn __str_concat(a: int, b: int) -> int {
+    na := peek64(a + 8)
+    nb := peek64(b + 8)
+    s := __str_new(na + nb)
+    __copy1(s + 16, a + 16, na)
+    __copy1(s + 16 + na, b + 16, nb)
+    s
+}
+
+fn __str_cmp(a: int, b: int) -> int {
+    na := peek64(a + 8)
+    nb := peek64(b + 8)
+    n := na
+    if nb < n { n = nb }
+    i := 0
+    while i < n {
+        x := peek8(a + 16 + i)
+        y := peek8(b + 16 + i)
+        if x != y {
+            if x < y { return -1 }
+            return 1
+        }
+        i += 1
+    }
+    if na < nb { return -1 }
+    if na > nb { return 1 }
+    0
+}
+
+fn __str_eq(a: int, b: int) -> int {
+    if peek64(a + 8) != peek64(b + 8) { return 0 }
+    if __str_cmp(a, b) == 0 { return 1 }
+    0
+}
+
+fn __str_slice(s: int, from: int, to: int, place: int) -> int {
+    __check_slice(from, to, peek64(s + 8), place)
+    __str_from(s + 16 + from, to - from)
+}
+
+// Writes the digits of `v` so that they end at `end`; returns where they start.
+fn __digits(v: int, end: int) -> int {
+    at := end
+    negative := v < 0
+    while true {
+        d := v % 10
+        if d < 0 { d = -d }
+        at -= 1
+        poke8(at, 48 + d)
+        v /= 10
+        if v == 0 { break }
+    }
+    if negative {
+        at -= 1
+        poke8(at, 45)
+    }
+    at
+}
+
+fn __str_int(v: int) -> int {
+    end := __global(0) + 70656 + 64
+    at := __digits(v, end)
+    __str_from(at, end - at)
+}
+
+fn __str_bool(v: int) -> int {
+    if v != 0 { return addr("true") }
+    addr("false")
+}
+
+fn __str_quote(s: int) -> int { __str_concat(__str_concat("\"", s), "\"") }
+
+// Up to six decimals; very large and very small numbers use an exponent.
+fn __str_float(x: float) -> int {
+    if x != x { return addr("nan") }
+    sign := addr("")
+    if bits(x) < 0 {
+        sign = addr("-")
+        x = frombits(bits(x) & 9223372036854775807)
+    }
+    if x > 1.7976931348623157e308 { return __str_concat(sign, addr("inf")) }
+    exp := 0
+    if x != 0.0 and (x >= 1.0e15 or x < 1.0e-4) {
+        while x >= 10.0 {
+            x /= 10.0
+            exp += 1
+        }
+        while x < 1.0 {
+            x *= 10.0
+            exp -= 1
+        }
+    }
+    whole := int(x)
+    frac := int((x - float(whole)) * 1000000.0 + 0.5)
+    if frac >= 1000000 {
+        whole += 1
+        frac -= 1000000
+    }
+    if exp != 0 and whole >= 10 {
+        whole = 1
+        exp += 1
+    }
+    scratch := __global(0) + 70656 + 128
+    n := 6
+    poke8(scratch, 46)
+    while n > 0 {
+        poke8(scratch + n, 48 + frac % 10)
+        frac /= 10
+        n -= 1
+    }
+    len := 7
+    while len > 2 and peek8(scratch + len - 1) == 48 { len -= 1 }
+    tail := __str_from(scratch, len)
+    out := __str_concat(__str_concat(sign, __str_int(whole)), tail)
+    if exp != 0 { out = __str_concat(__str_concat(out, "e"), __str_int(exp)) }
+    out
+}
+
+fn __is_space(c: int) -> bool { c == 32 or c >= 9 and c <= 13 }
+
+fn __parse_fail(s: int, place: int) {
+    __fail(place, __str_concat(__str_concat("not a number: '", s), "'"))
+}
+
+fn __parse_int(s: int, place: int) -> int {
+    t := __trim(s)
+    n := peek64(t + 8)
+    i := 0
+    negative := false
+    if n > 0 and (peek8(t + 16) == 45 or peek8(t + 16) == 43) {
+        negative = peek8(t + 16) == 45
+        i = 1
+    }
+    if i == n { __parse_fail(s, place) }
+    v := 0
+    while i < n {
+        d := peek8(t + 16 + i) - 48
+        if d < 0 or d > 9 { __parse_fail(s, place) }
+        if v < -922337203685477580 or v == -922337203685477580 and d > 8 { __parse_fail(s, place) }
+        v = v * 10 - d
+        i += 1
+    }
+    if negative { return v }
+    if v == -9223372036854775807 - 1 { __parse_fail(s, place) }
+    -v
+}
+
+fn __parse_float(s: int, place: int) -> float {
+    t := __trim(s)
+    n := peek64(t + 8)
+    at := t + 16
+    i := 0
+    negative := false
+    if n > 0 and (peek8(at) == 45 or peek8(at) == 43) {
+        negative = peek8(at) == 45
+        i = 1
+    }
+    mantissa := 0
+    exp := 0
+    digits := 0
+    dot := false
+    while i < n {
+        c := peek8(at + i)
+        if c >= 48 and c <= 57 {
+            if mantissa < 100000000000000000 {
+                mantissa = mantissa * 10 + c - 48
+                if dot { exp -= 1 }
+            } else if not dot {
+                exp += 1
+            }
+            digits += 1
+        } else if c == 46 and not dot {
+            dot = true
+        } else {
+            break
+        }
+        i += 1
+    }
+    if digits == 0 { __parse_fail(s, place) }
+    if i < n and (peek8(at + i) == 101 or peek8(at + i) == 69) {
+        i += 1
+        down := false
+        if i < n and (peek8(at + i) == 45 or peek8(at + i) == 43) {
+            down = peek8(at + i) == 45
+            i += 1
+        }
+        e := 0
+        if i == n { __parse_fail(s, place) }
+        while i < n and peek8(at + i) >= 48 and peek8(at + i) <= 57 {
+            if e < 10000 { e = e * 10 + peek8(at + i) - 48 }
+            i += 1
+        }
+        if down { exp -= e } else { exp += e }
+    }
+    if i != n { __parse_fail(s, place) }
+    power := 1.0
+    k := exp
+    if k < 0 { k = -k }
+    if k > 350 { k = 350 }
+    while k > 0 {
+        power *= 10.0
+        k -= 1
+    }
+    out := float(mantissa)
+    if exp < 0 { out /= power } else { out *= power }
+    if negative { out = -out }
+    out
+}
+
+fn __find_at(s: int, sub: int, from: int) -> int {
+    n := peek64(s + 8)
+    m := peek64(sub + 8)
+    i := from
+    while i + m <= n {
+        j := 0
+        while j < m and peek8(s + 16 + i + j) == peek8(sub + 16 + j) { j += 1 }
+        if j == m { return i }
+        i += 1
+    }
+    -1
+}
+
+fn __find(s: int, sub: int) -> int { __find_at(s, sub, 0) }
+
+fn __str_contains(s: int, sub: int) -> int {
+    if __find_at(s, sub, 0) >= 0 { return 1 }
+    0
+}
+
+fn __split(s: int, sep: int) -> int {
+    out := __list_new(4)
+    n := peek64(s + 8)
+    m := peek64(sep + 8)
+    if m == 0 {
+        i := 0
+        while i < n {
+            __list_push(out, __str_from(s + 16 + i, 1))
+            i += 1
+        }
+        return out
+    }
+    from := 0
+    while true {
+        at := __find_at(s, sep, from)
+        if at < 0 { break }
+        __list_push(out, __str_from(s + 16 + from, at - from))
+        from = at + m
+    }
+    __list_push(out, __str_from(s + 16 + from, n - from))
+    out
+}
+
+fn __lines(s: int) -> int {
+    out := __list_new(4)
+    n := peek64(s + 8)
+    from := 0
+    i := 0
+    while i < n {
+        if peek8(s + 16 + i) == 10 {
+            end := i
+            if end > from and peek8(s + 15 + end) == 13 { end -= 1 }
+            __list_push(out, __str_from(s + 16 + from, end - from))
+            from = i + 1
+        }
+        i += 1
+    }
+    if from < n { __list_push(out, __str_from(s + 16 + from, n - from)) }
+    out
+}
+
+fn __words(s: int) -> int {
+    out := __list_new(4)
+    n := peek64(s + 8)
+    i := 0
+    while i < n {
+        while i < n and __is_space(peek8(s + 16 + i)) { i += 1 }
+        from := i
+        while i < n and not __is_space(peek8(s + 16 + i)) { i += 1 }
+        if i > from { __list_push(out, __str_from(s + 16 + from, i - from)) }
+    }
+    out
+}
+
+fn __join(list: int, sep: int) -> int {
+    n := peek64(list + 8)
+    data := peek64(list + 24)
+    m := peek64(sep + 8)
+    total := 0
+    i := 0
+    while i < n {
+        total += peek64(peek64(data + i * 8) + 8)
+        i += 1
+    }
+    if n > 1 { total += (n - 1) * m }
+    out := __str_new(total)
+    at := out + 16
+    i = 0
+    while i < n {
+        if i > 0 {
+            __copy1(at, sep + 16, m)
+            at += m
+        }
+        part := peek64(data + i * 8)
+        __copy1(at, part + 16, peek64(part + 8))
+        at += peek64(part + 8)
+        i += 1
+    }
+    out
+}
+
+fn __trim(s: int) -> int {
+    from := 0
+    to := peek64(s + 8)
+    while from < to and __is_space(peek8(s + 16 + from)) { from += 1 }
+    while to > from and __is_space(peek8(s + 15 + to)) { to -= 1 }
+    __str_from(s + 16 + from, to - from)
+}
+
+fn __recase(s: int, low: int, delta: int) -> int {
+    n := peek64(s + 8)
+    out := __str_new(n)
+    i := 0
+    while i < n {
+        c := peek8(s + 16 + i)
+        if c >= low and c < low + 26 { c += delta }
+        poke8(out + 16 + i, c)
+        i += 1
+    }
+    out
+}
+
+fn __upper(s: int) -> int { __recase(s, 97, -32) }
+fn __lower(s: int) -> int { __recase(s, 65, 32) }
+
+fn __repeat(s: int, times: int) -> int {
+    n := peek64(s + 8)
+    if times < 0 { times = 0 }
+    if n > 0 and times > 1000000000 / n { __die("repeat() would make more than 1 GB of text") }
+    out := __str_new(n * times)
+    i := 0
+    while i < times {
+        __copy1(out + 16 + i * n, s + 16, n)
+        i += 1
+    }
+    out
+}
+
+fn __chr(c: int) -> int {
+    s := __str_new(1)
+    poke8(s + 16, c)
+    s
+}
+
+// ---- output ----------------------------------------------------------------------------------
+
+fn __write_all(fd: int, at: int, n: int) {
+    while n > 0 {
+        done := __os_write(fd, at, n)
+        if done <= 0 { return }
+        at += done
+        n -= done
+    }
+}
+
+fn __flush() {
+    used := peek64(__global(4))
+    if used > 0 {
+        poke64(__global(4), 0)
+        __write_all(1, __global(0) + 1024, used)
+    }
+}
+
+fn __out_raw(at: int, n: int) {
+    used := peek64(__global(4))
+    if used + n > 65536 {
+        __flush()
+        used = 0
+        if n > 65536 {
+            __write_all(1, at, n)
+            return
+        }
+    }
+    __copy1(__global(0) + 1024 + used, at, n)
+    poke64(__global(4), used + n)
+}
+
+fn __out_str(s: int) { __out_raw(s + 16, peek64(s + 8)) }
+
+fn __out_int(v: int) {
+    end := __global(0) + 70656 + 64
+    at := __digits(v, end)
+    __out_raw(at, end - at)
+}
+
+fn __out_byte(c: int) {
+    at := __global(0) + 70656 + 96
+    poke8(at, c)
+    __out_raw(at, 1)
+}
+
+fn __out_space() { __out_byte(32) }
+
+fn __out_newline() {
+    __out_byte(10)
+    if peek64(__global(3)) != 0 { __flush() }
+}
+
+// ---- errors and start-up ---------------------------------------------------------------------
+
+fn __rt_init() {
+    poke64(__global(3), __os_isatty(1))
+}
+
+fn __rt_exit(code: int) {
+    __flush()
+    __os_exit(code)
+}
+
+fn __err(s: int) { __write_all(2, s + 16, peek64(s + 8)) }
+
+fn __fail(place: int, message: int) {
+    __flush()
+    __err(place)
+    __err(message)
+    __err("\n")
+    __os_exit(1)
+}
+
+fn __die(message: int) { __fail(addr("bt: "), message) }
+
+fn __fail_index(place: int, i: int, len: int) {
+    m := __str_concat(__str_concat("index ", __str_int(i)), " is out of bounds (length ")
+    __fail(place, __str_concat(__str_concat(m, __str_int(len)), ")"))
+}
+
+// ---- input, files, time ----------------------------------------------------------------------
+
+fn __fill() -> bool {
+    if peek64(__global(6)) < peek64(__global(5)) { return true }
+    if peek64(__global(7)) != 0 { return false }
+    __flush()
+    n := __os_read(0, __global(0) + 66560, 4096)
+    if n <= 0 {
+        poke64(__global(7), 1)
+        return false
+    }
+    poke64(__global(5), n)
+    poke64(__global(6), 0)
+    true
+}
+
+fn __eof() -> int {
+    if __fill() { return 0 }
+    1
+}
+
+fn __input() -> int {
+    out := __list_new(16)
+    while __fill() {
+        at := peek64(__global(6))
+        c := peek8(__global(0) + 66560 + at)
+        poke64(__global(6), at + 1)
+        if c == 10 { break }
+        __list_push(out, c)
+    }
+    n := peek64(out + 8)
+    data := peek64(out + 24)
+    if n > 0 and peek64(data + n * 8 - 8) == 13 { n -= 1 }
+    s := __str_new(n)
+    i := 0
+    while i < n {
+        poke8(s + 16 + i, peek64(data + i * 8))
+        i += 1
+    }
+    s
+}
+
+fn __cannot(what: int, path: int) {
+    __flush()
+    __die(__str_concat(__str_concat(__str_concat(what, " '"), path), "'"))
+}
+
+fn __read_file(path: int) -> int {
+    fd := __os_open(path + 16, 0)
+    if fd < 0 { __cannot("cannot open", path) }
+    cap := 65536
+    buf := __alloc(cap)
+    n := 0
+    while true {
+        if n == cap {
+            bigger := __alloc(cap * 2)
+            __copy1(bigger, buf, n)
+            buf = bigger
+            cap *= 2
+        }
+        got := __os_read(fd, buf + n, cap - n)
+        if got < 0 { __cannot("cannot read", path) }
+        if got == 0 { break }
+        n += got
+    }
+    __os_close(fd)
+    __str_from(buf, n)
+}
+
+fn __read_ints(path: int, limit: int) -> int {
+    text := __read_file(path)
+    out := __list_new(16)
+    n := peek64(text + 8)
+    i := 0
+    while peek64(out + 8) < limit {
+        while i < n and (__is_space(peek8(text + 16 + i)) or peek8(text + 16 + i) == 44) { i += 1 }
+        if i >= n { break }
+        from := i
+        while i < n and not __is_space(peek8(text + 16 + i)) and peek8(text + 16 + i) != 44 { i += 1 }
+        __list_push(out, __parse_int(__str_from(text + 16 + from, i - from), path))
+    }
+    out
+}
+
+fn __write_file(path: int, content: int) {
+    fd := __os_open(path + 16, 1)
+    if fd < 0 { __cannot("cannot write", path) }
+    at := content + 16
+    left := peek64(content + 8)
+    while left > 0 {
+        done := __os_write(fd, at, left)
+        if done <= 0 { __cannot("cannot write", path) }
+        at += done
+        left -= done
+    }
+    __os_close(fd)
+}
+
+fn __clock() -> int { __os_clock() }
+
+fn __sleep(ms: int) {
+    __flush()
+    if ms > 0 { __os_sleep(ms) }
+}
+
+fn __random(n: int) -> int {
+    s := peek64(__global(9))
+    if s == 0 { s = __os_clock() * 2654435761 + __global(0) + 1 }
+    s = s ^ (s << 13)
+    s = s ^ ushr(s, 7)
+    s = s ^ (s << 17)
+    poke64(__global(9), s)
+    if n <= 0 { return 0 }
+    urem(ushr(s, 1), n)
+}
+
+// ---- threads ---------------------------------------------------------------------------------
+
+// A job is [function, context, items, first slice, stride, slice size]. Threads take slices in turn,
+// which spreads uneven work well enough without a shared counter.
+fn __thread_entry(job: int) -> int {
+    f := peek64(job)
+    context := peek64(job + 8)
+    n := peek64(job + 16)
+    k := peek64(job + 24)
+    stride := peek64(job + 32)
+    size := peek64(job + 40)
+    while k * size < n {
+        lo := k * size
+        hi := lo + size
+        if hi > n { hi = n }
+        __callptr3(f, context, lo, hi)
+        k += stride
+    }
+    0
+}
+
+fn __parallel(f: int, context: int, n: int, minimum: int) {
+    if n <= 0 { return }
+    threads := __os_ncpu()
+    if threads > 64 { threads = 64 }
+    if threads > n { threads = n }
+    if n < minimum or threads < 2 {
+        __callptr3(f, context, 0, n)
+        return
+    }
+    size := n / (threads * 8)
+    if size < 1 { size = 1 }
+    jobs := __alloc(threads * 56)
+    t := 0
+    while t < threads {
+        job := jobs + t * 56
+        poke64(job, f)
+        poke64(job + 8, context)
+        poke64(job + 16, n)
+        poke64(job + 24, t)
+        poke64(job + 32, threads)
+        poke64(job + 40, size)
+        handle := 0
+        if t > 0 { handle = __os_spawn(__funcptr("__thread_entry"), job, t) }
+        poke64(job + 48, handle)
+        t += 1
+    }
+    __thread_entry(jobs)
+    t = 1
+    while t < threads {
+        job := jobs + t * 56
+        handle := peek64(job + 48)
+        // A thread that could not start leaves its share to us.
+        if handle == 0 { __thread_entry(job) } else { __os_join(handle) }
+        t += 1
+    }
+}
+
+// ---- operating systems -----------------------------------------------------------------------
+
+// The interpreter provides these itself.
+os "vm" {
+    extern "vm" "write" fn __os_write(fd: int, at: int, n: int) -> int
+    extern "vm" "read" fn __os_read(fd: int, at: int, n: int) -> int
+    extern "vm" "open" fn __os_open(path: int, write: int) -> int
+    extern "vm" "close" fn __os_close(fd: int)
+    extern "vm" "alloc" fn __os_alloc(n: int) -> int
+    extern "vm" "exit" fn __os_exit(code: int)
+    extern "vm" "isatty" fn __os_isatty(fd: int) -> int
+    extern "vm" "clock" fn __os_clock() -> int
+    extern "vm" "sleep" fn __os_sleep(ms: int)
+    extern "vm" "ncpu" fn __os_ncpu() -> int
+    extern "vm" "spawn" fn __os_spawn(f: int, arg: int, slot: int) -> int
+    extern "vm" "join" fn __os_join(handle: int)
+}
+
+os "vm" "macos" "linux-x64" "linux-arm64" {
+    fn __args() -> int {
+        n := __argc()
+        argv := __argv()
+        out := __list_new(n)
+        i := 1
+        while i < n {
+            s := peek64(argv + i * 8)
+            len := 0
+            while peek8(s + len) != 0 { len += 1 }
+            __list_push(out, __str_from(s, len))
+            i += 1
+        }
+        out
+    }
+}
+
+os "vm" "linux-x64" "linux-arm64" "windows" "macos-x64" {
+    fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int) -> int { 0 }
+}
+
+os "macos" {
+    extern "libSystem" "_exit" fn __os_exit(code: int)
+    extern "libSystem" "_write" fn __os_write(fd: int, at: int, n: int) -> int
+    extern "libSystem" "_read" fn __os_read(fd: int, at: int, n: int) -> int
+    extern "libSystem" "_open" fn __c_open(path: int, flags: int) -> int
+    extern "libSystem" "_creat" fn __c_creat(path: int, mode: int) -> int
+    extern "libSystem" "_close" fn __c_close(fd: int) -> int
+    extern "libSystem" "_mmap" fn __c_mmap(at: int, n: int, prot: int, flags: int, fd: int, off: int) -> int
+    extern "libSystem" "_isatty" fn __c_isatty(fd: int) -> int
+    extern "libSystem" "_sysconf" fn __c_sysconf(name: int) -> int
+    extern "libSystem" "_usleep" fn __c_usleep(us: int) -> int
+    extern "libSystem" "_clock_gettime_nsec_np" fn __c_nsec(clock: int) -> int
+    extern "libSystem" "_pthread_create" fn __c_thread(out: int, attr: int, f: int, arg: int) -> int
+    extern "libSystem" "_pthread_join" fn __c_join(thread: int, out: int) -> int
+
+    // C `int` results only fill half the register.
+    fn __int(v: int) -> int { v << 32 >> 32 }
+
+    fn __os_open(path: int, write: int) -> int {
+        if write != 0 { return __int(__c_creat(path, 420)) }
+        __int(__c_open(path, 0))
+    }
+    fn __os_close(fd: int) { __c_close(fd) }
+    fn __os_alloc(n: int) -> int {
+        p := __c_mmap(0, n, 3, 4098, -1, 0)
+        if p == -1 { return 0 }
+        p
+    }
+    fn __os_isatty(fd: int) -> int { __int(__c_isatty(fd)) }
+    fn __os_ncpu() -> int { __c_sysconf(58) }
+    fn __os_clock() -> int { __c_nsec(8) / 1000000 }
+    fn __os_sleep(ms: int) { __c_usleep(ms * 1000) }
+    fn __os_spawn(f: int, arg: int, slot: int) -> int {
+        out := __alloc(8)
+        if __int(__c_thread(out, 0, f, arg)) != 0 { return 0 }
+        peek64(out)
+    }
+    fn __os_join(handle: int) { __c_join(handle, 0) }
+}
+
+// Metal, through the Objective-C runtime. Anything that fails means "do it on the CPU".
+os "macos-arm64" {
+    extern "Metal" "_MTLCreateSystemDefaultDevice" fn __mtl_device() -> int
+    extern "CoreGraphics" "_CGMainDisplayID" fn __cg_display() -> int
+    extern "libobjc" "_objc_getClass" fn __objc_class(name: int) -> int
+    extern "libobjc" "_sel_registerName" fn __objc_sel(name: int) -> int
+    extern "libobjc" "_objc_msgSend" fn __msg0(o: int, s: int) -> int
+    extern "libobjc" "_objc_msgSend" fn __msg1(o: int, s: int, a: int) -> int
+    extern "libobjc" "_objc_msgSend" fn __msg2(o: int, s: int, a: int, b: int) -> int
+    extern "libobjc" "_objc_msgSend" fn __msg3(o: int, s: int, a: int, b: int, c: int) -> int
+
+    fn __sel(name: int) -> int { __objc_sel(name + 16) }
+
+    fn __ns(text: int) -> int {
+        __msg1(__objc_class(addr("NSString") + 16), __sel("stringWithUTF8String:"), text + 16)
+    }
+
+    fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int) -> int {
+        if n == 0 { return 1 }
+        __cg_display()
+        device := __mtl_device()
+        if device == 0 { return 0 }
+        library := __msg3(device, __sel("newLibraryWithSource:options:error:"), __ns(source), 0, 0)
+        if library == 0 { return 0 }
+        kernel := __msg1(library, __sel("newFunctionWithName:"), __ns("bt"))
+        if kernel == 0 { return 0 }
+        pipeline := __msg2(device, __sel("newComputePipelineStateWithFunction:error:"), kernel, 0)
+        if pipeline == 0 { return 0 }
+        queue := __msg0(device, __sel("newCommandQueue"))
+
+        new := __sel("newBufferWithLength:options:")
+        output := __msg2(device, new, n * 8, 0)
+        items := 1
+        if from_list != 0 { items = n }
+        input := __msg2(device, new, items * 8, 0)
+        extra := __msg2(device, new, captured * 8 + 8, 0)
+        if output == 0 or input == 0 or extra == 0 { return 0 }
+        contents := __sel("contents")
+        first := peek64(context)
+        if from_list != 0 {
+            __copy8(__msg0(input, contents), peek64(first + 24), n)
+        } else {
+            poke64(__msg0(input, contents), first)
+        }
+        __copy8(__msg0(extra, contents), context + 16, captured)
+
+        command := __msg0(queue, __sel("commandBuffer"))
+        encoder := __msg0(command, __sel("computeCommandEncoder"))
+        __msg1(encoder, __sel("setComputePipelineState:"), pipeline)
+        set := __sel("setBuffer:offset:atIndex:")
+        __msg3(encoder, set, output, 0, 0)
+        __msg3(encoder, set, input, 0, 1)
+        __msg3(encoder, set, extra, 0, 2)
+        // MTLSize is three words, passed by reference.
+        grid := __alloc(48)
+        poke64(grid, n)
+        poke64(grid + 8, 1)
+        poke64(grid + 16, 1)
+        group := __msg0(pipeline, __sel("maxTotalThreadsPerThreadgroup"))
+        if group > 256 { group = 256 }
+        if group > n { group = n }
+        poke64(grid + 24, group)
+        poke64(grid + 32, 1)
+        poke64(grid + 40, 1)
+        __msg2(encoder, __sel("dispatchThreads:threadsPerThreadgroup:"), grid, grid + 24)
+        __msg0(encoder, __sel("endEncoding"))
+        __msg0(command, __sel("commit"))
+        __msg0(command, __sel("waitUntilCompleted"))
+        done := __msg0(command, __sel("status")) == 4
+        if done {
+            list := peek64(context + 8)
+            __copy8(peek64(list + 24), __msg0(output, contents), n)
+        }
+        release := __sel("release")
+        __msg0(output, release)
+        __msg0(input, release)
+        __msg0(extra, release)
+        __msg0(queue, release)
+        __msg0(pipeline, release)
+        __msg0(kernel, release)
+        __msg0(library, release)
+        __msg0(device, release)
+        if done { return 1 }
+        0
+    }
+}
+
+os "linux-x64" {
+    fn __nr_read() -> int { 0 }
+    fn __nr_write() -> int { 1 }
+    fn __nr_close() -> int { 3 }
+    fn __nr_mmap() -> int { 9 }
+    fn __nr_ioctl() -> int { 16 }
+    fn __nr_nanosleep() -> int { 35 }
+    fn __nr_exit_group() -> int { 231 }
+    fn __nr_futex() -> int { 202 }
+    fn __nr_affinity() -> int { 204 }
+    fn __nr_clock() -> int { 228 }
+    fn __nr_openat() -> int { 257 }
+}
+
+os "linux-arm64" {
+    fn __nr_read() -> int { 63 }
+    fn __nr_write() -> int { 64 }
+    fn __nr_close() -> int { 57 }
+    fn __nr_mmap() -> int { 222 }
+    fn __nr_ioctl() -> int { 29 }
+    fn __nr_nanosleep() -> int { 101 }
+    fn __nr_exit_group() -> int { 94 }
+    fn __nr_futex() -> int { 98 }
+    fn __nr_affinity() -> int { 123 }
+    fn __nr_clock() -> int { 113 }
+    fn __nr_openat() -> int { 56 }
+}
+
+os "linux-x64" "linux-arm64" {
+    fn __os_exit(code: int) { syscall!(__nr_exit_group(), code) }
+    fn __os_write(fd: int, at: int, n: int) -> int { syscall!(__nr_write(), fd, at, n) }
+    fn __os_read(fd: int, at: int, n: int) -> int { syscall!(__nr_read(), fd, at, n) }
+    fn __os_open(path: int, write: int) -> int {
+        flags := 0
+        if write != 0 { flags = 577 }
+        syscall!(__nr_openat(), -100, path, flags, 420)
+    }
+    fn __os_close(fd: int) { syscall!(__nr_close(), fd) }
+    fn __os_alloc(n: int) -> int {
+        p := syscall!(__nr_mmap(), 0, n, 3, 34, -1, 0)
+        if p < 0 and p > -4096 { return 0 }
+        p
+    }
+    fn __os_isatty(fd: int) -> int {
+        termios := __global(0) + 70656 + 256
+        if syscall!(__nr_ioctl(), fd, 21505, termios) == 0 { return 1 }
+        0
+    }
+    fn __os_clock() -> int {
+        ts := __global(0) + 70656 + 384
+        syscall!(__nr_clock(), 1, ts)
+        peek64(ts) * 1000 + peek64(ts + 8) / 1000000
+    }
+    fn __os_sleep(ms: int) {
+        ts := __global(0) + 70656 + 400
+        poke64(ts, ms / 1000)
+        poke64(ts + 8, ms % 1000 * 1000000)
+        syscall!(__nr_nanosleep(), ts, 0)
+    }
+    fn __os_ncpu() -> int {
+        known := peek64(__global(8))
+        if known != 0 { return known }
+        set := __global(0) + 70656 + 512
+        got := syscall!(__nr_affinity(), 0, 128, set)
+        n := 0
+        i := 0
+        while i < got {
+            b := peek8(set + i)
+            while b != 0 {
+                n += b & 1
+                b = b >> 1
+            }
+            i += 1
+        }
+        if n == 0 { n = 1 }
+        poke64(__global(8), n)
+        n
+    }
+    // The handle is a word the kernel clears when the thread ends.
+    fn __os_spawn(f: int, arg: int, slot: int) -> int {
+        stack := peek64(__global(64 + slot))
+        if stack == 0 {
+            stack = __os_alloc(1048576)
+            if stack == 0 { return 0 }
+            poke64(__global(64 + slot), stack)
+        }
+        tid := __alloc(8)
+        poke64(tid, 1)
+        if __clone(f, arg, stack + 1048576, tid) < 0 { return 0 }
+        tid
+    }
+    fn __os_join(handle: int) {
+        while true {
+            v := peek32(handle)
+            if v == 0 { break }
+            syscall!(__nr_futex(), handle, 0, v, 0, 0, 0)
+        }
+    }
+}
+
+os "windows" {
+    extern "kernel32" "ExitProcess" fn __os_exit(code: int)
+    extern "kernel32" "GetStdHandle" fn __w_std(which: int) -> int
+    extern "kernel32" "WriteFile" fn __w_write(h: int, at: int, n: int, done: int, o: int) -> int
+    extern "kernel32" "ReadFile" fn __w_read(h: int, at: int, n: int, done: int, o: int) -> int
+    extern "kernel32" "CreateFileA" fn __w_create(path: int, access: int, share: int, security: int, disposition: int, flags: int, template: int) -> int
+    extern "kernel32" "CloseHandle" fn __w_close(h: int) -> int
+    extern "kernel32" "VirtualAlloc" fn __w_alloc(at: int, n: int, kind: int, protect: int) -> int
+    extern "kernel32" "CreateThread" fn __w_thread(security: int, stack: int, f: int, arg: int, flags: int, id: int) -> int
+    extern "kernel32" "WaitForSingleObject" fn __w_wait(h: int, ms: int) -> int
+    extern "kernel32" "GetSystemInfo" fn __w_info(out: int)
+    extern "kernel32" "GetTickCount64" fn __os_clock() -> int
+    extern "kernel32" "Sleep" fn __os_sleep(ms: int)
+    extern "kernel32" "GetConsoleMode" fn __w_mode(h: int, out: int) -> int
+    extern "kernel32" "GetCommandLineA" fn __w_command() -> int
+
+    // 0, 1 and 2 are the standard streams; anything else is already a handle.
+    fn __handle(fd: int) -> int {
+        if fd >= 0 and fd <= 2 { return __w_std(-10 - fd) }
+        fd
+    }
+    fn __os_write(fd: int, at: int, n: int) -> int {
+        done := __global(0) + 70656 + 256
+        poke64(done, 0)
+        if n > 1048576 { n = 1048576 }
+        if __w_write(__handle(fd), at, n, done, 0) & 4294967295 == 0 { return -1 }
+        peek32(done)
+    }
+    fn __os_read(fd: int, at: int, n: int) -> int {
+        done := __global(0) + 70656 + 264
+        poke64(done, 0)
+        // A closed pipe reads as a failure: treat it as the end.
+        if __w_read(__handle(fd), at, n, done, 0) & 4294967295 == 0 { return 0 }
+        peek32(done)
+    }
+    fn __os_open(path: int, write: int) -> int {
+        if write != 0 { return __w_create(path, 1073741824, 0, 0, 2, 128, 0) }
+        __w_create(path, 2147483648, 1, 0, 3, 128, 0)
+    }
+    fn __os_close(fd: int) { __w_close(fd) }
+    fn __os_alloc(n: int) -> int { __w_alloc(0, n, 12288, 4) }
+    fn __os_isatty(fd: int) -> int {
+        mode := __global(0) + 70656 + 272
+        if __w_mode(__handle(fd), mode) & 4294967295 == 0 { return 0 }
+        1
+    }
+    fn __os_ncpu() -> int {
+        known := peek64(__global(8))
+        if known != 0 { return known }
+        info := __global(0) + 70656 + 512
+        __w_info(info)
+        n := peek32(info + 32)
+        poke64(__global(8), n)
+        n
+    }
+    fn __os_spawn(f: int, arg: int, slot: int) -> int { __w_thread(0, 0, f, arg, 0, 0) }
+    fn __os_join(handle: int) {
+        __w_wait(handle, 4294967295)
+        __w_close(handle)
+    }
+    // Splits the command line on spaces, keeping quoted parts together; the program name is dropped.
+    fn __args() -> int {
+        s := __w_command()
+        out := __list_new(4)
+        word := __list_new(16)
+        i := 0
+        quoted := false
+        started := false
+        count := 0
+        while true {
+            c := peek8(s + i)
+            if c == 0 or (c == 32 or c == 9) and not quoted {
+                if started {
+                    if count > 0 {
+                        n := peek64(word + 8)
+                        text := __str_new(n)
+                        k := 0
+                        while k < n {
+                            poke8(text + 16 + k, peek64(peek64(word + 24) + k * 8))
+                            k += 1
+                        }
+                        __list_push(out, text)
+                    }
+                    count += 1
+                    poke64(word + 8, 0)
+                    started = false
+                }
+                if c == 0 { break }
+            } else if c == 34 {
+                quoted = not quoted
+                started = true
+            } else if c == 92 and peek8(s + i + 1) == 34 {
+                __list_push(word, 34)
+                started = true
+                i += 1
+            } else {
+                __list_push(word, c)
+                started = true
+            }
+            i += 1
+        }
+        out
+    }
+}

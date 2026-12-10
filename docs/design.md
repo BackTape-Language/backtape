@@ -1,0 +1,102 @@
+# BackTape v1 design
+
+Written by Claude while the author was away. The author approved: the nine holes, "all of them in v1",
+rewind arenas, code style 1 (cassette symbols), the platforms, BSD-3, the install channels, and
+"build and release v1 by yourself". Everything else here is Claude's call.
+
+## Shape
+
+- One crate `backtape`, one binary `bt`, **zero dependencies** (small compiler, no supply chain).
+- Own front end, own IR, own code generators, own object writers and linker. No clang, no LLVM.
+- The runtime (strings, lists, arenas, printing, files, threads, GPU) is `src/prelude.bt`,
+  written in BackTape. Dead functions are dropped, so binaries carry only what they use.
+- One semantics: the interpreter runs the same IR the native back ends compile.
+
+```
+.bt -> lex -> parse -> check -> lower -> IR -> optimize --> vm        (bt run, comptime)
+                                                      \--> arm64 / x86-64 -> Mach-O / ELF / PE
+                                                      \--> .btb, polyglot script
+binary -> metadata? source : (BackTape code decoder -> .bt that behaves the same) : refuse, saying why
+```
+
+## Language (style 1)
+
+```
+limit := $ 10 * 1000                    // $ = computed at compile time
+total := [<                             // rewind block: its allocations are freed at >]
+    nums    := read! "nums.txt", limit  // ! = touches the outside world
+    squares := each n in nums -> n * n  // runs on all cores when it is big enough
+    sum squares                         // last value is copied out
+>]
+print! total
+```
+
+- Types: `int` (64-bit), `float`, `bool`, `str`, `[T]`, records (`type P { x: int }`). Inferred locally.
+- `:=` declare, `=` assign, `if/else`, `while`, `for x in a..b`, `for x in list`, `break`, `continue`,
+  `return`, `fn name(a: int) -> int { ... }` (last expression returns), `"text {expr}"` interpolation.
+- **Visible effects**: a function that does I/O is named with `!`, and only `!` functions (and the top
+  level) may call one. Checked at compile time. `each` bodies cannot call `!`.
+- **Rewind blocks** `[< ... >]` are expressions. Each nesting depth has its own arena. Storing a value
+  into something that lives at a shallower depth copies it there automatically, so nothing dangles.
+- **Comptime** `$ expr`: evaluated by the interpreter while compiling. May not use `!` except
+  `$ read! "file"` (embeds a file).
+- **Parallel** `each x in xs [where cond] -> expr`. Threads when the list is large and the body is pure
+  and allocation-free. `gpu each` uses Metal on macOS and falls back to CPU elsewhere.
+- **Crashes** print `file.bt:line: reason`, in the interpreter and in native binaries.
+- Low level ("the back side", used by the prelude and by decompiled code): `peek*`, `poke*`,
+  unsigned ops, `syscall`, `extern` imports, `match`.
+
+## Targets
+
+macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64. Any machine builds for all (`--target`).
+macOS links libSystem (and signs ad hoc). Linux is static, raw syscalls. Windows imports kernel32.
+
+## Where Claude swapped what the author described
+
+- `--polyglot` carries small native binaries, not "a tiny VM": the binaries are only a few KB each, run
+  at full speed, and need nothing installed.
+- GPU runs on Metal (macOS) only. "WebGPU built in" is met in part: `bt shader` prints the WGSL of
+  `gpu each` loops. Windows and Linux fall back to CPU. A full WebGPU runtime would dwarf the binary.
+
+## Fast, measured
+
+Benchmarks fib, sieve, float mandelbrot, string building and a parallel sum, each against `clang -O2`
+and Python. Also compile time and output size. The README claims only what was measured.
+
+## Round trip
+
+- Default builds embed the compressed source. `bt decompile` returns it exactly, comments included.
+- `--strip` removes it. Decompiling then lifts the machine code back to BackTape that behaves the same.
+- Foreign binaries: lifted only when every instruction and every OS call is supported; otherwise refused
+  with the first reason. This is a hard limit, not a bug to hide: arbitrary programs cannot all be
+  translated.
+- `.btb` = BackTape Binary: portable, optimized IR plus optional source. `bt run x.btb` works anywhere.
+- `--polyglot` = one script that is both `sh` and `cmd`, carrying native binaries for all targets and
+  running the matching one. No VM needed. It unpacks to a cache folder, which antivirus may dislike.
+
+## Release
+
+- Under the GitHub organisation `backtape-lang` (author's instruction), never the personal account.
+  The author creates it (no API exists). `backtape` is taken by a user account.
+- Repos: `backtape-lang/backtape`, `backtape-lang/homebrew-tap`, `backtape-lang/scoop-bucket`.
+- crates.io name `backtape` (free on 2026-12-10). Commits use the GitHub noreply address.
+- Never publish `Vault/`, `.claude/`, `Reference/`, or anything with a home path or email in it.
+- CI on GitHub Actions is how Linux and Windows get tested (no VM on this Mac). x86-64 macOS is
+  tested locally through Rosetta.
+
+## Build order
+
+1. lexer, parser, checker, lowering, IR, VM  2. arm64, x86-64, Mach-O, ELF, PE, `.btb`
+3. decompiler  4. threads, GPU, polyglot  5. installers, docs  6. playtest, fuzz  7. release, install
+
+## Not in v1
+
+Maps, closures, generics for user functions, a package manager, GPU outside macOS, Windows arm64.
+
+## Approaches considered
+
+1. Emit C or LLVM: fastest output, but needs a C toolchain and breaks "small compiler" and
+   cross-compilation. Rejected.
+2. Interpreter stub plus bytecode appended: easy, but not bare metal. Rejected.
+3. **Own code generator (chosen)**: more work, but small, fast to compile, cross-compiles anywhere,
+   and makes the stripped round trip possible because the compiler's own instruction set is known.
