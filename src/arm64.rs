@@ -44,6 +44,8 @@ struct Asm {
     relocs: Vec<Reloc>,
     /// (position of the branch, function index)
     calls: Vec<(usize, usize)>,
+    /// (position of a branch that does not link, function index)
+    jumps: Vec<(usize, usize)>,
     /// (position of adr, function index)
     addresses: Vec<(usize, usize)>,
 }
@@ -505,6 +507,19 @@ impl Asm {
         self.put(0xD65F03C0); // ret
     }
 
+    /// Leaves for `overflow` when the stack pointer has just crossed the floor. The distance test
+    /// keeps other threads, whose stacks are nowhere near, out of it.
+    fn guard(&mut self, overflow: usize) {
+        self.symbol(Sym::Bss(STACK_FLOOR), T0);
+        self.mem(true, 8, T0, T0, 0);
+        self.put(0x910003F1); // mov x17, sp
+        self.rrr(0xCB000000, T0, T0, T1);
+        self.put(0xD354FE10); // lsr x16, x16, #20
+        self.put(0xB5000000 | 2 << 5 | T0 as u32); // cbnz x16, past the branch
+        self.jumps.push((self.text.len(), overflow));
+        self.put(0);
+    }
+
     fn function(&mut self, func: &mut Func) {
         let alloc = allocate(func, &REGS);
         let most_args = func
@@ -662,7 +677,7 @@ impl Asm {
 }
 
 pub fn generate(module: &Module, target: Target) -> Code {
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new() };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new() };
     // Entry: record the arguments, then run main, which never returns.
     if target == Target::LinuxArm {
         asm.mem(true, 8, 0, 31, 0); // argc
@@ -671,6 +686,10 @@ pub fn generate(module: &Module, target: Target) -> Code {
     asm.symbol(Sym::Bss(8), T0);
     asm.mem(false, 8, 0, T0, 0);
     asm.mem(false, 8, 1, T0, 8);
+    asm.put(0x910003F1); // mov x17, sp
+    asm.imm(1, stack_budget(target));
+    asm.rrr(0xCB000000, T1, T1, 1);
+    asm.mem(false, 8, T1, T0, (STACK_FLOOR - 8) as i64);
     asm.calls.push((asm.text.len(), module.main));
     asm.put(0x94000000);
     asm.put(0xD4200000);
@@ -678,8 +697,16 @@ pub fn generate(module: &Module, target: Target) -> Code {
     let mut starts = Vec::with_capacity(module.funcs.len());
     for f in &module.funcs {
         starts.push(asm.text.len());
+        let guard = module.overflow.filter(|_| module.guard[starts.len() - 1]);
+        if let Some(overflow) = guard {
+            asm.guard(overflow);
+        }
         let mut f = f.clone();
         asm.function(&mut f);
+    }
+    for (at, func) in std::mem::take(&mut asm.jumps) {
+        let delta = (starts[func] as i64 - at as i64) / 4;
+        asm.patch(at, 0x14000000 | (delta as u32 & 0x03FF_FFFF));
     }
     for (at, func) in std::mem::take(&mut asm.calls) {
         let delta = (starts[func] as i64 - at as i64) / 4;

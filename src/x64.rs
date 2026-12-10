@@ -701,6 +701,20 @@ impl Asm {
         self.text[at..at + 4].copy_from_slice(&v.to_le_bytes());
     }
 
+    /// Leaves for `overflow` when the stack pointer has just crossed the floor. The distance test
+    /// keeps other threads, whose stacks are nowhere near, out of it.
+    fn guard(&mut self, overflow: usize) {
+        self.lea_sym(Sym::Bss(STACK_FLOOR), RAX);
+        self.rm(true, &[0x8B], RAX, RAX, 0);
+        self.arith(0x2B, 5, RAX, Src::Reg(RSP));
+        self.rr(true, &[0xC1], 5, RAX);
+        self.byte(20);
+        self.bytes(&[0x75, 5]); // jnz past the jump
+        self.byte(0xE9);
+        self.calls.push((self.text.len(), overflow));
+        self.word(0);
+    }
+
     fn function(&mut self, func: &mut Func) {
         let abi = self.abi;
         let alloc = allocate(func, &abi.regs);
@@ -883,6 +897,9 @@ pub fn generate(module: &Module, target: Target) -> Code {
     asm.lea_sym(Sym::Bss(8), RAX);
     asm.rm(true, &[0x89], RDI, RAX, 0);
     asm.rm(true, &[0x89], RSI, RAX, 8);
+    asm.mov(RCX, RSP);
+    asm.arith(0x2B, 5, RCX, Src::Imm(stack_budget(target) as i32));
+    asm.rm(true, &[0x89], RCX, RAX, (STACK_FLOOR - 8) as i32);
     asm.byte(0xE8);
     asm.calls.push((asm.text.len(), module.main));
     asm.word(0);
@@ -894,6 +911,9 @@ pub fn generate(module: &Module, target: Target) -> Code {
             asm.byte(0xCC);
         }
         starts.push(asm.text.len());
+        if let Some(overflow) = module.overflow.filter(|_| module.guard[starts.len() - 1]) {
+            asm.guard(overflow);
+        }
         let mut f = f.clone();
         asm.function(&mut f);
     }

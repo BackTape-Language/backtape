@@ -10,7 +10,7 @@ const BASE: u64 = 0x10000;
 /// Marks a function pointer.
 const CODE: u64 = 1 << 56;
 const MEMORY_LIMIT: usize = 2 << 30;
-const FRAME_LIMIT: usize = 20_000;
+const FRAME_LIMIT: usize = 500_000;
 
 #[derive(Debug)]
 pub enum Stop {

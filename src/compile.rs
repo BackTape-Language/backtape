@@ -285,3 +285,30 @@ fn for_each_in_expr(e: &mut Expr, f: &mut Visit) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// WGSL for every `gpu each` in the program: line number and shader, or `None` if CPU only.
+pub fn shaders(source: &str) -> Result<Vec<(u32, Option<String>)>, Error> {
+    let (mut prog, _) = front(source, Target::Vm)?;
+    prog.funcs.retain(|f| !f.prelude);
+    let mut out = Vec::new();
+    for_each_expr(&mut prog, &mut |e| {
+        let line = e.line;
+        if let ExprKind::Each { var, body, filter, gpu: true, .. } = &mut e.kind {
+            let mut captured: Vec<(String, Ty)> = Vec::new();
+            let name = var.clone();
+            for_each_in_expr(body, &mut |x| {
+                if let ExprKind::Var(v) = &x.kind
+                    && *v != name
+                    && !captured.iter().any(|c| c.0 == *v)
+                {
+                    captured.push((v.clone(), x.ty.clone()));
+                }
+                Ok(())
+            })?;
+            let code = if filter.is_none() { crate::msl::wgsl(body, &name, &captured) } else { None };
+            out.push((line, code));
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}

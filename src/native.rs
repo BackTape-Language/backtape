@@ -1,6 +1,19 @@
 //! What the two code generators and the three object writers share, including register allocation.
 
+use crate::compile::Target;
 use crate::ir::*;
+
+/// The BSS slot holding the lowest stack address the main thread may recurse to.
+pub const STACK_FLOOR: u32 = 10 * 8;
+
+/// How far below its starting point the main stack may grow.
+pub fn stack_budget(target: Target) -> i64 {
+    match target {
+        // Linux gives 8 MB unless told otherwise.
+        Target::LinuxX64 | Target::LinuxArm => 7 << 20,
+        _ => 62 << 20,
+    }
+}
 
 /// Where code refers to something whose address is only known once the file is laid out.
 #[derive(Clone, Copy, Debug)]

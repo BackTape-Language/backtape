@@ -782,6 +782,7 @@ fn __fail(place: int, message: int) {
 }
 
 fn __die(message: int) { __fail(addr("bt: "), message) }
+fn __stack_overflow() { __die("recursion is too deep") }
 
 fn __fail_index(place: int, i: int, len: int) {
     m := __str_concat(__str_concat("index ", __str_int(i)), " is out of bounds (length ")
@@ -1015,6 +1016,8 @@ os "macos" {
     extern "libSystem" "_clock_gettime_nsec_np" fn __c_nsec(clock: int) -> int
     extern "libSystem" "_pthread_create" fn __c_thread(out: int, attr: int, f: int, arg: int) -> int
     extern "libSystem" "_pthread_join" fn __c_join(thread: int, out: int) -> int
+    extern "libSystem" "_pthread_attr_init" fn __c_attr_init(attributes: int) -> int
+    extern "libSystem" "_pthread_attr_setstacksize" fn __c_attr_stack(attributes: int, size: int) -> int
 
     // C `int` results only fill half the register.
     fn __int(v: int) -> int { v << 32 >> 32 }
@@ -1035,7 +1038,11 @@ os "macos" {
     fn __os_sleep(ms: int) { __c_usleep(ms * 1000) }
     fn __os_spawn(f: int, arg: int, slot: int) -> int {
         out := __alloc(8)
-        if __int(__c_thread(out, 0, f, arg)) != 0 { return 0 }
+        // The default 512 KB is too little for a loop body that recurses.
+        attributes := __alloc(64)
+        __c_attr_init(attributes)
+        __c_attr_stack(attributes, 16777216)
+        if __int(__c_thread(out, attributes, f, arg)) != 0 { return 0 }
         peek64(out)
     }
     fn __os_join(handle: int) { __c_join(handle, 0) }
@@ -1210,13 +1217,13 @@ os "linux-x64" "linux-arm64" {
     fn __os_spawn(f: int, arg: int, slot: int) -> int {
         stack := peek64(__global(64 + slot))
         if stack == 0 {
-            stack = __os_alloc(1048576)
+            stack = __os_alloc(16777216)
             if stack == 0 { return 0 }
             poke64(__global(64 + slot), stack)
         }
         tid := __alloc(8)
         poke64(tid, 1)
-        if __clone(f, arg, stack + 1048576, tid) < 0 { return 0 }
+        if __clone(f, arg, stack + 16777216, tid) < 0 { return 0 }
         tid
     }
     fn __os_join(handle: int) {

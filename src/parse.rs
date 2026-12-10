@@ -478,7 +478,12 @@ impl Parser {
         }
         match self.peek() {
             Tok::Int(_) | Tok::Float(_) | Tok::Str(_) => true,
-            Tok::Ident(s) => !KEYWORDS.contains(&s.as_str()) || effect && matches!(s.as_str(), "true" | "false" | "not" | "each" | "if"),
+            Tok::Ident(s) => {
+                // `sum each ...` reads well for any name; the rest only after an effect.
+                !KEYWORDS.contains(&s.as_str())
+                    || matches!(s.as_str(), "each" | "gpu")
+                    || effect && matches!(s.as_str(), "true" | "false" | "not" | "if")
+            }
             Tok::Punct("(" | "[<" | "$") => effect,
             Tok::Punct("[") => effect,
             // `print! -x`, but not `x - 1`

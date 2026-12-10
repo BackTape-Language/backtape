@@ -215,6 +215,10 @@ pub struct Module {
     pub data: Vec<u8>,
     pub bss: u32,
     pub main: usize,
+    /// Which functions can reach themselves; native code checks the stack in these.
+    pub guard: Vec<bool>,
+    /// Called when that check fails.
+    pub overflow: Option<usize>,
 }
 
 impl Inst {

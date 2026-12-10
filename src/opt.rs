@@ -294,8 +294,10 @@ fn coalesce(f: &mut Func) {
 /// Removes functions nothing refers to, and the imports only they used.
 pub fn prune(m: &mut Module) {
     let mut live = vec![false; m.funcs.len()];
-    let mut work = vec![m.main];
-    live[m.main] = true;
+    let mut work: Vec<usize> = std::iter::once(m.main).chain(m.overflow).collect();
+    for &f in &work {
+        live[f] = true;
+    }
     let mut used_imports = vec![false; m.imports.len()];
     while let Some(f) = work.pop() {
         for i in m.funcs[f].blocks.iter().flat_map(|b| &b.insts) {
@@ -340,6 +342,27 @@ pub fn prune(m: &mut Module) {
         }
     }
     m.main = func_at[m.main];
+    m.overflow = m.overflow.map(|f| func_at[f]);
     m.funcs = funcs;
     m.imports = imports;
+    m.guard = (0..m.funcs.len()).map(|f| recursive(m, f)).collect();
+}
+
+fn recursive(m: &Module, start: usize) -> bool {
+    let mut seen = vec![false; m.funcs.len()];
+    let mut work = vec![start];
+    while let Some(f) = work.pop() {
+        for i in m.funcs[f].blocks.iter().flat_map(|b| &b.insts) {
+            if let Inst::Call(_, g, _) = *i {
+                if g == start {
+                    return true;
+                }
+                if !seen[g] {
+                    seen[g] = true;
+                    work.push(g);
+                }
+            }
+        }
+    }
+    false
 }

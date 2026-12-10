@@ -172,6 +172,7 @@ impl<'a> Lowerer<'a> {
         lw.stmts(&mut cx, main)?;
         if !comptime {
             lw.call(&mut cx, "__rt_exit", vec![Op::C(0)], false)?;
+            lw.module.overflow = Some(lw.func_id("__stack_overflow")?);
         }
         lw.module.funcs[main_id] = ir::Func { name: "main".into(), params: 0, nvregs: cx.nv, blocks: cx.blocks };
         lw.module.main = main_id;

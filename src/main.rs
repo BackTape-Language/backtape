@@ -2,6 +2,7 @@
 
 mod arm64;
 mod ast;
+mod btb;
 mod check;
 mod compile;
 mod elf;
@@ -14,11 +15,13 @@ mod native;
 mod opt;
 mod parse;
 mod pe;
+mod polyglot;
 mod sha256;
 mod vm;
 mod x64;
 
-use std::path::Path;
+use compile::Target;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug)]
@@ -37,25 +40,48 @@ impl Error {
         self.msg = format!("{} (in the {place})", self.msg);
         self
     }
-}
 
-fn read_source(path: &str) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))
-}
-
-fn build_module(path: &str, target: compile::Target) -> Result<ir::Module, String> {
-    let source = read_source(path)?;
-    compile::compile(&source, Path::new(path), target)
-        .map_err(|e| format!("{path}:{}:{}: error: {}", e.line, e.col, e.msg))
-}
-
-fn run_module(module: &ir::Module, args: &[String]) -> Result<i32, String> {
-    let mut machine = vm::Vm::new(module, args);
-    match machine.run() {
-        Ok(_) => Ok(0),
-        Err(vm::Stop::Exit(code)) => Ok(code),
-        Err(vm::Stop::Fault(why)) => Err(format!("bt: {why}")),
+    /// `file:line:col`, the message, and the line with a caret under the spot.
+    fn show(&self, path: &str, source: &str) -> String {
+        let mut out = format!("{path}:{}:{}: error: {}", self.line, self.col, self.msg);
+        if let Some(text) = source.lines().nth((self.line as usize).wrapping_sub(1)) {
+            let pad: String = text
+                .chars()
+                .take((self.col as usize).saturating_sub(1))
+                .map(|c| if c == '\t' { '\t' } else { ' ' })
+                .collect();
+            out.push_str(&format!("\n  {text}\n  {pad}^"));
+        }
+        out
     }
+}
+
+const HELP: &str = "BackTape
+
+  bt run FILE [ARGS...]      run a .bt or .btb file (FILE alone works too)
+  bt build FILE [options]    compile to a program for this computer
+      -o NAME                where to write it
+      --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64
+      --btb                  write portable BackTape Binary instead (also: -o NAME.btb)
+      --polyglot             one script that runs on macOS, Linux and Windows
+      --strip                leave the source out of the output
+  bt check FILE              report mistakes without building
+  bt decompile PROGRAM       turn an executable or .btb back into BackTape
+      -o NAME.bt             where to write it
+  bt shader FILE             print the WGSL for each 'gpu each' loop
+  bt --version
+";
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+fn read_source(path: &Path) -> Result<String, String> {
+    String::from_utf8(read(path)?).map_err(|_| format!("{} is not a text file", path.display()))
+}
+
+fn build_module(source: &str, path: &Path, target: Target) -> Result<ir::Module, String> {
+    compile::compile(source, path, target).map_err(|e| e.show(&path.display().to_string(), source))
 }
 
 /// Writes a fresh file; macOS kills a binary that was rewritten in place.
@@ -73,56 +99,192 @@ fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn executable(module: &ir::Module, target: compile::Target) -> Result<Vec<u8>, String> {
-    use compile::Target;
+/// A native program. `keep_source` tucks the source inside, for exact decompilation.
+fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> Result<Vec<u8>, String> {
+    let mut module = build_module(source, path, target)?;
+    if keep_source {
+        module.data.extend(btb::embed(source));
+    }
     let arm = matches!(target, Target::MacArm | Target::LinuxArm);
-    let mut code = if arm { arm64::generate(module, target) } else { x64::generate(module, target) };
+    let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
     Ok(match target {
-        Target::MacArm | Target::MacX64 => macho::write(&mut code, module, arm, fixup),
+        Target::MacArm | Target::MacX64 => macho::write(&mut code, &module, arm, fixup),
         Target::LinuxX64 | Target::LinuxArm => {
             if let Some(i) = module.imports.first() {
                 return Err(format!(
-                    "'extern' is not supported for Linux programs, which are built static (found {})",
+                    "'extern' does not work for Linux programs, which are built static (found {})",
                     i.symbol
                 ));
             }
-            elf::write(&mut code, module, arm, fixup)
+            elf::write(&mut code, &module, arm, fixup)
         }
-        Target::WindowsX64 => pe::write(&mut code, module, fixup),
+        Target::WindowsX64 => pe::write(&mut code, &module, fixup),
         Target::Vm => return Err("not a native target".into()),
     })
 }
 
+fn interpret(module: &ir::Module, args: &[String], dir: &Path) -> Result<i32, String> {
+    let mut machine = vm::Vm::new(module, args);
+    // Files are relative to where the program is run, as for a compiled one.
+    machine.dir = dir.to_path_buf();
+    match machine.run() {
+        Ok(_) => Ok(0),
+        Err(vm::Stop::Exit(code)) => Ok(code),
+        Err(vm::Stop::Fault(why)) => Err(format!("bt: {why}")),
+    }
+}
+
+/// Builds into a private directory, runs, and cleans up.
+fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("bt-{}-{stamp}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let file = dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
+    let result = write_executable(&file, program).and_then(|()| {
+        std::process::Command::new(&file)
+            .args(args)
+            .status()
+            .map_err(|e| format!("cannot start the program: {e}"))
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    let status = result?;
+    match status.code() {
+        Some(code) => Ok(code),
+        None => Err("bt: the program crashed".into()),
+    }
+}
+
+fn run(path: &str, args: &[String], interpreted: bool) -> Result<i32, String> {
+    let path = Path::new(path);
+    let bytes = read(path)?;
+    let host = Target::host().filter(|_| !interpreted);
+    let name = path.file_stem().map_or_else(|| "program".into(), |n| n.to_string_lossy().into_owned());
+    // The program sees its own name as the first argument, as a compiled one would.
+    let mut argv = vec![name.clone()];
+    argv.extend_from_slice(args);
+
+    let source = if btb::is_btb(&bytes) {
+        let file = btb::decode(&bytes).ok_or_else(|| format!("{} is damaged", path.display()))?;
+        match (file.source, host) {
+            (Some(source), Some(_)) => source,
+            _ => return interpret(&file.module, &argv, Path::new("")),
+        }
+    } else {
+        String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))?
+    };
+    match host {
+        Some(target) => run_native(&executable(&source, path, target, false)?, &name, args),
+        None => interpret(&build_module(&source, path, Target::Vm)?, &argv, Path::new("")),
+    }
+}
+
+fn build(args: &[String]) -> Result<i32, String> {
+    let usage = "usage: bt build FILE [-o NAME] [--target T] [--btb] [--polyglot] [--strip]";
+    let (mut input, mut out, mut target) = (None, None, None);
+    let (mut portable, mut polyglot_file, mut keep) = (false, false, true);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "-o" => out = Some(PathBuf::from(rest.next().ok_or("-o needs a file name")?)),
+            "--target" => {
+                let name = rest.next().ok_or("--target needs a name")?;
+                target = Some(Target::parse(name).ok_or_else(|| format!("unknown target {name}"))?);
+            }
+            "--btb" => portable = true,
+            "--polyglot" => polyglot_file = true,
+            "--strip" => keep = false,
+            flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n{usage}")),
+            file if input.is_none() => input = Some(PathBuf::from(file)),
+            _ => return Err(usage.into()),
+        }
+    }
+    let input = input.ok_or(usage)?;
+    let source = read_source(&input)?;
+    portable |= out.as_ref().is_some_and(|o| o.extension().is_some_and(|e| e == "btb"));
+    let default = |extension: &str| {
+        let p = input.with_extension(extension);
+        // Never write over the source.
+        if p == input { input.with_extension("out") } else { p }
+    };
+
+    let (out, bytes) = if polyglot_file {
+        let mut programs = Vec::new();
+        for t in compile::NATIVE {
+            match executable(&source, &input, t, keep) {
+                Ok(p) => programs.push((t, p)),
+                Err(why) if t == Target::host().unwrap_or(t) => return Err(why),
+                Err(why) => eprintln!("bt: left out {}: {why}", t.name()),
+            }
+        }
+        (out.unwrap_or_else(|| default("cmd")), polyglot::script(&programs).into_bytes())
+    } else if portable {
+        let module = build_module(&source, &input, Target::Vm)?;
+        (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str())))
+    } else {
+        let target = target.or_else(Target::host).ok_or("this computer has no native target")?;
+        let extension = if target == Target::WindowsX64 { "exe" } else { "" };
+        (out.unwrap_or_else(|| default(extension)), executable(&source, &input, target, keep)?)
+    };
+    if out == input {
+        return Err("the output would overwrite the source".into());
+    }
+    write_executable(&out, &bytes)?;
+    Ok(0)
+}
+
+fn shader(path: &str) -> Result<i32, String> {
+    let source = read_source(Path::new(path))?;
+    let shaders = compile::shaders(&source).map_err(|e| e.show(path, &source))?;
+    if shaders.is_empty() {
+        return Err(format!("{path} has no 'gpu each' loops"));
+    }
+    for (line, code) in shaders {
+        match code {
+            Some(code) => println!("// {path}:{line}\n{code}"),
+            None => println!("// {path}:{line}: this loop only runs on the CPU\n"),
+        }
+    }
+    Ok(0)
+}
+
 fn cli(args: Vec<String>) -> Result<i32, String> {
-    let Some(command) = args.first() else { return Err("usage: bt run file.bt".into()) };
+    let Some(command) = args.first() else {
+        print!("{HELP}");
+        return Ok(0);
+    };
+    let rest = &args[1..];
     match command.as_str() {
         "run" => {
-            let path = args.get(1).ok_or("usage: bt run file.bt")?;
-            let module = build_module(path, compile::Target::Vm)?;
-            run_module(&module, &args[1..])
+            let interpreted = rest.first().is_some_and(|a| a == "--interpret");
+            let rest = &rest[interpreted as usize..];
+            let path = rest.first().ok_or("usage: bt run FILE [ARGS...]")?;
+            run(path, &rest[1..], interpreted)
         }
-        "build" => {
-            let path = args.get(1).ok_or("usage: bt build file.bt [-o out]")?;
-            let mut target = compile::Target::host();
-            let mut out = Path::new(path).with_extension("");
-            let mut rest = args[2..].iter();
-            while let Some(flag) = rest.next() {
-                let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
-                match flag.as_str() {
-                    "-o" => out = value.into(),
-                    "--target" => {
-                        target = Some(compile::Target::parse(value).ok_or_else(|| format!("unknown target {value}"))?)
-                    }
-                    _ => return Err(format!("unknown option {flag}")),
-                }
-            }
-            let target = target.ok_or("this computer has no native target")?;
-            let module = build_module(path, target)?;
-            write_executable(&out, &executable(&module, target)?)?;
+        "build" => build(rest),
+        "check" => {
+            let path = rest.first().ok_or("usage: bt check FILE")?;
+            let source = read_source(Path::new(path))?;
+            build_module(&source, Path::new(path), Target::Vm)?;
             Ok(0)
         }
-        _ => Err(format!("unknown command '{command}'")),
+        "shader" => shader(rest.first().ok_or("usage: bt shader FILE")?),
+        "help" | "--help" | "-h" => {
+            print!("{HELP}");
+            Ok(0)
+        }
+        "version" | "--version" | "-V" => {
+            println!("bt {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        file if Path::new(file).is_file() => run(file, rest, false),
+        _ => Err(format!("unknown command '{command}'\n{HELP}")),
     }
 }
 

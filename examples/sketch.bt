@@ -1,0 +1,7 @@
+limit := $ 10 * 1000
+total := [<
+    nums    := read! "nums.txt", limit
+    squares := each n in nums -> n * n
+    sum squares
+>]
+print! total
