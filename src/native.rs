@@ -7,7 +7,7 @@ use crate::ir::*;
 pub enum Sym {
     Data(u32),
     Bss(u32),
-    /// A slot in the import address table.
+    /// The slot that will hold the address of an imported function.
     Import(usize),
 }
 
@@ -27,7 +27,8 @@ pub struct Layout {
     pub text: u64,
     pub data: u64,
     pub bss: u64,
-    pub imports: u64,
+    /// Address of each import's slot.
+    pub imports: Vec<u64>,
 }
 
 impl Layout {
@@ -35,7 +36,7 @@ impl Layout {
         match s {
             Sym::Data(o) => self.data + o as u64,
             Sym::Bss(o) => self.bss + o as u64,
-            Sym::Import(i) => self.imports + 8 * i as u64,
+            Sym::Import(i) => self.imports[i],
         }
     }
 }

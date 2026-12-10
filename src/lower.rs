@@ -1046,10 +1046,15 @@ impl<'a> Lowerer<'a> {
             "ult" => cx.bin(BinK::ULt, a[0], a[1]),
             "ule" => cx.bin(BinK::ULe, a[0], a[1]),
             "__global" => {
-                let Op::C(slot) = a[0] else { return internal(e.line, "internal: __global".into()) };
                 let d = cx.reg();
-                cx.emit(Inst::Bss(d, slot as u32 * 8));
-                Op::V(d)
+                if let Op::C(slot) = a[0] {
+                    cx.emit(Inst::Bss(d, slot as u32 * 8));
+                    Op::V(d)
+                } else {
+                    cx.emit(Inst::Bss(d, 0));
+                    let offset = cx.bin(BinK::Shl, a[0], Op::C(3));
+                    cx.bin(BinK::Add, Op::V(d), offset)
+                }
             }
             "__alloc_raw" => return internal(e.line, "internal: __alloc_raw".into()),
             "__argc" | "__argv" => {

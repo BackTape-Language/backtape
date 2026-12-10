@@ -1,0 +1,844 @@
+//! x86-64 code generation, for the System V and Windows calling conventions.
+
+use crate::compile::Target;
+use crate::ir::*;
+use crate::native::*;
+
+const RAX: u8 = 0;
+const RCX: u8 = 1;
+const RDX: u8 = 2;
+const RBX: u8 = 3;
+const RSP: u8 = 4;
+const RBP: u8 = 5;
+const RSI: u8 = 6;
+const RDI: u8 = 7;
+const R8: u8 = 8;
+const R9: u8 = 9;
+const R10: u8 = 10;
+const R11: u8 = 11;
+
+// Condition codes.
+const B: u8 = 2;
+const AE: u8 = 3;
+const E: u8 = 4;
+const NE: u8 = 5;
+const BE: u8 = 6;
+const A: u8 = 7;
+const P: u8 = 0xA;
+const NP: u8 = 0xB;
+const L: u8 = 0xC;
+const LE: u8 = 0xE;
+
+struct Abi {
+    args: &'static [u8],
+    caller: &'static [u8],
+    callee: &'static [u8],
+    shadow: u32,
+}
+
+const SYSV: Abi = Abi {
+    args: &[RDI, RSI, RDX, RCX, R8, R9],
+    caller: &[RSI, RDI, R8, R9, R10, R11],
+    callee: &[RBX, 12, 13, 14, 15],
+    shadow: 0,
+};
+
+const WIN: Abi = Abi {
+    args: &[RCX, RDX, R8, R9],
+    caller: &[R8, R9, R10, R11],
+    callee: &[RBX, RSI, RDI, 12, 13, 14, 15],
+    shadow: 32,
+};
+
+struct Asm {
+    text: Vec<u8>,
+    relocs: Vec<Reloc>,
+    calls: Vec<(usize, usize)>,
+    addresses: Vec<(usize, usize)>,
+    abi: &'static Abi,
+}
+
+struct Frame {
+    alloc: Alloc,
+}
+
+/// A source operand, as an instruction can take it.
+#[derive(Clone, Copy)]
+enum Src {
+    Reg(u8),
+    Imm(i32),
+    /// `[rbp + disp]`
+    Mem(i32),
+}
+
+impl Asm {
+    fn byte(&mut self, b: u8) {
+        self.text.push(b);
+    }
+
+    fn bytes(&mut self, b: &[u8]) {
+        self.text.extend_from_slice(b);
+    }
+
+    fn word(&mut self, v: i32) {
+        self.text.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn rex(&mut self, w: bool, reg: u8, rm: u8, force: bool) {
+        let rex = 0x40 | (w as u8) << 3 | (reg >> 3) << 2 | rm >> 3;
+        if rex != 0x40 || force {
+            self.byte(rex);
+        }
+    }
+
+    /// Register-to-register form: `reg` goes in the ModRM reg field.
+    fn rr(&mut self, w: bool, opcode: &[u8], reg: u8, rm: u8) {
+        self.rex(w, reg, rm, false);
+        self.bytes(opcode);
+        self.byte(0xC0 | (reg & 7) << 3 | rm & 7);
+    }
+
+    fn modrm_mem(&mut self, reg: u8, base: u8, disp: i32) {
+        let short = i8::try_from(disp).is_ok();
+        let mode = if disp == 0 && base & 7 != RBP {
+            0x00
+        } else if short {
+            0x40
+        } else {
+            0x80
+        };
+        self.byte(mode | (reg & 7) << 3 | base & 7);
+        if base & 7 == RSP {
+            self.byte(0x24);
+        }
+        match mode {
+            0x40 => self.byte(disp as u8),
+            0x80 => self.word(disp),
+            _ => {}
+        }
+    }
+
+    /// Register-to-memory form.
+    fn rm(&mut self, w: bool, opcode: &[u8], reg: u8, base: u8, disp: i32) {
+        self.rex(w, reg, base, false);
+        self.bytes(opcode);
+        self.modrm_mem(reg, base, disp);
+    }
+
+    fn mov(&mut self, d: u8, s: u8) {
+        if d != s {
+            self.rr(true, &[0x89], s, d);
+        }
+    }
+
+    /// Does not touch the flags when `v` is not zero.
+    fn imm(&mut self, d: u8, v: i64) {
+        if v == 0 {
+            self.rr(false, &[0x31], d, d);
+        } else if let Ok(v) = u32::try_from(v) {
+            self.rex(false, 0, d, false);
+            self.byte(0xB8 | d & 7);
+            self.word(v as i32);
+        } else if let Ok(v) = i32::try_from(v) {
+            self.rr(true, &[0xC7], 0, d);
+            self.word(v);
+        } else {
+            self.rex(true, 0, d, false);
+            self.byte(0xB8 | d & 7);
+            self.bytes(&v.to_le_bytes());
+        }
+    }
+
+    fn push(&mut self, r: u8) {
+        self.rex(false, 0, r, false);
+        self.byte(0x50 | r & 7);
+    }
+
+    fn pop(&mut self, r: u8) {
+        self.rex(false, 0, r, false);
+        self.byte(0x58 | r & 7);
+    }
+
+    fn spill(f: &Frame, slot: u32) -> i32 {
+        -8 * (f.alloc.saved.len() as i32 + 1 + slot as i32)
+    }
+
+    fn src(&mut self, f: &Frame, op: Op, scratch: u8) -> Src {
+        match op {
+            Op::C(c) => match i32::try_from(c) {
+                Ok(c) => Src::Imm(c),
+                Err(_) => {
+                    self.imm(scratch, c);
+                    Src::Reg(scratch)
+                }
+            },
+            Op::V(v) => match f.alloc.loc[v as usize] {
+                Loc::Reg(r) => Src::Reg(r),
+                Loc::Spill(s) => Src::Mem(Self::spill(f, s)),
+            },
+        }
+    }
+
+    /// The register holding `op`, loading it into `scratch` if it is not in one.
+    fn get(&mut self, f: &Frame, op: Op, scratch: u8) -> u8 {
+        match self.src(f, op, scratch) {
+            Src::Reg(r) => r,
+            Src::Imm(c) => {
+                self.imm(scratch, c as i64);
+                scratch
+            }
+            Src::Mem(d) => {
+                self.rm(true, &[0x8B], scratch, RBP, d);
+                scratch
+            }
+        }
+    }
+
+    fn into(&mut self, f: &Frame, op: Op, d: u8) {
+        let r = self.get(f, op, d);
+        self.mov(d, r);
+    }
+
+    fn dest(f: &Frame, v: V) -> u8 {
+        match f.alloc.loc[v as usize] {
+            Loc::Reg(r) => r,
+            Loc::Spill(_) => RAX,
+        }
+    }
+
+    fn done(&mut self, f: &Frame, v: V, r: u8) {
+        match f.alloc.loc[v as usize] {
+            Loc::Reg(home) => self.mov(home, r),
+            Loc::Spill(s) => self.rm(true, &[0x89], r, RBP, Self::spill(f, s)),
+        }
+    }
+
+    /// `d = d <op> src` for the classic arithmetic group.
+    /// `opcode` is the "reg, r/m" form and `ext` the digit used with an immediate.
+    fn arith(&mut self, opcode: u8, ext: u8, d: u8, src: Src) {
+        match src {
+            Src::Reg(r) => self.rr(true, &[opcode], d, r),
+            Src::Mem(m) => self.rm(true, &[opcode], d, RBP, m),
+            Src::Imm(c) => {
+                if let Ok(c) = i8::try_from(c) {
+                    self.rr(true, &[0x83], ext, d);
+                    self.byte(c as u8);
+                } else {
+                    self.rr(true, &[0x81], ext, d);
+                    self.word(c);
+                }
+            }
+        }
+    }
+
+    fn push_op(&mut self, f: &Frame, op: Op) {
+        match self.src(f, op, RAX) {
+            Src::Reg(r) => self.push(r),
+            Src::Imm(c) => {
+                if let Ok(c) = i8::try_from(c) {
+                    self.bytes(&[0x6A, c as u8]);
+                } else {
+                    self.byte(0x68);
+                    self.word(c);
+                }
+            }
+            Src::Mem(m) => self.rm(false, &[0xFF], 6, RBP, m),
+        }
+    }
+
+    fn float_operands(&mut self, f: &Frame, a: Op, b: Op) {
+        let x = self.get(f, a, RAX);
+        self.byte(0x66);
+        self.rr(true, &[0x0F, 0x6E], 0, x); // movq xmm0, x
+        let y = self.get(f, b, RCX);
+        self.byte(0x66);
+        self.rr(true, &[0x0F, 0x6E], 1, y); // movq xmm1, y
+    }
+
+    /// Compares and returns the condition that means "true". Not for float equality.
+    fn compare(&mut self, f: &Frame, k: BinK, a: Op, b: Op) -> u8 {
+        use BinK::*;
+        match k {
+            FLt | FLe => {
+                self.float_operands(f, a, b);
+                // Swapped, so that an unordered result reads as false.
+                self.bytes(&[0x66, 0x0F, 0x2E, 0xC8]);
+                if k == FLt { A } else { AE }
+            }
+            _ => {
+                let x = self.get(f, a, RAX);
+                let y = self.src(f, b, RCX);
+                self.arith(0x3B, 7, x, y);
+                match k {
+                    Eq => E,
+                    Ne => NE,
+                    Lt => L,
+                    Le => LE,
+                    ULt => B,
+                    ULe => BE,
+                    _ => unreachable!("not a comparison"),
+                }
+            }
+        }
+    }
+
+    fn setcc(&mut self, cc: u8, r: u8) {
+        self.bytes(&[0x0F, 0x90 | cc, 0xC0 | r]);
+    }
+
+    fn binary(&mut self, f: &Frame, k: BinK, d: V, a: Op, b: Op) {
+        use BinK::*;
+        if k.is_compare() {
+            if matches!(k, FEq | FNe) {
+                self.float_operands(f, a, b);
+                self.bytes(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+                if k == FEq {
+                    self.setcc(E, RAX);
+                    self.setcc(NP, RCX);
+                    self.bytes(&[0x20, 0xC8]); // and al, cl
+                } else {
+                    self.setcc(NE, RAX);
+                    self.setcc(P, RCX);
+                    self.bytes(&[0x08, 0xC8]); // or al, cl
+                }
+            } else {
+                let cc = self.compare(f, k, a, b);
+                self.setcc(cc, RAX);
+            }
+            self.bytes(&[0x0F, 0xB6, 0xC0]); // movzx eax, al
+            return self.done(f, d, RAX);
+        }
+        match k {
+            FAdd | FSub | FMul | FDiv => {
+                self.float_operands(f, a, b);
+                let op = match k {
+                    FAdd => 0x58,
+                    FSub => 0x5C,
+                    FMul => 0x59,
+                    _ => 0x5E,
+                };
+                self.bytes(&[0xF2, 0x0F, op, 0xC1]);
+                self.byte(0x66);
+                self.rr(true, &[0x0F, 0x7E], 0, RAX);
+                self.done(f, d, RAX);
+            }
+            Add | Sub | And | Or | Xor | Mul => {
+                let home = f.alloc.loc[d as usize];
+                // Work in place unless that would overwrite the second operand first.
+                let clashes = matches!(b, Op::V(v) if f.alloc.loc[v as usize] == home);
+                let rd = match home {
+                    Loc::Reg(r) if !clashes => r,
+                    _ => RAX,
+                };
+                self.into(f, a, rd);
+                let y = self.src(f, b, RCX);
+                match (k, y) {
+                    (Mul, Src::Reg(r)) => self.rr(true, &[0x0F, 0xAF], rd, r),
+                    (Mul, Src::Mem(m)) => self.rm(true, &[0x0F, 0xAF], rd, RBP, m),
+                    (Mul, Src::Imm(c)) => {
+                        self.rr(true, &[0x69], rd, rd);
+                        self.word(c);
+                    }
+                    (Add, y) => self.arith(0x03, 0, rd, y),
+                    (Or, y) => self.arith(0x0B, 1, rd, y),
+                    (And, y) => self.arith(0x23, 4, rd, y),
+                    (Sub, y) => self.arith(0x2B, 5, rd, y),
+                    (_, y) => self.arith(0x33, 6, rd, y),
+                }
+                self.done(f, d, rd);
+            }
+            Shl | Shr | Sar => {
+                let ext = match k {
+                    Shl => 4,
+                    Shr => 5,
+                    _ => 7,
+                };
+                if let Op::C(c) = b {
+                    let rd = Self::dest(f, d);
+                    self.into(f, a, rd);
+                    self.rr(true, &[0xC1], ext, rd);
+                    self.byte(c as u8 & 63);
+                    self.done(f, d, rd);
+                } else {
+                    self.into(f, b, RCX);
+                    self.into(f, a, RAX);
+                    self.rr(true, &[0xD3], ext, RAX);
+                    self.done(f, d, RAX);
+                }
+            }
+            SDiv | SRem | UDiv | URem => {
+                let y = self.get(f, b, RCX);
+                self.into(f, a, RAX);
+                if matches!(k, SDiv | SRem) {
+                    self.bytes(&[0x48, 0x99]); // cqo
+                    self.rr(true, &[0xF7], 7, y);
+                } else {
+                    self.imm(RDX, 0);
+                    self.rr(true, &[0xF7], 6, y);
+                }
+                self.done(f, d, if matches!(k, SDiv | UDiv) { RAX } else { RDX });
+            }
+            MulH | UMulH => {
+                let y = self.get(f, b, RCX);
+                self.into(f, a, RAX);
+                self.rr(true, &[0xF7], if k == MulH { 5 } else { 4 }, y);
+                self.done(f, d, RDX);
+            }
+            _ => unreachable!("comparisons are handled above"),
+        }
+    }
+
+    fn unary(&mut self, f: &Frame, k: UnK, d: V, a: Op) {
+        match k {
+            UnK::Neg | UnK::Not => {
+                let rd = Self::dest(f, d);
+                self.into(f, a, rd);
+                self.rr(true, &[0xF7], if k == UnK::Neg { 3 } else { 2 }, rd);
+                self.done(f, d, rd);
+            }
+            // Flip or clear the sign bit.
+            UnK::FNeg | UnK::FAbs => {
+                let rd = Self::dest(f, d);
+                self.into(f, a, rd);
+                self.rr(true, &[0x0F, 0xBA], if k == UnK::FNeg { 7 } else { 6 }, rd);
+                self.byte(63);
+                self.done(f, d, rd);
+            }
+            UnK::IToF => {
+                let x = self.get(f, a, RAX);
+                self.byte(0xF2);
+                self.rr(true, &[0x0F, 0x2A], 0, x);
+                self.byte(0x66);
+                self.rr(true, &[0x0F, 0x7E], 0, RAX);
+                self.done(f, d, RAX);
+            }
+            UnK::FSqrt | UnK::FFloor | UnK::FToI => {
+                let x = self.get(f, a, RAX);
+                self.byte(0x66);
+                self.rr(true, &[0x0F, 0x6E], 0, x);
+                if k == UnK::FToI {
+                    // NaN gives 0 and large values saturate, as on arm64.
+                    self.bytes(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+                    self.imm(RCX, 0x43E0_0000_0000_0000); // 2^63 as a double
+                    self.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+                    self.bytes(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+                    self.bytes(&[0x7A, 14]); // jp nan
+                    self.bytes(&[0x72, 14]); // jb done
+                    self.bytes(&[0x48, 0xB8]);
+                    self.bytes(&i64::MAX.to_le_bytes());
+                    self.bytes(&[0xEB, 2]); // jmp done
+                    self.bytes(&[0x31, 0xC0]); // nan: xor eax, eax
+                } else {
+                    if k == UnK::FSqrt {
+                        self.bytes(&[0xF2, 0x0F, 0x51, 0xC0]);
+                    } else {
+                        self.bytes(&[0x66, 0x0F, 0x3A, 0x0B, 0xC0, 0x09]); // roundsd, down
+                    }
+                    self.byte(0x66);
+                    self.rr(true, &[0x0F, 0x7E], 0, RAX);
+                }
+                self.done(f, d, RAX);
+            }
+        }
+    }
+
+    /// Calls with the platform convention. `target` is a function pointer, if the call is indirect.
+    fn call(&mut self, f: &Frame, args: &[Op], target: Option<Op>) {
+        let abi = self.abi;
+        let n = abi.args.len();
+        for (i, a) in args.iter().enumerate().skip(n) {
+            let r = self.get(f, *a, RAX);
+            self.rm(true, &[0x89], r, RSP, (abi.shadow + (i - n) as u32 * 8) as i32);
+        }
+        // Push then pop, so that no argument is overwritten before it is read.
+        if let Some(p) = target {
+            self.push_op(f, p);
+        }
+        let in_registers = args.len().min(n);
+        for a in &args[..in_registers] {
+            self.push_op(f, *a);
+        }
+        for i in (0..in_registers).rev() {
+            self.pop(abi.args[i]);
+        }
+        if target.is_some() {
+            self.pop(RAX);
+        }
+    }
+
+    fn rel32(&mut self, sym: Sym) {
+        self.relocs.push(Reloc { at: self.text.len(), sym });
+        self.word(0);
+    }
+
+    fn lea_sym(&mut self, sym: Sym, r: u8) {
+        self.rex(true, r, 0, false);
+        self.bytes(&[0x8D, 0x05 | (r & 7) << 3]);
+        self.rel32(sym);
+    }
+
+    fn inst(&mut self, f: &Frame, i: &Inst) {
+        match i {
+            Inst::Mov(d, s) => {
+                let rd = Self::dest(f, *d);
+                match (f.alloc.loc[*d as usize], *s) {
+                    (Loc::Spill(slot), Op::C(c)) if i32::try_from(c).is_ok() => {
+                        self.rm(true, &[0xC7], 0, RBP, Self::spill(f, slot));
+                        self.word(c as i32);
+                    }
+                    _ => {
+                        self.into(f, *s, rd);
+                        self.done(f, *d, rd);
+                    }
+                }
+            }
+            Inst::Bin(k, d, a, b) => self.binary(f, *k, *d, *a, *b),
+            Inst::Un(k, d, a) => self.unary(f, *k, *d, *a),
+            Inst::Load(d, a, off, size) => {
+                let mut base = self.get(f, *a, RAX);
+                let disp = match i32::try_from(*off) {
+                    Ok(o) => o,
+                    Err(_) => {
+                        self.imm(RCX, *off);
+                        self.rr(true, &[0x01], base, RCX);
+                        base = RCX;
+                        0
+                    }
+                };
+                let rd = Self::dest(f, *d);
+                match size {
+                    1 => self.rm(false, &[0x0F, 0xB6], rd, base, disp),
+                    2 => self.rm(false, &[0x0F, 0xB7], rd, base, disp),
+                    4 => self.rm(false, &[0x8B], rd, base, disp),
+                    _ => self.rm(true, &[0x8B], rd, base, disp),
+                }
+                self.done(f, *d, rd);
+            }
+            Inst::Store(a, off, v, size) => {
+                let mut base = self.get(f, *a, RAX);
+                let disp = match i32::try_from(*off) {
+                    Ok(o) => o,
+                    Err(_) => {
+                        self.imm(RDX, *off);
+                        self.rr(true, &[0x01], base, RDX);
+                        base = RDX;
+                        0
+                    }
+                };
+                let value = self.get(f, *v, RCX);
+                match size {
+                    1 => {
+                        // Without a REX prefix, registers 4-7 would mean ah..bh.
+                        self.rex(false, value, base, value >= 4);
+                        self.byte(0x88);
+                        self.modrm_mem(value, base, disp);
+                    }
+                    2 => {
+                        self.byte(0x66);
+                        self.rm(false, &[0x89], value, base, disp);
+                    }
+                    4 => self.rm(false, &[0x89], value, base, disp),
+                    _ => self.rm(true, &[0x89], value, base, disp),
+                }
+            }
+            Inst::Call(d, func, args) => {
+                self.call(f, args, None);
+                self.byte(0xE8);
+                self.calls.push((self.text.len(), *func));
+                self.word(0);
+                if let Some(d) = d {
+                    self.done(f, *d, RAX);
+                }
+            }
+            Inst::CallPtr(d, p, args) => {
+                self.call(f, args, Some(*p));
+                self.bytes(&[0xFF, 0xD0]); // call rax
+                if let Some(d) = d {
+                    self.done(f, *d, RAX);
+                }
+            }
+            Inst::CallExt(d, x, args) => {
+                self.call(f, args, None);
+                self.imm(RAX, 0); // no vector registers, for variadic callees
+                self.bytes(&[0xFF, 0x15]);
+                self.rel32(Sym::Import(*x));
+                if let Some(d) = d {
+                    self.done(f, *d, RAX);
+                }
+            }
+            Inst::Syscall(d, args) => {
+                const REGS: [u8; 7] = [RAX, RDI, RSI, RDX, R10, R8, R9];
+                for a in args {
+                    self.push_op(f, *a);
+                }
+                for i in (0..args.len()).rev() {
+                    self.pop(REGS[i]);
+                }
+                self.bytes(&[0x0F, 0x05]);
+                self.done(f, *d, RAX);
+            }
+            Inst::FuncAddr(d, func) => {
+                let rd = Self::dest(f, *d);
+                self.rex(true, rd, 0, false);
+                self.bytes(&[0x8D, 0x05 | (rd & 7) << 3]);
+                self.addresses.push((self.text.len(), *func));
+                self.word(0);
+                self.done(f, *d, rd);
+            }
+            Inst::Data(d, off) => {
+                let rd = Self::dest(f, *d);
+                self.lea_sym(Sym::Data(*off), rd);
+                self.done(f, *d, rd);
+            }
+            Inst::Bss(d, off) => {
+                let rd = Self::dest(f, *d);
+                self.lea_sym(Sym::Bss(*off), rd);
+                self.done(f, *d, rd);
+            }
+            Inst::Clone(d, func, arg, stack, ctid) => {
+                // The child finds its function and argument on its own stack.
+                self.into(f, *stack, RAX);
+                self.arith(0x2B, 5, RAX, Src::Imm(16));
+                let fp = self.get(f, *func, RCX);
+                self.rm(true, &[0x89], fp, RAX, 0);
+                let a = self.get(f, *arg, RCX);
+                self.rm(true, &[0x89], a, RAX, 8);
+                self.into(f, *ctid, RDX);
+                self.mov(RSI, RAX);
+                self.mov(R10, RDX);
+                self.imm(RDI, 0x3D0F00); // threads that share everything
+                self.imm(R8, 0);
+                self.imm(RAX, 56);
+                self.bytes(&[0x0F, 0x05]);
+                self.bytes(&[0x48, 0x85, 0xC0]); // test rax, rax
+                self.bytes(&[0x0F, 0x85]); // jnz past the child
+                let skip = self.text.len();
+                self.word(0);
+                self.rm(true, &[0x8B], RAX, RSP, 0);
+                self.rm(true, &[0x8B], RDI, RSP, 8);
+                self.bytes(&[0xFF, 0xD0]);
+                self.imm(RDI, 0);
+                self.imm(RAX, 60);
+                self.bytes(&[0x0F, 0x05]);
+                self.land(skip);
+                self.done(f, *d, RAX);
+            }
+        }
+    }
+
+    /// Points the rel32 at `at` to the current position.
+    fn land(&mut self, at: usize) {
+        let delta = self.text.len() as i64 - (at as i64 + 4);
+        self.patch(at, delta as i32);
+    }
+
+    fn patch(&mut self, at: usize, v: i32) {
+        self.text[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    fn function(&mut self, func: &mut Func) {
+        let abi = self.abi;
+        let alloc = allocate(func, abi.caller, abi.callee);
+        let most_args = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter_map(|i| match i {
+                Inst::Call(_, _, a) | Inst::CallPtr(_, _, a) | Inst::CallExt(_, _, a) => Some(a.len()),
+                _ => None,
+            })
+            .max();
+        let out = most_args.map_or(0, |n| abi.shadow + n.saturating_sub(abi.args.len()) as u32 * 8);
+        let saved = alloc.saved.len() as u32;
+        // Keep the stack 16-byte aligned at every call.
+        let size = (8 * saved + 8 * alloc.spills + out).next_multiple_of(16) - 8 * saved;
+        let frame = Frame { alloc };
+
+        self.push(RBP);
+        self.mov(RBP, RSP);
+        for &r in &frame.alloc.saved {
+            self.push(r);
+        }
+        // Touch each page in turn so that the guard page can grow the stack.
+        for _ in 0..size / 4096 {
+            self.arith(0x2B, 5, RSP, Src::Imm(4096));
+            self.bytes(&[0x48, 0x85, 0x04, 0x24]); // test [rsp], rax
+        }
+        if size % 4096 != 0 {
+            self.arith(0x2B, 5, RSP, Src::Imm((size % 4096) as i32));
+        }
+
+        let n = abi.args.len() as u32;
+        let in_registers = func.params.min(n);
+        for p in 0..in_registers {
+            self.push(abi.args[p as usize]);
+        }
+        for p in (0..in_registers).rev() {
+            match frame.alloc.loc[p as usize] {
+                Loc::Reg(r) => self.pop(r),
+                Loc::Spill(s) => self.rm(false, &[0x8F], 0, RBP, Self::spill(&frame, s)),
+            }
+        }
+        for p in n..func.params {
+            let rd = Self::dest(&frame, p);
+            self.rm(true, &[0x8B], rd, RBP, (16 + abi.shadow + (p - n) * 8) as i32);
+            self.done(&frame, p, rd);
+        }
+
+        let order = frame.alloc.order.clone();
+        let mut starts = vec![0usize; func.blocks.len()];
+        let mut pending: Vec<(usize, usize)> = Vec::new();
+        for (oi, &b) in order.iter().enumerate() {
+            starts[b] = self.text.len();
+            let next = order.get(oi + 1).copied();
+            let block = &func.blocks[b];
+            let fused = match (&block.term, block.insts.last()) {
+                (Term::Br(Op::V(c), ..), Some(Inst::Bin(k, d, a, v)))
+                    if c == d
+                        && k.is_compare()
+                        && !matches!(k, BinK::FEq | BinK::FNe)
+                        && frame.alloc.uses[*d as usize] == 1 =>
+                {
+                    Some((*k, *a, *v))
+                }
+                _ => None,
+            };
+            let count = block.insts.len() - fused.is_some() as usize;
+            for i in &block.insts[..count] {
+                self.inst(&frame, i);
+            }
+            match &block.term {
+                Term::Jmp(t) => {
+                    if Some(*t) != next {
+                        self.byte(0xE9);
+                        pending.push((self.text.len(), *t));
+                        self.word(0);
+                    }
+                }
+                Term::Br(c, yes, no) => {
+                    let cc = match fused {
+                        Some((k, a, v)) => self.compare(&frame, k, a, v),
+                        None => {
+                            let r = self.get(&frame, *c, RAX);
+                            self.rr(true, &[0x85], r, r);
+                            NE
+                        }
+                    };
+                    // Condition codes come in pairs, so the low bit negates.
+                    let (cc, first, second) = if Some(*yes) == next { (cc ^ 1, *no, *yes) } else { (cc, *yes, *no) };
+                    self.bytes(&[0x0F, 0x80 | cc]);
+                    pending.push((self.text.len(), first));
+                    self.word(0);
+                    if Some(second) != next {
+                        self.byte(0xE9);
+                        pending.push((self.text.len(), second));
+                        self.word(0);
+                    }
+                }
+                Term::Switch(v, cases, other) => {
+                    let r = self.get(&frame, *v, RAX);
+                    self.mov(RAX, r);
+                    self.switch(cases, *other, &mut pending);
+                }
+                Term::Ret(v) => {
+                    self.into(&frame, *v, RAX);
+                    // lea rsp, [rbp - 8 * saved]
+                    self.rm(true, &[0x8D], RSP, RBP, -8 * saved as i32);
+                    for &r in frame.alloc.saved.iter().rev() {
+                        self.pop(r);
+                    }
+                    self.pop(RBP);
+                    self.byte(0xC3);
+                }
+                Term::Trap => self.bytes(&[0x0F, 0x0B]),
+            }
+        }
+        for (at, target) in pending {
+            let delta = starts[target] as i64 - (at as i64 + 4);
+            self.patch(at, delta as i32);
+        }
+    }
+
+    /// Binary search over sorted case values, with the scrutinee in rax.
+    fn switch(&mut self, cases: &[(i64, usize)], other: usize, pending: &mut Vec<(usize, usize)>) {
+        let compare = |asm: &mut Asm, value: i64| match i32::try_from(value) {
+            Ok(v) => asm.arith(0x3B, 7, RAX, Src::Imm(v)),
+            Err(_) => {
+                asm.imm(RCX, value);
+                asm.arith(0x3B, 7, RAX, Src::Reg(RCX));
+            }
+        };
+        if cases.len() <= 4 {
+            for &(value, to) in cases {
+                compare(self, value);
+                self.bytes(&[0x0F, 0x80 | E]);
+                pending.push((self.text.len(), to));
+                self.word(0);
+            }
+            self.byte(0xE9);
+            pending.push((self.text.len(), other));
+            self.word(0);
+            return;
+        }
+        let mid = cases.len() / 2;
+        compare(self, cases[mid].0);
+        self.bytes(&[0x0F, 0x80 | L]);
+        let low = self.text.len();
+        self.word(0);
+        self.switch(&cases[mid..], other, pending);
+        self.land(low);
+        self.switch(&cases[..mid], other, pending);
+    }
+}
+
+pub fn generate(module: &Module, target: Target) -> Code {
+    let abi = if target == Target::WindowsX64 { &WIN } else { &SYSV };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), abi };
+    // Entry: record the arguments, then run main, which never returns.
+    match target {
+        Target::LinuxX64 => {
+            asm.rm(true, &[0x8B], RDI, RSP, 0); // argc
+            asm.rm(true, &[0x8D], RSI, RSP, 8); // argv
+        }
+        // Windows has no such arguments; the runtime asks for the command line.
+        Target::WindowsX64 => {
+            asm.imm(RDI, 0);
+            asm.imm(RSI, 0);
+        }
+        _ => {}
+    }
+    asm.arith(0x23, 4, RSP, Src::Imm(-16));
+    if abi.shadow != 0 {
+        asm.arith(0x2B, 5, RSP, Src::Imm(abi.shadow as i32));
+    }
+    asm.lea_sym(Sym::Bss(8), RAX);
+    asm.rm(true, &[0x89], RDI, RAX, 0);
+    asm.rm(true, &[0x89], RSI, RAX, 8);
+    asm.byte(0xE8);
+    asm.calls.push((asm.text.len(), module.main));
+    asm.word(0);
+    asm.bytes(&[0x0F, 0x0B]);
+
+    let mut starts = Vec::with_capacity(module.funcs.len());
+    for f in &module.funcs {
+        while asm.text.len() % 16 != 0 {
+            asm.byte(0xCC);
+        }
+        starts.push(asm.text.len());
+        let mut f = f.clone();
+        asm.function(&mut f);
+    }
+    for (at, func) in std::mem::take(&mut asm.calls).into_iter().chain(std::mem::take(&mut asm.addresses)) {
+        let delta = starts[func] as i64 - (at as i64 + 4);
+        asm.patch(at, delta as i32);
+    }
+    Code { text: asm.text, relocs: asm.relocs }
+}
+
+/// Fills in the rip-relative displacements once addresses are known.
+pub fn relocate(code: &mut Code, layout: &Layout) {
+    for r in &code.relocs {
+        let delta = layout.address(r.sym) as i64 - (layout.text + r.at as u64 + 4) as i64;
+        code.text[r.at..r.at + 4].copy_from_slice(&(delta as i32).to_le_bytes());
+    }
+}

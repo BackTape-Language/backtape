@@ -4,6 +4,7 @@ mod arm64;
 mod ast;
 mod check;
 mod compile;
+mod elf;
 mod ir;
 mod lex;
 mod lower;
@@ -12,8 +13,10 @@ mod msl;
 mod native;
 mod opt;
 mod parse;
+mod pe;
 mod sha256;
 mod vm;
+mod x64;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -71,13 +74,24 @@ fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn executable(module: &ir::Module, target: compile::Target) -> Result<Vec<u8>, String> {
-    match target {
-        compile::Target::MacArm => {
-            let mut code = arm64::generate(module, target);
-            Ok(macho::write(&mut code, module, true, arm64::relocate))
+    use compile::Target;
+    let arm = matches!(target, Target::MacArm | Target::LinuxArm);
+    let mut code = if arm { arm64::generate(module, target) } else { x64::generate(module, target) };
+    let fixup = if arm { arm64::relocate } else { x64::relocate };
+    Ok(match target {
+        Target::MacArm | Target::MacX64 => macho::write(&mut code, module, arm, fixup),
+        Target::LinuxX64 | Target::LinuxArm => {
+            if let Some(i) = module.imports.first() {
+                return Err(format!(
+                    "'extern' is not supported for Linux programs, which are built static (found {})",
+                    i.symbol
+                ));
+            }
+            elf::write(&mut code, module, arm, fixup)
         }
-        _ => Err(format!("building for {} is not supported yet", target.name())),
-    }
+        Target::WindowsX64 => pe::write(&mut code, module, fixup),
+        Target::Vm => return Err("not a native target".into()),
+    })
 }
 
 fn cli(args: Vec<String>) -> Result<i32, String> {
@@ -90,11 +104,20 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         }
         "build" => {
             let path = args.get(1).ok_or("usage: bt build file.bt [-o out]")?;
-            let target = compile::Target::host().ok_or("this computer has no native target")?;
-            let out = match args.get(2).map(String::as_str) {
-                Some("-o") => args.get(3).ok_or("-o needs a file name")?.into(),
-                _ => Path::new(path).with_extension(""),
-            };
+            let mut target = compile::Target::host();
+            let mut out = Path::new(path).with_extension("");
+            let mut rest = args[2..].iter();
+            while let Some(flag) = rest.next() {
+                let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
+                match flag.as_str() {
+                    "-o" => out = value.into(),
+                    "--target" => {
+                        target = Some(compile::Target::parse(value).ok_or_else(|| format!("unknown target {value}"))?)
+                    }
+                    _ => return Err(format!("unknown option {flag}")),
+                }
+            }
+            let target = target.ok_or("this computer has no native target")?;
             let module = build_module(path, target)?;
             write_executable(&out, &executable(&module, target)?)?;
             Ok(0)

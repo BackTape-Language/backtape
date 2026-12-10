@@ -107,7 +107,12 @@ pub fn write(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &
     let link_addr = bss_addr + bss_size;
     let link_off = text_size + got_size;
 
-    let layout = Layout { text: BASE + text_off, data: BASE + data_off, bss: bss_addr, imports: got_addr };
+    let layout = Layout {
+        text: BASE + text_off,
+        data: BASE + data_off,
+        bss: bss_addr,
+        imports: (0..module.imports.len() as u64).map(|i| got_addr + 8 * i).collect(),
+    };
     fixup(code, &layout);
 
     // __LINKEDIT: binding instructions, symbols, indirect table, strings.
