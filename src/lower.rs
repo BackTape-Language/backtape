@@ -813,6 +813,8 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Match(value, arms, other) => {
                 let v = self.expr(cx, value)?;
+                let d = cx.reg();
+                cx.emit(Inst::Mov(d, Op::C(0)));
                 let start = cx.cur;
                 let done = cx.block();
                 let mut cases = Vec::new();
@@ -820,12 +822,16 @@ impl<'a> Lowerer<'a> {
                     let b = cx.block();
                     cx.cur = b;
                     cases.extend(keys.iter().map(|k| (*k, b)));
-                    self.body_value(cx, body)?;
+                    if let Some(x) = self.body_value(cx, body)? {
+                        cx.emit(Inst::Mov(d, x));
+                    }
                     cx.blocks[cx.cur].term = Term::Jmp(done);
                 }
                 let b = cx.block();
                 cx.cur = b;
-                self.body_value(cx, other)?;
+                if let Some(x) = self.body_value(cx, other)? {
+                    cx.emit(Inst::Mov(d, x));
+                }
                 cx.blocks[cx.cur].term = Term::Jmp(done);
                 // The first arm that lists a value wins.
                 let mut seen = HashSet::new();
@@ -833,7 +839,7 @@ impl<'a> Lowerer<'a> {
                 cases.sort_by_key(|c| c.0);
                 cx.blocks[start].term = Term::Switch(v, cases, b);
                 cx.cur = done;
-                Op::C(0)
+                Op::V(d)
             }
             ExprKind::Each { var, source, filter, body, gpu } => {
                 self.each(cx, e, var, source, filter.as_deref(), body, *gpu)?

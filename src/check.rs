@@ -554,11 +554,20 @@ impl Checker<'_> {
             }
             ExprKind::Match(value, arms, other) => {
                 self.expect(value, &Ty::Int)?;
-                for (_, body) in arms {
-                    self.block(body, None)?;
+                // Like 'if': it has a value when 'else' is there and every arm agrees.
+                let exhaustive = !other.is_empty();
+                let mut result = Ty::Never;
+                let mut same = true;
+                for body in arms.iter_mut().map(|a| &mut a.1).chain([other]) {
+                    let hint = (result != Ty::Never).then(|| result.clone());
+                    let t = self.block(body, hint.as_ref().or(want))?;
+                    if result == Ty::Never {
+                        result = t;
+                    } else if t != Ty::Never && t != result {
+                        same = false;
+                    }
                 }
-                self.block(other, None)?;
-                Ty::Unit
+                if exhaustive && same { result } else { Ty::Unit }
             }
             ExprKind::Each { var, source, filter, body, .. } => {
                 let elem = self.iter(source)?;

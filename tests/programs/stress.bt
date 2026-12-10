@@ -1,0 +1,148 @@
+// Exercises what a code generator gets wrong first: register pressure,
+// calls, branches, floats, memory and parallel loops.
+
+fn many(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int, k: int) -> int {
+    a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10 + k * 11
+}
+
+fn pressure(n: int) -> int {
+    a := n + 1
+    b := a * 3
+    c := b - n
+    d := c ^ 255
+    e := d % 1000
+    f := e * e
+    g := f / 7
+    h := g + a
+    i := h * b
+    j := i % 100003
+    k := j + c
+    l := k * d
+    m := l % 999983
+    o := m + e
+    p := o * f
+    q := p % 7919
+    r := q + g
+    s := r + h
+    t := s + i
+    u := many(a, b, c, d, e, f, g, h, i, j, k)
+    a + b + c + d + e + f + g + h + i + j + k + l + m + o + p + q + r + s + t + u
+}
+
+fn fib(n: int) -> int {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn name(n: int) -> str {
+    match n {
+        0 => "zero"
+        1 => "one"
+        2 => "two"
+        3 => "three"
+        5 => "five"
+        8 => "eight"
+        13 => "thirteen"
+        21 => "score"
+        else => "many ({n})"
+    }
+}
+
+type Point { x: float, y: float, tag: str }
+
+fn norm(p: Point) -> float {
+    sqrt(p.x * p.x + p.y * p.y)
+}
+
+print! many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+total := 0
+for n in 0..200 {
+    total += pressure(n) % 1000003
+}
+print! total
+print! fib(25)
+for n in 0..25 {
+    show! name(n)
+    show! " "
+}
+print! ""
+
+min := -9223372036854775807 - 1
+print! min
+print! -7 / 2
+print! -7 % 2
+print! 7 / -2
+print! 1 << 40
+print! -1024 >> 3
+print! ushr(-1, 60)
+print! umulh(-1, -1)
+print! udiv(-1, 10)
+print! 100 * 100 * 100 * 100 * 100
+print! 3.5 * 4.0 - 1.0 / 3.0
+print! 1.0e20
+print! -2.5
+print! floor(-2.5)
+print! int(-2.7)
+print! float(7) / 2.0
+print! sqrt(2.0)
+print! 2.0 < 3.0
+print! 0.0 / 0.0 == 0.0 / 0.0
+print! float("3.25") + 1.0
+print! int("-1234") + 1
+
+pts := [Point { x: 3.0, y: 4.0, tag: "a" }, Point { x: 6.0, y: 8.0, tag: "b" }]
+for p in pts {
+    print! "{p.tag}: {norm(p)}"
+}
+print! pts
+
+text := ""
+for i in 0..50 {
+    text += "{i},"
+}
+print! len(text)
+print! split(text, ",")
+print! upper("tape") + lower("DECK") + trim("   x  ")
+print! contains("rewind", "win")
+print! find("rewind", "n")
+print! repeat("=-", 10)
+print! words("  a  b   c ")
+print! chr(65) + chr(10) + "x"
+print! ord("A")
+print! slice("backtape", 4, 8)
+
+xs := [5, 3, 9, 1, 1, -4, 100, 0]
+sort xs
+print! xs
+print! sum(xs)
+print! min(3, -8) + max(3, -8) + abs(-42)
+
+big := each i in 0..2000000 -> i * i % 97
+print! sum big
+evens := each i in big where i % 2 == 0 -> i + 1
+print! len(evens)
+print! sum evens
+names := each i in 0..30000 -> "item {i % 7}"
+print! names[29999]
+print! len(join(names, ";"))
+
+kept := [<
+    grid: [int] := []
+    for i in 0..100000 {
+        grid.push(i % 13)
+    }
+    words := each g in grid -> "w{g}"
+    slice(words, 0, 3)
+>]
+print! kept
+
+acc: [str] := []
+for round in 0..2000 {
+    s := [<
+        junk := each i in 0..500 -> "junk {i}"
+        "{round}:{len(junk)}"
+    >]
+    if round % 500 == 0 {
+        acc.push(s)
+    }
+}
+print! acc

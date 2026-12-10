@@ -1,0 +1,644 @@
+//! AArch64 code generation.
+
+use crate::compile::Target;
+use crate::ir::*;
+use crate::native::*;
+
+const XZR: u8 = 31;
+// Scratch registers, never allocated.
+const T0: u8 = 16;
+const T1: u8 = 17;
+const T2: u8 = 8;
+/// x9..x15
+const CALLER: [u8; 7] = [9, 10, 11, 12, 13, 14, 15];
+/// x19..x28
+const CALLEE: [u8; 10] = [19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
+
+const EQ: u32 = 0;
+const NE: u32 = 1;
+const LO: u32 = 3;
+const MI: u32 = 4;
+const LS: u32 = 9;
+const LT: u32 = 11;
+const LE: u32 = 13;
+
+fn condition(k: BinK) -> u32 {
+    match k {
+        BinK::Eq | BinK::FEq => EQ,
+        BinK::Ne | BinK::FNe => NE,
+        BinK::Lt => LT,
+        BinK::Le => LE,
+        BinK::ULt => LO,
+        BinK::ULe => LS,
+        BinK::FLt => MI,
+        BinK::FLe => LS,
+        _ => unreachable!("not a comparison"),
+    }
+}
+
+struct Asm {
+    text: Vec<u8>,
+    relocs: Vec<Reloc>,
+    /// (position of the branch, function index)
+    calls: Vec<(usize, usize)>,
+    /// (position of adr, function index)
+    addresses: Vec<(usize, usize)>,
+}
+
+/// How a pending branch inside a function is encoded.
+#[derive(Clone, Copy)]
+enum Jump {
+    B,
+    Cond(u32),
+    Cbnz(u8),
+}
+
+struct Frame {
+    alloc: Alloc,
+    /// Bytes below the saved registers: outgoing arguments, then spill slots.
+    size: u32,
+    out: u32,
+}
+
+impl Asm {
+    fn put(&mut self, word: u32) {
+        self.text.extend_from_slice(&word.to_le_bytes());
+    }
+
+    fn patch(&mut self, at: usize, word: u32) {
+        self.text[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
+
+    fn mov(&mut self, d: u8, s: u8) {
+        if d != s {
+            self.put(0xAA0003E0 | (s as u32) << 16 | d as u32);
+        }
+    }
+
+    fn imm(&mut self, d: u8, v: i64) {
+        let v = v as u64;
+        let part = |i: u32| (v >> (16 * i)) as u32 & 0xFFFF;
+        let ones = (0..4).filter(|&i| part(i) == 0xFFFF).count();
+        let zeros = (0..4).filter(|&i| part(i) == 0).count();
+        let inverted = ones > zeros;
+        let skip = if inverted { 0xFFFF } else { 0 };
+        let mut first = true;
+        for i in 0..4 {
+            if part(i) == skip && !(i == 3 && first) {
+                continue;
+            }
+            let (base, value) = match (first, inverted) {
+                (true, false) => (0xD2800000, part(i)),
+                (true, true) => (0x92800000, !part(i) & 0xFFFF),
+                (false, _) => (0xF2800000, part(i)),
+            };
+            self.put(base | i << 21 | value << 5 | d as u32);
+            first = false;
+        }
+    }
+
+    /// Three-register operation: `base | m << 16 | n << 5 | d`.
+    fn rrr(&mut self, base: u32, d: u8, n: u8, m: u8) {
+        self.put(base | (m as u32) << 16 | (n as u32) << 5 | d as u32);
+    }
+
+    /// `ldr`/`str` of `size` bytes at `[base + off]`.
+    fn mem(&mut self, load: bool, size: u8, t: u8, base: u8, off: i64) {
+        let (unsigned, scale) = match size {
+            1 => (0x39000000u32, 1),
+            2 => (0x79000000, 2),
+            4 => (0xB9000000, 4),
+            _ => (0xF9000000, 8),
+        };
+        let l = if load { 0x00400000 } else { 0 };
+        if off >= 0 && off % scale == 0 && off / scale < 4096 {
+            self.put(unsigned | l | ((off / scale) as u32) << 10 | (base as u32) << 5 | t as u32);
+        } else if (-256..256).contains(&off) {
+            // ldur / stur
+            self.put((unsigned - 0x01000000) | l | ((off as u32) & 0x1FF) << 12 | (base as u32) << 5 | t as u32);
+        } else {
+            let a = if base == T1 { T0 } else { T1 };
+            self.imm(a, off);
+            if base == 31 {
+                // add a, sp, a
+                self.put(0x8B2063E0 | (a as u32) << 16 | a as u32);
+            } else {
+                self.rrr(0x8B000000, a, base, a);
+            }
+            self.put(unsigned | l | (a as u32) << 5 | t as u32);
+        }
+    }
+
+    fn spill_offset(f: &Frame, slot: u32) -> i64 {
+        (f.out + slot * 8) as i64
+    }
+
+    /// The register holding `op`, loading it into `scratch` if it is not in one.
+    fn get(&mut self, f: &Frame, op: Op, scratch: u8) -> u8 {
+        match op {
+            Op::C(0) => XZR,
+            Op::C(c) => {
+                self.imm(scratch, c);
+                scratch
+            }
+            Op::V(v) => match f.alloc.loc[v as usize] {
+                Loc::Reg(r) => r,
+                Loc::Spill(s) => {
+                    self.mem(true, 8, scratch, 31, Self::spill_offset(f, s));
+                    scratch
+                }
+            },
+        }
+    }
+
+    /// Puts `op` into a particular register.
+    fn into(&mut self, f: &Frame, op: Op, d: u8) {
+        if op == Op::C(0) {
+            self.imm(d, 0);
+            return;
+        }
+        let r = self.get(f, op, d);
+        self.mov(d, r);
+    }
+
+    /// Register to compute `v` in.
+    fn dest(f: &Frame, v: V) -> u8 {
+        match f.alloc.loc[v as usize] {
+            Loc::Reg(r) => r,
+            Loc::Spill(_) => T0,
+        }
+    }
+
+    fn done(&mut self, f: &Frame, v: V, r: u8) {
+        match f.alloc.loc[v as usize] {
+            Loc::Reg(home) => self.mov(home, r),
+            Loc::Spill(s) => self.mem(false, 8, r, 31, Self::spill_offset(f, s)),
+        }
+    }
+
+    fn compare(&mut self, f: &Frame, k: BinK, a: Op, b: Op) {
+        if matches!(k, BinK::FEq | BinK::FNe | BinK::FLt | BinK::FLe) {
+            let x = self.get(f, a, T0);
+            self.put(0x9E670000 | (x as u32) << 5); // fmov d0, x
+            let y = self.get(f, b, T1);
+            self.put(0x9E670000 | (y as u32) << 5 | 1); // fmov d1, y
+            self.put(0x1E612000); // fcmp d0, d1
+            return;
+        }
+        let x = self.get(f, a, T0);
+        // The immediate form reads register 31 as sp, not zero.
+        match b {
+            Op::C(c) if (0..4096).contains(&c) && x != XZR => self.put(0xF100001F | (c as u32) << 10 | (x as u32) << 5),
+            Op::C(c) if (-4095..0).contains(&c) && x != XZR => self.put(0xB100001F | (-c as u32) << 10 | (x as u32) << 5),
+            _ => {
+                let y = self.get(f, b, T1);
+                self.rrr(0xEB00001F & !0x1F, XZR, x, y);
+            }
+        }
+    }
+
+    fn binary(&mut self, f: &Frame, k: BinK, d: V, a: Op, b: Op) {
+        use BinK::*;
+        let rd = Self::dest(f, d);
+        if k.is_compare() {
+            self.compare(f, k, a, b);
+            let inverted = condition(k) ^ 1;
+            self.put(0x9A9F07E0 | inverted << 12 | rd as u32); // cset
+            return self.done(f, d, rd);
+        }
+        if matches!(k, FAdd | FSub | FMul | FDiv) {
+            let x = self.get(f, a, T0);
+            self.put(0x9E670000 | (x as u32) << 5);
+            let y = self.get(f, b, T1);
+            self.put(0x9E670000 | (y as u32) << 5 | 1);
+            let base = match k {
+                FAdd => 0x1E602800,
+                FSub => 0x1E603800,
+                FMul => 0x1E600800,
+                _ => 0x1E601800,
+            };
+            self.rrr(base, 0, 0, 1);
+            self.put(0x9E660000 | rd as u32); // fmov xd, d0
+            return self.done(f, d, rd);
+        }
+        let x = self.get(f, a, T0);
+        match (k, b) {
+            (Add, Op::C(c)) if (0..4096).contains(&c) && x != XZR => {
+                self.put(0x91000000 | (c as u32) << 10 | (x as u32) << 5 | rd as u32)
+            }
+            (Sub, Op::C(c)) if (0..4096).contains(&c) && x != XZR => {
+                self.put(0xD1000000 | (c as u32) << 10 | (x as u32) << 5 | rd as u32)
+            }
+            (Add, Op::C(c)) if (-4095..0).contains(&c) && x != XZR => {
+                self.put(0xD1000000 | (-c as u32) << 10 | (x as u32) << 5 | rd as u32)
+            }
+            (Shl, Op::C(c)) => {
+                let s = c as u32 & 63;
+                self.put(0xD3400000 | ((64 - s) & 63) << 16 | (63 - s) << 10 | (x as u32) << 5 | rd as u32);
+            }
+            (Shr | Sar, Op::C(c)) => {
+                let base = if k == Shr { 0xD340FC00 } else { 0x9340FC00 };
+                self.put(base | (c as u32 & 63) << 16 | (x as u32) << 5 | rd as u32);
+            }
+            _ => {
+                let y = self.get(f, b, T1);
+                match k {
+                    Add => self.rrr(0x8B000000, rd, x, y),
+                    Sub => self.rrr(0xCB000000, rd, x, y),
+                    And => self.rrr(0x8A000000, rd, x, y),
+                    Or => self.rrr(0xAA000000, rd, x, y),
+                    Xor => self.rrr(0xCA000000, rd, x, y),
+                    Mul => self.rrr(0x9B007C00, rd, x, y),
+                    MulH => self.rrr(0x9B407C00, rd, x, y),
+                    UMulH => self.rrr(0x9BC07C00, rd, x, y),
+                    SDiv => self.rrr(0x9AC00C00, rd, x, y),
+                    UDiv => self.rrr(0x9AC00800, rd, x, y),
+                    Shl => self.rrr(0x9AC02000, rd, x, y),
+                    Shr => self.rrr(0x9AC02400, rd, x, y),
+                    Sar => self.rrr(0x9AC02800, rd, x, y),
+                    SRem | URem => {
+                        let base = if k == SRem { 0x9AC00C00 } else { 0x9AC00800 };
+                        self.rrr(base, T2, x, y);
+                        // msub rd, T2, y, x
+                        self.put(0x9B008000 | (y as u32) << 16 | (x as u32) << 10 | (T2 as u32) << 5 | rd as u32);
+                    }
+                    _ => unreachable!("handled above"),
+                }
+            }
+        }
+        self.done(f, d, rd);
+    }
+
+    fn unary(&mut self, f: &Frame, k: UnK, d: V, a: Op) {
+        let rd = Self::dest(f, d);
+        let x = self.get(f, a, T0);
+        let from_fp = |asm: &mut Asm| asm.put(0x9E660000 | rd as u32);
+        match k {
+            UnK::Neg => self.rrr(0xCB000000, rd, XZR, x),
+            UnK::Not => self.rrr(0xAA200000, rd, XZR, x),
+            UnK::IToF => {
+                self.put(0x9E620000 | (x as u32) << 5); // scvtf d0, x
+                from_fp(self);
+            }
+            UnK::FToI => {
+                self.put(0x9E670000 | (x as u32) << 5);
+                self.put(0x9E780000 | rd as u32); // fcvtzs
+            }
+            UnK::FNeg | UnK::FAbs | UnK::FSqrt | UnK::FFloor => {
+                self.put(0x9E670000 | (x as u32) << 5);
+                self.put(match k {
+                    UnK::FNeg => 0x1E614000,
+                    UnK::FAbs => 0x1E60C000,
+                    UnK::FSqrt => 0x1E61C000,
+                    _ => 0x1E654000,
+                });
+                from_fp(self);
+            }
+        }
+        self.done(f, d, rd);
+    }
+
+    /// Loads call arguments: x0..x7, the rest on the stack.
+    fn arguments(&mut self, f: &Frame, args: &[Op]) {
+        for (i, a) in args.iter().enumerate().skip(8) {
+            let r = self.get(f, *a, T0);
+            self.mem(false, 8, r, 31, (i as i64 - 8) * 8);
+        }
+        for (i, a) in args.iter().enumerate().take(8) {
+            self.into(f, *a, i as u8);
+        }
+    }
+
+    /// `adrp reg, sym` plus a second instruction the layout step completes.
+    fn symbol(&mut self, sym: Sym, reg: u8) {
+        self.relocs.push(Reloc { at: self.text.len(), sym });
+        self.put(0x90000000 | reg as u32);
+        match sym {
+            Sym::Import(_) => self.put(0xF9400000 | (reg as u32) << 5 | reg as u32), // ldr
+            _ => self.put(0x91000000 | (reg as u32) << 5 | reg as u32),              // add
+        }
+    }
+
+    fn inst(&mut self, f: &Frame, i: &Inst) {
+        match i {
+            Inst::Mov(d, s) => {
+                let rd = Self::dest(f, *d);
+                self.into(f, *s, rd);
+                self.done(f, *d, rd);
+            }
+            Inst::Bin(k, d, a, b) => self.binary(f, *k, *d, *a, *b),
+            Inst::Un(k, d, a) => self.unary(f, *k, *d, *a),
+            Inst::Load(d, a, off, size) => {
+                let base = self.get(f, *a, T1);
+                let base = if base == XZR {
+                    self.imm(T1, 0);
+                    T1
+                } else {
+                    base
+                };
+                let rd = Self::dest(f, *d);
+                self.mem(true, *size, rd, base, *off);
+                self.done(f, *d, rd);
+            }
+            Inst::Store(a, off, v, size) => {
+                let base = self.get(f, *a, T1);
+                let base = if base == XZR {
+                    self.imm(T1, 0);
+                    T1
+                } else {
+                    base
+                };
+                let value = self.get(f, *v, T2);
+                self.mem(false, *size, value, base, *off);
+            }
+            Inst::Call(d, func, args) => {
+                self.arguments(f, args);
+                self.calls.push((self.text.len(), *func));
+                self.put(0x94000000);
+                if let Some(d) = d {
+                    self.done(f, *d, 0);
+                }
+            }
+            Inst::CallPtr(d, p, args) => {
+                self.into(f, *p, T1);
+                self.arguments(f, args);
+                self.put(0xD63F0000 | (T1 as u32) << 5); // blr
+                if let Some(d) = d {
+                    self.done(f, *d, 0);
+                }
+            }
+            Inst::CallExt(d, x, args) => {
+                self.arguments(f, args);
+                self.symbol(Sym::Import(*x), T0);
+                self.put(0xD63F0000 | (T0 as u32) << 5);
+                if let Some(d) = d {
+                    self.done(f, *d, 0);
+                }
+            }
+            Inst::Syscall(d, args) => {
+                for (i, a) in args.iter().skip(1).enumerate() {
+                    self.into(f, *a, i as u8);
+                }
+                self.into(f, args[0], 8);
+                self.put(0xD4000001); // svc 0
+                self.done(f, *d, 0);
+            }
+            Inst::FuncAddr(d, func) => {
+                let rd = Self::dest(f, *d);
+                self.addresses.push((self.text.len(), *func));
+                self.put(0x10000000 | rd as u32); // adr
+                self.done(f, *d, rd);
+            }
+            Inst::Data(d, off) => {
+                let rd = Self::dest(f, *d);
+                self.symbol(Sym::Data(*off), rd);
+                self.done(f, *d, rd);
+            }
+            Inst::Bss(d, off) => {
+                let rd = Self::dest(f, *d);
+                self.symbol(Sym::Bss(*off), rd);
+                self.done(f, *d, rd);
+            }
+            Inst::Clone(d, func, arg, stack, ctid) => {
+                // The child finds its function and argument on its own stack.
+                self.into(f, *stack, T0);
+                self.put(0xD1004210); // sub x16, x16, #16
+                let fp = self.get(f, *func, T1);
+                self.mem(false, 8, fp, T0, 0);
+                let a = self.get(f, *arg, T1);
+                self.mem(false, 8, a, T0, 8);
+                self.into(f, *ctid, 2);
+                self.mov(4, 2);
+                self.mov(1, T0);
+                self.imm(0, 0x3D0F00); // threads that share everything
+                self.imm(3, 0);
+                self.imm(8, 220);
+                self.put(0xD4000001);
+                self.put(0xB5000000 | 7 << 5); // cbnz x0, past the child
+                self.mem(true, 8, 9, 31, 0);
+                self.mem(true, 8, 0, 31, 8);
+                self.put(0xD63F0120); // blr x9
+                self.imm(0, 0);
+                self.imm(8, 93);
+                self.put(0xD4000001);
+                self.done(f, *d, 0);
+            }
+        }
+    }
+
+    fn epilogue(&mut self, f: &Frame) {
+        self.put(0x910003BF); // mov sp, x29
+        if !f.alloc.saved.is_empty() {
+            let bytes = (f.alloc.saved.len() as u32).div_ceil(2) * 16;
+            // sub sp, x29, #bytes
+            self.put(0xD10003BF | bytes << 10);
+            for pair in f.alloc.saved.chunks(2).rev() {
+                match pair {
+                    [a, b] => self.put(0xA8C10000 | (*b as u32) << 10 | 31 << 5 | *a as u32),
+                    [a] => self.put(0xF84107E0 | *a as u32),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        self.put(0xA8C17BFD); // ldp x29, x30, [sp], #16
+        self.put(0xD65F03C0); // ret
+    }
+
+    fn function(&mut self, func: &mut Func) {
+        let alloc = allocate(func, &CALLER, &CALLEE);
+        let most_args = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .map(|i| match i {
+                Inst::Call(_, _, a) | Inst::CallPtr(_, _, a) | Inst::CallExt(_, _, a) => a.len(),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+        let out = (most_args.saturating_sub(8) as u32 * 8).next_multiple_of(16);
+        let size = (out + alloc.spills * 8).next_multiple_of(16);
+        let frame = Frame { alloc, size, out };
+
+        self.put(0xA9BF7BFD); // stp x29, x30, [sp, #-16]!
+        self.put(0x910003FD); // mov x29, sp
+        for pair in frame.alloc.saved.chunks(2) {
+            match pair {
+                [a, b] => self.put(0xA9BF0000 | (*b as u32) << 10 | 31 << 5 | *a as u32),
+                [a] => self.put(0xF81F0FE0 | *a as u32),
+                _ => unreachable!(),
+            }
+        }
+        if frame.size >= 4096 {
+            self.put(0xD14003FF | (frame.size >> 12) << 10); // sub sp, sp, #n, lsl 12
+        }
+        if frame.size & 0xFFF != 0 {
+            self.put(0xD10003FF | (frame.size & 0xFFF) << 10);
+        }
+        for p in 0..func.params {
+            if p < 8 {
+                self.done(&frame, p, p as u8);
+            } else {
+                self.mem(true, 8, T0, 29, 16 + (p as i64 - 8) * 8);
+                self.done(&frame, p, T0);
+            }
+        }
+
+        let order = frame.alloc.order.clone();
+        let mut starts = vec![0usize; func.blocks.len()];
+        let mut pending: Vec<(usize, usize, Jump)> = Vec::new();
+        for (oi, &b) in order.iter().enumerate() {
+            starts[b] = self.text.len();
+            let next = order.get(oi + 1).copied();
+            let block = &func.blocks[b];
+            // A comparison whose only use is the branch sets the flags directly.
+            let fused = match (&block.term, block.insts.last()) {
+                (Term::Br(Op::V(c), ..), Some(Inst::Bin(k, d, a, v)))
+                    if c == d && k.is_compare() && frame.alloc.uses[*d as usize] == 1 =>
+                {
+                    Some((*k, *a, *v))
+                }
+                _ => None,
+            };
+            let n = block.insts.len() - fused.is_some() as usize;
+            for i in &block.insts[..n] {
+                self.inst(&frame, i);
+            }
+            let mut jump = |asm: &mut Asm, to: usize, j: Jump| {
+                pending.push((asm.text.len(), to, j));
+                asm.put(0);
+            };
+            match &block.term {
+                Term::Jmp(t) => {
+                    if Some(*t) != next {
+                        jump(self, *t, Jump::B);
+                    }
+                }
+                Term::Br(c, yes, no) => {
+                    let (when_true, when_false) = match fused {
+                        Some((k, a, v)) => {
+                            self.compare(&frame, k, a, v);
+                            (Jump::Cond(condition(k)), Jump::Cond(condition(k) ^ 1))
+                        }
+                        None => {
+                            let r = self.get(&frame, *c, T0);
+                            (Jump::Cbnz(r), Jump::Cbnz(r))
+                        }
+                    };
+                    if Some(*yes) == next {
+                        match when_false {
+                            Jump::Cbnz(r) => {
+                                // cbz has no variant here: skip over an unconditional branch.
+                                self.put(0xB5000000 | 2 << 5 | r as u32);
+                                jump(self, *no, Jump::B);
+                            }
+                            other => jump(self, *no, other),
+                        }
+                    } else {
+                        jump(self, *yes, when_true);
+                        if Some(*no) != next {
+                            jump(self, *no, Jump::B);
+                        }
+                    }
+                }
+                Term::Switch(v, cases, other) => {
+                    let r = self.get(&frame, *v, T2);
+                    self.mov(T2, r);
+                    self.switch(cases, *other, &mut pending);
+                }
+                Term::Ret(v) => {
+                    self.into(&frame, *v, 0);
+                    self.epilogue(&frame);
+                }
+                Term::Trap => self.put(0xD4200000), // brk
+            }
+        }
+        for (at, target, kind) in pending {
+            let delta = (starts[target] as i64 - at as i64) / 4;
+            let word = match kind {
+                Jump::B => 0x14000000 | (delta as u32 & 0x03FF_FFFF),
+                Jump::Cond(c) => 0x54000000 | (delta as u32 & 0x7FFFF) << 5 | c,
+                Jump::Cbnz(r) => 0xB5000000 | (delta as u32 & 0x7FFFF) << 5 | r as u32,
+            };
+            self.patch(at, word);
+        }
+    }
+
+    /// Binary search over sorted case values, with the scrutinee in T2.
+    fn switch(&mut self, cases: &[(i64, usize)], other: usize, pending: &mut Vec<(usize, usize, Jump)>) {
+        if cases.len() <= 4 {
+            for &(value, to) in cases {
+                self.imm(T0, value);
+                self.rrr(0xEB000000, XZR, T2, T0);
+                // b.ne over an unconditional branch, whose reach is far.
+                self.put(0x54000000 | 2 << 5 | NE);
+                pending.push((self.text.len(), to, Jump::B));
+                self.put(0);
+            }
+            pending.push((self.text.len(), other, Jump::B));
+            self.put(0);
+            return;
+        }
+        let mid = cases.len() / 2;
+        self.imm(T0, cases[mid].0);
+        self.rrr(0xEB000000, XZR, T2, T0);
+        self.put(0x54000000 | 2 << 5 | LT ^ 1); // b.ge over the next branch
+        let low_branch = self.text.len();
+        self.put(0);
+        self.switch(&cases[mid..], other, pending);
+        let low = self.text.len();
+        let delta = (low - low_branch) / 4;
+        self.patch(low_branch, 0x14000000 | delta as u32);
+        self.switch(&cases[..mid], other, pending);
+    }
+}
+
+pub fn generate(module: &Module, target: Target) -> Code {
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new() };
+    // Entry: record the arguments, then run main, which never returns.
+    if target == Target::LinuxArm {
+        asm.mem(true, 8, 0, 31, 0); // argc
+        asm.put(0x910023E1); // add x1, sp, #8
+    }
+    asm.symbol(Sym::Bss(8), T0);
+    asm.mem(false, 8, 0, T0, 0);
+    asm.mem(false, 8, 1, T0, 8);
+    asm.calls.push((asm.text.len(), module.main));
+    asm.put(0x94000000);
+    asm.put(0xD4200000);
+
+    let mut starts = Vec::with_capacity(module.funcs.len());
+    for f in &module.funcs {
+        starts.push(asm.text.len());
+        let mut f = f.clone();
+        asm.function(&mut f);
+    }
+    for (at, func) in std::mem::take(&mut asm.calls) {
+        let delta = (starts[func] as i64 - at as i64) / 4;
+        asm.patch(at, 0x94000000 | (delta as u32 & 0x03FF_FFFF));
+    }
+    for (at, func) in std::mem::take(&mut asm.addresses) {
+        let delta = starts[func] as i64 - at as i64;
+        assert!((-(1 << 20)..(1 << 20)).contains(&delta), "program too large for a function address");
+        let d = u32::from_le_bytes(asm.text[at..at + 4].try_into().unwrap()) & 0x1F;
+        let word = 0x10000000 | (delta as u32 & 3) << 29 | ((delta >> 2) as u32 & 0x7FFFF) << 5 | d;
+        asm.patch(at, word);
+    }
+    Code { text: asm.text, relocs: asm.relocs }
+}
+
+/// Fills in the `adrp` pairs once addresses are known.
+pub fn relocate(code: &mut Code, layout: &Layout) {
+    for r in &code.relocs {
+        let target = layout.address(r.sym);
+        let here = layout.text + r.at as u64;
+        let pages = ((target >> 12) as i64 - (here >> 12) as i64) as u32;
+        let word = |at: usize, text: &[u8]| u32::from_le_bytes(text[at..at + 4].try_into().unwrap());
+        let adrp = word(r.at, &code.text) | (pages & 3) << 29 | ((pages >> 2) & 0x7FFFF) << 5;
+        code.text[r.at..r.at + 4].copy_from_slice(&adrp.to_le_bytes());
+        let low = (target & 0xFFF) as u32;
+        let scaled = if matches!(r.sym, Sym::Import(_)) { low / 8 } else { low };
+        let second = word(r.at + 4, &code.text) | scaled << 10;
+        code.text[r.at + 4..r.at + 8].copy_from_slice(&second.to_le_bytes());
+    }
+}
