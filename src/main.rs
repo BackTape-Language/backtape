@@ -5,9 +5,12 @@ mod ast;
 mod btb;
 mod check;
 mod compile;
+mod decompile;
 mod elf;
+mod image;
 mod ir;
 mod lex;
+mod lift;
 mod lower;
 mod macho;
 mod msl;
@@ -272,6 +275,22 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
             let path = rest.first().ok_or("usage: bt check FILE")?;
             let source = read_source(Path::new(path))?;
             build_module(&source, Path::new(path), Target::Vm)?;
+            Ok(0)
+        }
+        "decompile" => {
+            let usage = "usage: bt decompile PROGRAM [-o NAME.bt]";
+            let (path, out) = match rest {
+                [p] => (p, None),
+                [p, flag, o] if flag == "-o" => (p, Some(o)),
+                _ => return Err(usage.into()),
+            };
+            let name = Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+            let text = decompile::decompile(&read(Path::new(path))?, &name).map_err(|why| format!("bt: {path}: {why}"))?;
+            match out {
+                Some(o) if o == path => return Err("the output would overwrite the input".into()),
+                Some(o) => std::fs::write(o, text).map_err(|e| format!("cannot write {o}: {e}"))?,
+                None => print!("{text}"),
+            }
             Ok(0)
         }
         "shader" => shader(rest.first().ok_or("usage: bt shader FILE")?),

@@ -68,6 +68,18 @@ impl Target {
     }
 }
 
+/// Every operating-system function the runtime can call: symbol to (parameters, gives a value).
+pub fn runtime_externs() -> HashMap<String, (usize, bool)> {
+    let mut out = HashMap::new();
+    for target in NATIVE {
+        let mut prog = Program::default();
+        if parse(PRELUDE, &mut prog, true, target.tags()).is_ok() {
+            out.extend(prog.externs.into_iter().map(|x| (x.symbol, (x.params, x.returns))));
+        }
+    }
+    out
+}
+
 /// Parses and checks the runtime plus `source`.
 pub fn front(source: &str, target: Target) -> Result<(Program, Checked), Error> {
     let mut prog = Program::default();

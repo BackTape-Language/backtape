@@ -860,6 +860,15 @@ impl<'a> Lowerer<'a> {
             return self.call(cx, name, vals, returns);
         }
         if let Some(i) = self.prog.externs.iter().position(|x| x.name == name) {
+            // "vm" calls are the interpreter's; a native program has the runtime's own versions.
+            // This is what lets a decompiled .btb run both ways.
+            let own = format!("__os_{}", self.prog.externs[i].symbol);
+            if self.prog.externs[i].lib == "vm" && name != own {
+                let known = self.sources.contains_key(&own) || self.prog.externs.iter().any(|x| x.name == own);
+                if known {
+                    return self.invoke(cx, e, &own, args);
+                }
+            }
             let mut vals = Vec::new();
             for a in args {
                 vals.push(self.expr(cx, a)?);
