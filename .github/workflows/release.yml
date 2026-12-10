@@ -39,12 +39,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: assets
+          path: out
           merge-multiple: true
       - run: |
-          (cd assets && sha256sum bt-* > SHA256SUMS)
-          dist/manifests.sh "${GITHUB_REF_NAME#v}" assets/SHA256SUMS manifests
-          cp manifests/backtape.rb manifests/backtape.json assets/
-      - run: gh release create "$GITHUB_REF_NAME" assets/* --title "$GITHUB_REF_NAME" --notes "See the README for install commands."
+          (cd out && sha256sum bt-* > SHA256SUMS)
+          dist/manifests.sh "${GITHUB_REF_NAME#v}" out/SHA256SUMS manifests
+          cp manifests/backtape.rb manifests/backtape.json out/
+      - run: gh release create "$GITHUB_REF_NAME" out/* --title "$GITHUB_REF_NAME" --notes "See the README for install commands."
         env:
           GH_TOKEN: ${{ github.token }}
