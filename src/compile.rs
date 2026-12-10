@@ -44,6 +44,10 @@ impl Target {
 
     pub fn host() -> Option<Target> {
         let arm = cfg!(target_arch = "aarch64");
+        // 32-bit ARM, RISC-V and the like have no code generator here: they interpret.
+        if !arm && !cfg!(target_arch = "x86_64") {
+            return None;
+        }
         Some(if cfg!(target_os = "macos") {
             if arm { Target::MacArm } else { Target::MacX64 }
         } else if cfg!(target_os = "linux") {

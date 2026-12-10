@@ -3,7 +3,7 @@
 target this machine can run, and a stripped binary translated back and rebuilt."""
 import os, random, subprocess, sys, tempfile, platform
 
-BT = os.path.abspath(os.environ.get("BT", "target/release/bt"))
+BT = os.path.abspath(os.environ.get("BT", "target/release/bt" + (".exe" if os.name == "nt" else "")))
 INTS = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]
 CMPS = ["<", "<=", ">", ">=", "==", "!="]
 EDGE = [0, 1, -1, 2, 3, 7, 8, 63, 255, 4095, 4096, 65535, 65536, 2147483647, -2147483648,
@@ -165,7 +165,7 @@ def main():
             if want[0] != 0:
                 problems.append(f"interpreter failed: {want[2][:300]}")
             for t in targets:
-                exe = os.path.join(d, t)
+                exe = os.path.join(d, t + (".exe" if os.name == "nt" else ""))
                 got = run([BT, "build", src, "--target", t, "--strip", "-o", exe], d)
                 if got[0] != 0:
                     problems.append(f"{t} build: {got[2][:300]}")

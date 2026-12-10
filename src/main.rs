@@ -231,7 +231,7 @@ fn build(args: &[String]) -> Result<i32, String> {
         let module = build_module(&source, &input, Target::Vm)?;
         (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str())))
     } else {
-        let target = target.or_else(Target::host).ok_or("this computer has no native target")?;
+        let target = target.or_else(Target::host).ok_or("this computer has no native target; use --btb, or --target to build for another one")?;
         let extension = if target == Target::WindowsX64 { "exe" } else { "" };
         (out.unwrap_or_else(|| default(extension)), executable(&source, &input, target, keep)?)
     };

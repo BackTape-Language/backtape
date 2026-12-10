@@ -175,6 +175,7 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 - Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
   until its block ends: 100 million pushes use about 1.8 GB.
 - No maps, closures or generic functions yet. Windows is x86-64 only.
+- On systems with no code generator (32-bit, BSD, RISC-V) `bt run` interprets. Untested there.
 - A `--polyglot` script unpacks a program into a cache folder and runs it. Some antivirus tools
   object to that.
 
