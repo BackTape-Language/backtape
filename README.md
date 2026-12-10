@@ -1,0 +1,193 @@
+# BackTape
+
+An esolang that turned out useful. It reads like it has cassette symbols stuck to it, compiles to small
+native programs for macOS, Linux and Windows, and can rewind a program back into BackTape.
+
+```
+limit := $ 10 * 1000                          // $  = computed at compile time
+
+total := [<                                   // [< = start a rewind block
+    nums    := each n in 0..limit -> n % 100  // each = runs on all cores
+    squares := each n in nums -> n * n        // when the work is big enough
+    sum squares                               // last value is copied out
+>]                                            // >] = rewind, free everything
+
+print! total
+```
+
+## Install
+
+macOS and Linux, with Homebrew:
+
+```sh
+brew install backtape-lang/tap/backtape
+```
+
+macOS and Linux, without:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/backtape-lang/backtape/main/install.sh | sh
+```
+
+Windows, with Scoop:
+
+```powershell
+scoop bucket add backtape https://github.com/backtape-lang/scoop-bucket
+scoop install backtape
+```
+
+Windows, without:
+
+```powershell
+irm https://raw.githubusercontent.com/backtape-lang/backtape/main/install.ps1 | iex
+```
+
+Anything else with Rust (Raspberry Pi and friends):
+
+```sh
+cargo install backtape
+```
+
+## Sixty seconds
+
+```sh
+echo 'print! "hello"' > hello.bt
+bt run hello.bt              # compile and run
+bt build hello.bt            # a native program, here
+bt decompile hello           # the source, back again
+```
+
+## What it fixes
+
+| Usual problem | BackTape |
+|---|---|
+| Compiling is one-way | `bt decompile` turns programs back into BackTape |
+| Shipping means one build per system | `--target` cross-builds from any machine; `--polyglot` makes one script that runs on all three |
+| Using the GPU means a second language and a pile of setup | `gpu each` (Metal on macOS) |
+| Using all cores means threads, locks and care | `each` splits large pure work by itself |
+| Compile-time code is a separate macro language | `$ expr` is ordinary BackTape, run while compiling |
+| Readable or fast, pick one | Plain syntax, native code, no garbage collector |
+| Any function might touch the disk or network | Names ending in `!` do I/O. Nothing else can |
+| Memory is a GC or a borrow checker | `[< ... >]`: everything made inside is freed at the end |
+| Release crashes say `Segmentation fault` | `crash.bt:4: index 3 is out of bounds (length 3)` |
+
+## The language
+
+```
+// values
+n := 10                      // new variable; the type is inferred
+n = n + 1                    // assign
+xs: [int] := []              // an empty list needs its type
+name := "tape"
+half := 7.0 / 2.0            // int and float do not mix by accident: float(n), int(x)
+print! "{name} has {n} items, next is {n + 1}"
+
+// flow
+if n < 5 { print! "few" } else if n < 50 { print! "some" } else { print! "lots" }
+for i in 0..n { xs.push(i * i) }
+for x in xs { show! "{x} " }             // show! prints without a newline
+while n > 0 { n -= 1 }                   // break and continue work
+kind := match len(xs) { 0 => "empty"  11 => "eleven"  else => "other" }
+
+// functions: the last expression is the result
+fn add(a: int, b: int) -> int { a + b }
+fn greet!(who: str) { print! "hi {who}" }
+print! add(2, 3)
+greet! "you"                             // brackets optional when the line starts with the call
+
+// records
+type Song { title: str, plays: int }
+side := [Song { title: "Hiss", plays: 3 }]
+side[0].plays += 1
+
+// transforming lists, on all cores when it pays
+big := each x in xs where x % 2 == 0 -> x * 3
+hot := gpu each x in xs -> x * x         // GPU on macOS, CPU elsewhere
+
+// memory
+report := [<
+    lines := lines(read! "log.txt")      // everything built in here...
+    "{len(lines)} lines"                 // ...except the result...
+>]                                       // ...is freed here
+```
+
+**Built in:** `len push pop sum min max abs sqrt floor sort split lines words join trim upper lower find
+contains slice repeat chr ord range copy str int float assert`
+
+**Outside world:** `print! show! read! write! input! eof! args! exit! clock! sleep! random!`
+
+`read! "file"` is the text; `read! "file", 100` is its first 100 numbers. `$ read! "file"` bakes a file
+into the program.
+
+The logical operators are `and`, `or`, `not`. Raw memory (`peek64`, `poke8`, `bytes`), unsigned
+arithmetic, `syscall!` and `extern` exist for low-level work, and are what decompiled code is made of.
+
+## Commands
+
+```
+bt run FILE [ARGS...]      run a .bt or .btb file (--interpret skips compiling)
+bt build FILE [options]    compile
+    -o NAME                where to write it
+    --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64
+    --btb                  portable BackTape Binary, runs anywhere bt does
+    --polyglot             one script that runs on macOS, Linux and Windows
+    --strip                leave the source out
+bt check FILE              report mistakes without building
+bt decompile PROGRAM       turn an executable or .btb back into BackTape (-o NAME.bt)
+bt shader FILE             print the WGSL for each 'gpu each' loop
+```
+
+## Decompiling, honestly
+
+- **Programs `bt` built** carry their compressed source. You get it back exactly, comments and all.
+  Use `--strip` if you do not want to ship your source.
+- **Stripped programs and `.btb` files** are translated from the code itself. The result behaves like
+  the original and compiles again, but it is thousands of lines: registers, memory and jumps, written
+  out in BackTape. A translated native program builds only for the system it came from.
+- **Programs from other compilers** are translated only if every instruction and every system call has
+  an exact BackTape form. A small C program using `write` may work. Anything using `printf` will not.
+  When `bt` cannot be exact it says why and writes nothing.
+
+No tool can turn every executable back into good source. BackTape does not pretend to.
+
+## Speed and size
+
+Apple M5, best of three, seconds. `clang -O2` is the yardstick.
+
+| Benchmark | BackTape | clang -O2 | Python 3 |
+|---|---|---|---|
+| fib (recursive calls) | 0.031 | 0.019 | 0.446 |
+| sieve | 0.176 | 0.121 | 1.875 |
+| mandelbrot (floats) | 0.113 | 0.075 | 5.386 |
+| string building | 0.017 | | 0.034 |
+| parallel sum | 0.177 | 0.295 (one thread) | |
+
+So: about 1.5 times the time of optimised C on one core, and ahead only where it can use more cores.
+Building a "hello" takes 3 ms (clang: 32 ms). The compiler is under 1 MB with no dependencies.
+
+A stripped "hi" is 1.4 KB on Linux x86-64, 1.5 KB on Linux arm64, 3 KB on Windows, 8.5 KB on Intel
+macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `benches/run.sh`.
+
+## Limits
+
+- GPU execution is Metal (macOS) only. Elsewhere `gpu each` runs on the CPU. `bt shader` gives you the
+  WGSL; there is no built-in WebGPU runtime.
+- Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
+  until its block ends: 100 million pushes use about 1.8 GB.
+- No maps, closures or generic functions yet. Windows is x86-64 only.
+- A `--polyglot` script unpacks a program into a cache folder and runs it. Some antivirus tools
+  object to that.
+
+## Building from source
+
+```sh
+git clone https://github.com/backtape-lang/backtape
+cd backtape
+cargo build --release
+cargo test --release
+python3 tests/fuzz.py 0 200     # random programs: interpreter vs compiled vs decompiled
+```
+
+## Licence
+
+BSD 3-Clause.

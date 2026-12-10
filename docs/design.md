@@ -13,10 +13,10 @@ rewind arenas, code style 1 (cassette symbols), the platforms, BSD-3, the instal
 - One semantics: the interpreter runs the same IR the native back ends compile.
 
 ```
-.bt -> lex -> parse -> check -> lower -> IR -> optimize --> vm        (bt run, comptime)
-                                                      \--> arm64 / x86-64 -> Mach-O / ELF / PE
+.bt -> lex -> parse -> check -> lower -> IR -> optimize --> arm64 / x86-64 -> Mach-O / ELF / PE
+                                                      \--> vm        (comptime, .btb, bt run --interpret)
                                                       \--> .btb, polyglot script
-binary -> metadata? source : (BackTape code decoder -> .bt that behaves the same) : refuse, saying why
+binary -> embedded source? that source : machine code translated instruction by instruction : refuse
 ```
 
 ## Language (style 1)
@@ -60,16 +60,20 @@ macOS links libSystem (and signs ad hoc). Linux is static, raw syscalls. Windows
 
 ## Fast, measured
 
-Benchmarks fib, sieve, float mandelbrot, string building and a parallel sum, each against `clang -O2`
-and Python. Also compile time and output size. The README claims only what was measured.
+Benchmarks fib, sieve, float mandelbrot, string building and a parallel sum, against `clang -O2`
+and Python (`benches/run.sh`). Also compile time and output size. The README claims only what was
+measured.
 
 ## Round trip
 
 - Default builds embed the compressed source. `bt decompile` returns it exactly, comments included.
 - `--strip` removes it. Decompiling then lifts the machine code back to BackTape that behaves the same.
-- Foreign binaries: lifted only when every instruction and every OS call is supported; otherwise refused
-  with the first reason. This is a hard limit, not a bug to hide: arbitrary programs cannot all be
-  translated.
+- The translation is one BackTape statement or so per instruction: registers are variables, jumps pick
+  the next `match` arm. It behaves like the original; it is not the original source.
+- Foreign binaries: translated only when every instruction and every OS call has an exact form,
+  including what the condition flags mean at each jump; otherwise refused with the first reason.
+  In practice that is small libc-free programs. Arbitrary programs cannot all be translated.
+- A stripped `.btb` is printed from its IR instead, so the result is portable.
 - `.btb` = BackTape Binary: portable, optimized IR plus optional source. `bt run x.btb` works anywhere.
 - `--polyglot` = one script that is both `sh` and `cmd`, carrying native binaries for all targets and
   running the matching one. No VM needed. It unpacks to a cache folder, which antivirus may dislike.
