@@ -80,9 +80,9 @@ measured.
 
 ## Release
 
-- Under the GitHub organisation `backtape-lang` (author's instruction), never the personal account.
+- Under the GitHub organisation `BackTape-Language` (author's instruction), never the personal account.
   The author creates it (no API exists). `backtape` is taken by a user account.
-- Repos: `backtape-lang/backtape`, `backtape-lang/homebrew-tap`, `backtape-lang/scoop-bucket`.
+- Repos: `BackTape-Language/backtape`, `BackTape-Language/homebrew-tap`, `BackTape-Language/scoop-bucket`.
 - crates.io name `backtape` (free on 2026-12-10). Commits use the GitHub noreply address.
 - Never publish `Vault/`, `.claude/`, `Reference/`, or anything with a home path or email in it.
 - CI on GitHub Actions is how Linux and Windows get tested (no VM on this Mac). x86-64 macOS is

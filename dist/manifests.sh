@@ -3,7 +3,7 @@
 #   dist/manifests.sh VERSION SHA256SUMS OUTDIR
 set -eu
 version=$1 sums=$2 out=$3
-repo="backtape-lang/backtape"
+repo="BackTape-Language/backtape"
 url="https://github.com/$repo/releases/download/v$version"
 
 sum() {

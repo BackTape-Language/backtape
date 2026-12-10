@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-white.png">
+  <img src="assets/logo.png" alt="BackTape logo" width="240">
+</picture>
+
 # BackTape
 
 An esolang that turned out useful. It reads like it has cassette symbols stuck to it, compiles to small
@@ -20,26 +25,26 @@ print! total
 macOS and Linux, with Homebrew:
 
 ```sh
-brew install backtape-lang/tap/backtape
+brew install BackTape-Language/tap/backtape
 ```
 
 macOS and Linux, without:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/backtape-lang/backtape/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/BackTape-Language/backtape/main/install.sh | sh
 ```
 
 Windows, with Scoop:
 
 ```powershell
-scoop bucket add backtape https://github.com/backtape-lang/scoop-bucket
+scoop bucket add backtape https://github.com/BackTape-Language/scoop-bucket
 scoop install backtape
 ```
 
 Windows, without:
 
 ```powershell
-irm https://raw.githubusercontent.com/backtape-lang/backtape/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/BackTape-Language/backtape/main/install.ps1 | iex
 ```
 
 Anything else with Rust (Raspberry Pi and friends):
@@ -182,7 +187,7 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 ## Building from source
 
 ```sh
-git clone https://github.com/backtape-lang/backtape
+git clone https://github.com/BackTape-Language/backtape
 cd backtape
 cargo build --release
 cargo test --release

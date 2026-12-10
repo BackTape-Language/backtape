@@ -1,9 +1,9 @@
 # Installs bt on Windows:
-#   irm https://raw.githubusercontent.com/backtape-lang/backtape/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/BackTape-Language/backtape/main/install.ps1 | iex
 # $env:BT_VERSION picks a release (default: latest). $env:BT_INSTALL_DIR picks the folder.
 & {
     $ErrorActionPreference = 'Stop'
-    $repo = 'backtape-lang/backtape'
+    $repo = 'BackTape-Language/backtape'
     $dir = if ($env:BT_INSTALL_DIR) { $env:BT_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\bt' }
     $name = 'bt-windows-x64.zip'
     $base = if ($env:BT_VERSION) {

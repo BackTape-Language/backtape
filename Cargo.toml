@@ -4,11 +4,11 @@ version = "1.0.0"
 edition = "2024"
 license = "BSD-3-Clause"
 description = "BackTape: a readable esolang with its own compiler and decompiler"
-repository = "https://github.com/backtape-lang/backtape"
+repository = "https://github.com/BackTape-Language/backtape"
 readme = "README.md"
 keywords = ["esolang", "compiler", "decompiler", "language"]
 categories = ["compilers", "command-line-utilities"]
-exclude = ["/.github", "/dist", "/benches", "/docs"]
+exclude = ["/.github", "/dist", "/benches", "/docs", "/assets"]
 
 [[bin]]
 name = "bt"

@@ -1,11 +1,11 @@
 #!/bin/sh
 # Installs bt on macOS and Linux:
-#   curl -fsSL https://raw.githubusercontent.com/backtape-lang/backtape/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/BackTape-Language/backtape/main/install.sh | sh
 # BT_VERSION picks a release (default: latest). BT_INSTALL_DIR picks the folder (default: ~/.local/bin).
 set -eu
 
 main() {
-    repo="backtape-lang/backtape"
+    repo="BackTape-Language/backtape"
     dir="${BT_INSTALL_DIR:-$HOME/.local/bin}"
 
     case "$(uname -s)" in
