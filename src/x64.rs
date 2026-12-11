@@ -64,6 +64,8 @@ struct Asm {
     relocs: Vec<Reloc>,
     calls: Vec<(usize, usize)>,
     addresses: Vec<(usize, usize)>,
+    /// For each import: which arguments are floats, and whether the result is.
+    floats: Vec<(u32, bool)>,
     abi: &'static Abi,
 }
 
@@ -526,6 +528,38 @@ impl Asm {
         }
     }
 
+    /// Arguments for a C function. Gives the number of floating-point registers used.
+    fn c_arguments(&mut self, f: &Frame, args: &[Op], floats: u32) -> i64 {
+        let abi = self.abi;
+        let windows = abi.shadow != 0;
+        let plan = places(args.len(), floats, abi.args.len(), if windows { 4 } else { 8 }, windows);
+        for (a, place) in args.iter().zip(&plan) {
+            if let Place::Stack(s) = *place {
+                let r = self.get(f, *a, RAX);
+                self.rm(true, &[0x89], r, RSP, (abi.shadow + s as u32 * 8) as i32);
+            }
+        }
+        // Push then pop, so that no argument is overwritten before it is read.
+        let in_registers: Vec<(Op, Place)> =
+            args.iter().copied().zip(plan).filter(|(_, p)| !matches!(p, Place::Stack(_))).collect();
+        for &(a, _) in &in_registers {
+            self.push_op(f, a);
+        }
+        let mut vectors = 0;
+        for &(_, place) in in_registers.iter().rev() {
+            match place {
+                Place::Int(k) => self.pop(abi.args[k]),
+                Place::Float(k) => {
+                    self.pop(RAX);
+                    self.movq_to(k as u8, RAX);
+                    vectors += 1;
+                }
+                Place::Stack(_) => {}
+            }
+        }
+        vectors
+    }
+
     fn rel32(&mut self, sym: Sym) {
         self.relocs.push(Reloc { at: self.text.len(), sym });
         self.word(0);
@@ -623,11 +657,15 @@ impl Asm {
                 }
             }
             Inst::CallExt(d, x, args) => {
-                self.call(f, args, None);
-                self.imm(RAX, 0); // no vector registers, for variadic callees
+                let (floats, float_ret) = self.floats[*x];
+                let vectors = self.c_arguments(f, args, floats);
+                self.imm(RAX, vectors); // vector registers used, for variadic callees
                 self.bytes(&[0xFF, 0x15]);
                 self.rel32(Sym::Import(*x));
                 if let Some(d) = d {
+                    if float_ret {
+                        self.movq_from(RAX, 0);
+                    }
                     self.done(f, *d, RAX);
                 }
             }
@@ -876,7 +914,7 @@ impl Asm {
 
 pub fn generate(module: &Module, target: Target) -> Code {
     let abi = if target == Target::WindowsX64 { &WIN } else { &SYSV };
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), abi };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), abi };
     // Entry: record the arguments, then run main, which never returns.
     match target {
         Target::LinuxX64 => {

@@ -54,6 +54,39 @@ impl Layout {
     }
 }
 
+/// Where the C calling convention wants one argument.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Int(usize),
+    Float(usize),
+    Stack(usize),
+}
+
+/// What the code generators need to know of each import's floats.
+pub fn floats(module: &Module) -> Vec<(u32, bool)> {
+    module.imports.iter().map(|i| (i.float_params, i.float_ret)).collect()
+}
+
+/// Places `n` arguments. `positional` is Windows, where the position picks the register of either
+/// kind; elsewhere whole numbers and floats are counted separately.
+pub fn places(n: usize, floats: u32, int_regs: usize, float_regs: usize, positional: bool) -> Vec<Place> {
+    let (mut ints, mut fps, mut stack) = (0, 0, 0);
+    (0..n)
+        .map(|i| {
+            let float = i < 32 && floats >> i & 1 != 0;
+            let (next, limit) = if float { (&mut fps, float_regs) } else { (&mut ints, int_regs) };
+            let k = if positional { i } else { *next };
+            if k < limit {
+                *next += 1;
+                if float { Place::Float(k) } else { Place::Int(k) }
+            } else {
+                stack += 1;
+                Place::Stack(stack - 1)
+            }
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Loc {
     Reg(u8),

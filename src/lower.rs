@@ -162,7 +162,16 @@ impl<'a> Lowerer<'a> {
             file: file.to_string(),
         };
         lw.module.imports =
-            prog.externs.iter().map(|x| Import { lib: x.lib.clone(), symbol: x.symbol.clone() }).collect();
+            prog
+            .externs
+            .iter()
+            .map(|x| Import {
+                lib: x.lib.clone(),
+                symbol: x.symbol.clone(),
+                float_params: x.float_params,
+                float_ret: x.float_ret,
+            })
+            .collect();
 
         let main_id = lw.add_func("main");
         let mut cx = Cx::new(0);

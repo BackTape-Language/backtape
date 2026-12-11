@@ -48,6 +48,8 @@ struct Asm {
     jumps: Vec<(usize, usize)>,
     /// (position of adr, function index)
     addresses: Vec<(usize, usize)>,
+    /// For each import: which arguments are floats, and whether the result is.
+    floats: Vec<(u32, bool)>,
 }
 
 /// How a pending branch inside a function is encoded.
@@ -357,6 +359,28 @@ impl Asm {
         }
     }
 
+    /// Arguments for a C function, where floats travel in d0..d7. No value is ever kept in x0..x7 or
+    /// d0..d7, so nothing is overwritten before it is read.
+    fn c_arguments(&mut self, f: &Frame, args: &[Op], floats: u32) {
+        let plan = places(args.len(), floats, 8, 8, false);
+        for (a, place) in args.iter().zip(&plan) {
+            if let Place::Stack(s) = *place {
+                let r = self.get(f, *a, T0);
+                self.mem(false, 8, r, 31, s as i64 * 8);
+            }
+        }
+        for (a, place) in args.iter().zip(&plan) {
+            match *place {
+                Place::Int(k) => self.into(f, *a, k as u8),
+                Place::Float(k) => {
+                    let r = self.get(f, *a, T0);
+                    self.fmov_to(k as u8, r);
+                }
+                Place::Stack(_) => {}
+            }
+        }
+    }
+
     /// `adrp reg, sym` plus a second instruction the layout step completes.
     fn symbol(&mut self, sym: Sym, reg: u8) {
         self.relocs.push(Reloc { at: self.text.len(), sym });
@@ -423,10 +447,14 @@ impl Asm {
                 }
             }
             Inst::CallExt(d, x, args) => {
-                self.arguments(f, args);
+                let (floats, float_ret) = self.floats[*x];
+                self.c_arguments(f, args, floats);
                 self.symbol(Sym::Import(*x), T0);
                 self.put(0xD63F0000 | (T0 as u32) << 5);
                 if let Some(d) = d {
+                    if float_ret {
+                        self.fmov_from(0, 0);
+                    }
                     self.done(f, *d, 0);
                 }
             }
@@ -677,7 +705,7 @@ impl Asm {
 }
 
 pub fn generate(module: &Module, target: Target) -> Code {
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new() };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module) };
     // Entry: record the arguments, then run main, which never returns.
     if target == Target::LinuxArm {
         asm.mem(true, 8, 0, 31, 0); // argc

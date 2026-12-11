@@ -629,10 +629,15 @@ impl Checker<'_> {
             if x.params != args.len() {
                 return fail(format!("'{name}' takes {} values", x.params));
             }
-            for a in args {
-                self.expect(a, &Ty::Int)?;
+            for (i, a) in args.iter_mut().enumerate() {
+                let float = i < 32 && x.float_params >> i & 1 != 0;
+                self.expect(a, if float { &Ty::Float } else { &Ty::Int })?;
             }
-            return Ok(if x.returns { Ty::Int } else { Ty::Unit });
+            return Ok(match x.returns {
+                false => Ty::Unit,
+                true if x.float_ret => Ty::Float,
+                true => Ty::Int,
+            });
         }
 
         let want_list = match want {

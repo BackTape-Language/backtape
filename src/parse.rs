@@ -233,19 +233,23 @@ impl Parser {
         }
         let name = self.name("a function name")?;
         self.expect("(")?;
-        let mut params = 0;
+        let is_float = |t: &TyExpr| matches!(t, TyExpr::Name(n, _) if n == "float");
+        let (mut params, mut float_params) = (0, 0u32);
         while !self.eat(")") {
             self.name("a parameter name")?;
             self.expect(":")?;
-            self.type_expr()?;
+            if is_float(&self.type_expr()?) {
+                if params >= 32 || float_params.count_ones() == 8 {
+                    return self.err("an extern takes at most 8 float values");
+                }
+                float_params |= 1 << params;
+            }
             params += 1;
             self.eat(",");
         }
         let returns = self.eat("->");
-        if returns {
-            self.type_expr()?;
-        }
-        Ok(Extern { name, lib, symbol, params, returns })
+        let float_ret = returns && is_float(&self.type_expr()?);
+        Ok(Extern { name, lib, symbol, params, float_params, returns, float_ret })
     }
 
     fn type_expr(&mut self) -> R<TyExpr> {

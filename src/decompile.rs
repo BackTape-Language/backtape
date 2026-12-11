@@ -87,7 +87,7 @@ fn unary(k: UnK, a: Op) -> String {
 fn from_ir(m: &Module, name: &str) -> String {
     let mut out = format!("// Decompiled from {name} by bt {}.\n", env!("CARGO_PKG_VERSION"));
     out.push_str("// 'm' is the program's memory: variables first, then its constants.\n");
-    for x in &m.imports {
+    for (index, x) in m.imports.iter().enumerate() {
         if x.symbol != "spawn" {
             let signature = match x.symbol.as_str() {
                 "write" | "read" => "(a: int, b: int, c: int) -> int",
@@ -96,6 +96,18 @@ fn from_ir(m: &Module, name: &str) -> String {
                 "alloc" | "isatty" => "(a: int) -> int",
                 _ => "() -> int",
             };
+            let mut signature = signature.to_string();
+            if x.float_params != 0 || x.float_ret {
+                // A library function of the program's own: its calls say how many values it takes.
+                let arity = m.funcs.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.insts).find_map(|i| match i {
+                    Inst::CallExt(_, n, args) if *n == index => Some(args.len()),
+                    _ => None,
+                });
+                let list: Vec<String> = (0..arity.unwrap_or(0))
+                    .map(|i| format!("a{i}: {}", if x.float_params >> i & 1 != 0 { "float" } else { "int" }))
+                    .collect();
+                signature = format!("({}) -> {}", list.join(", "), if x.float_ret { "float" } else { "int" });
+            }
             let _ = writeln!(out, "extern \"{}\" \"{}\" fn os_{}{signature}", x.lib, x.symbol, x.symbol);
         }
     }
@@ -183,8 +195,23 @@ fn statement(m: &Module, i: &Inst) -> String {
         Inst::CallExt(d, x, a) => {
             let symbol = &m.imports[*x].symbol;
             // No threads here: reporting failure makes the runtime do that share itself.
-            let call = if symbol == "spawn" { "0".into() } else { format!("os_{symbol}({})", args(a)) };
-            assign(d, call)
+            let import = &m.imports[*x];
+            let call = if symbol == "spawn" {
+                "0".into()
+            } else if import.float_params == 0 {
+                format!("os_{symbol}({})", args(a))
+            } else {
+                let list: Vec<String> = a
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &o)| match import.float_params >> i & 1 {
+                        0 => operand(o),
+                        _ => format!("frombits({})", operand(o)),
+                    })
+                    .collect();
+                format!("os_{symbol}({})", list.join(", "))
+            };
+            assign(d, if import.float_ret { format!("bits({call})") } else { call })
         }
         Inst::Syscall(d, a) => format!("v{d} = syscall!({})", args(a)),
         Inst::FuncAddr(d, f) => format!("v{d} = {f}"),

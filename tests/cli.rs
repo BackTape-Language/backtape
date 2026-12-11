@@ -195,3 +195,24 @@ int main(void) { int v[] = {3, 1, 2}; puts("before"); qsort(v, 3, sizeof *v, ord
     assert!(String::from_utf8_lossy(&out.stderr).contains("_qsort"), "{}", String::from_utf8_lossy(&out.stderr));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// C functions that take and give `float` get it in the float registers.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn extern_floats_reach_c() {
+    let dir = scratch("floats");
+    let (lib, prefix) = if cfg!(windows) { ("msvcrt", "") } else { ("libSystem", "_") };
+    let code = format!(
+        "extern \"{lib}\" \"{prefix}pow\" fn c_pow(x: float, y: float) -> float\n\
+         extern \"{lib}\" \"{prefix}ldexp\" fn c_ldexp(x: float, n: int) -> float\n\
+         extern \"{lib}\" \"{prefix}strtod\" fn c_strtod(text: int, end: int) -> float\n\
+         print! c_pow(2.0, 10.0), c_ldexp(1.5, 3), c_strtod(addr(\"2.5\") + 16, 0)\n"
+    );
+    std::fs::write(dir.join("f.bt"), code).unwrap();
+    assert_eq!(ok(run(&dir, BT, &["run", "f.bt"])), "1024.0 12.0 2.5\n");
+    // A stripped .btb keeps the types: what it decompiles to still passes floats.
+    ok(run(&dir, BT, &["build", "f.bt", "--strip", "-o", "f.btb"]));
+    ok(run(&dir, BT, &["decompile", "f.btb", "-o", "back.bt"]));
+    assert_eq!(ok(run(&dir, BT, &["run", "back.bt"])), "1024.0 12.0 2.5\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

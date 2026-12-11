@@ -206,6 +206,9 @@ pub struct Func {
 pub struct Import {
     pub lib: String,
     pub symbol: String,
+    /// Which arguments, and whether the result, travel in floating-point registers.
+    pub float_params: u32,
+    pub float_ret: bool,
 }
 
 #[derive(Clone, Debug, Default)]
