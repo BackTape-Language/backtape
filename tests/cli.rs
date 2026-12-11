@@ -119,6 +119,7 @@ fn one_script_runs_here() {
 #[cfg(target_os = "macos")]
 #[test]
 fn foreign_programs_run_the_same_or_stop() {
+    use std::os::unix::{ffi::OsStrExt, process::CommandExt};
     let dir = scratch("foreign");
     // The things ordinary C programs lean on: stdio, variables of the library, 32-bit arithmetic,
     // jump tables, tables of pointers and the arguments they were given.
@@ -144,7 +145,8 @@ int main(int argc, char **argv) {
         h = (h ^ (unsigned char)copy[0]) * 16777619u;
         free(copy);
     }
-    printf("%u %d %lld %s %d\n", h, big + big, (long long)big * big, argc > 1 ? argv[1] : "-", argc);
+    printf("%u %d %lld %s %s %d\n", h, big + big, (long long)big * big, argv[0], argc > 1 ? argv[1] : "-", argc);
+    { volatile char room[8192]; room[argc] = 1; room[8000] = 2; printf("%d\n", room[argc] + room[8000]); }
     fputs("to stderr\n", stderr);
     fprintf(stdout, "%c%c\n", 'o', 'k');
     return (int)(h % 11);
@@ -161,8 +163,11 @@ int main(int argc, char **argv) {
     for (arch, level) in [("arm64", "-O0"), ("arm64", "-O2"), ("arm64", "-Os"), ("x86_64", "-O0"), ("x86_64", "-O2")] {
         build(c, arch, level);
         // Rosetta runs the x86-64 ones; skip them where it is missing.
-        let Ok(original) = Command::new(dir.join("f")).arg("hi").current_dir(&dir).output() else { continue };
-        let new = run(&dir, &again, &["hi"]);
+        // Both are told the same name, and one argument is not valid text.
+        let odd = std::ffi::OsStr::from_bytes(b"caf\xff");
+        let call = |program: &Path| Command::new(program).arg0("tool").arg(odd).current_dir(&dir).output();
+        let Ok(original) = call(&dir.join("f")) else { continue };
+        let new = call(&dir.join("again")).unwrap();
         let err = String::from_utf8_lossy(&new.stderr);
         if arch == "x86_64" && err.contains("translated program stopped") {
             assert_eq!(new.status.code(), Some(70), "{arch} {level}: {err}");
@@ -181,6 +186,9 @@ static int order(const void *a, const void *b) { return *(const int *)a - *(cons
 int main(void) { int v[] = {3, 1, 2}; puts("before"); qsort(v, 3, sizeof *v, order); puts("after"); return 0; }
 "#;
     build(sorting, "arm64", "-O1");
+    if !cfg!(target_arch = "aarch64") {
+        return;
+    }
     let out = run(&dir, &again, &[]);
     assert_eq!(out.status.code(), Some(70));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n");

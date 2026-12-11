@@ -891,7 +891,10 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
             None
         };
         let mut body = Vec::new();
+        // Touches the pages of a large stack frame, which an ordinary buffer does not need.
+        let probe = bridged && plain_name == "__chkstk_darwin";
         match (STUBS.iter().find(|s| s.0 == symbol).filter(|_| !bridged), known) {
+            _ if probe => body.extend(leave.clone()),
             (Some(stub), _) => {
                 body.push(format!("{result} = {}", stub.1));
                 body.extend(leave.clone());
@@ -1026,16 +1029,23 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
         setup.push("}".into());
     };
     match image.os {
+        Os::Mac if bridged => {
+            // The system's own, so names that are not text arrive as they were typed.
+            let (argc, argv, envp) = if arm {
+                (lifter.x(0), lifter.x(1), lifter.x(2))
+            } else {
+                (lifter.r(7), lifter.r(6), lifter.r(2))
+            };
+            setup.push(format!("{argc} = peek32(h_argc())"));
+            setup.push(format!("{argv} = peek64(h_argv())"));
+            setup.push(format!("{envp} = peek64(h_environ())"));
+        }
         Os::Mac => {
             let (argc, argv) = if arm { (lifter.x(0), lifter.x(1)) } else { (lifter.r(7), lifter.r(6)) };
             setup.push("argv := bytes(len(args!()) * 8 + 16)".into());
             argv_into(&mut setup, "argv");
             setup.push(format!("{argc} = len(words) + 1"));
             setup.push(format!("{argv} = argv"));
-            if bridged {
-                let envp = if arm { lifter.x(2) } else { lifter.r(2) };
-                setup.push(format!("{envp} = peek64(h_environ())"));
-            }
         }
         Os::Linux => {
             setup.push("poke64(sp, len(args!()) + 1)".into());
@@ -1077,6 +1087,8 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
         for helper in [
             "\"_dlsym\" fn h_dlsym(handle: int, name: int) -> int",
             "\"__NSGetEnviron\" fn h_environ() -> int",
+            "\"__NSGetArgc\" fn h_argc() -> int",
+            "\"__NSGetArgv\" fn h_argv() -> int",
             "\"_fflush\" fn h_fflush(stream: int) -> int",
             "\"_write\" fn h_write(file: int, from: int, size: int) -> int",
             "\"_exit\" fn h_exit(code: int)",

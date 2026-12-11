@@ -23,6 +23,7 @@ mod sha256;
 mod vm;
 mod x64;
 
+use std::io::{IsTerminal, Write};
 use compile::Target;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -286,9 +287,15 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
             };
             let name = Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
             let text = decompile::decompile(&read(Path::new(path))?, &name).map_err(|why| format!("bt: {path}: {why}"))?;
+            let translation = text.starts_with("// Translated from ") || text.starts_with("// Decompiled from ");
             match out {
                 Some(o) if o == path => return Err("the output would overwrite the input".into()),
                 Some(o) => std::fs::write(o, text).map_err(|e| format!("cannot write {o}: {e}"))?,
+                // Thousands of lines of translation do not belong on a screen.
+                None if translation && std::io::stdout().is_terminal() => {
+                    let file = write_new(&name, &text)?;
+                    println!("wrote {file}");
+                }
                 None => print!("{text}"),
             }
             Ok(0)
@@ -315,4 +322,20 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Writes `NAME.bt` here, or a numbered one beside it. Nothing is ever written over.
+fn write_new(name: &str, text: &str) -> Result<String, String> {
+    let stem = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".btb")).unwrap_or(name);
+    for n in 1..1000 {
+        let file = if n == 1 { format!("{stem}.bt") } else { format!("{stem}-{n}.bt") };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {
+            Ok(mut out) => {
+                return out.write_all(text.as_bytes()).map(|()| file.clone()).map_err(|e| format!("cannot write {file}: {e}"));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("cannot write {file}: {e}")),
+        }
+    }
+    Err(format!("too many files called {stem}.bt here; name one with -o"))
 }

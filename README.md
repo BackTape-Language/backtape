@@ -138,7 +138,8 @@ bt build FILE [options]    compile
     --polyglot             one script that runs on macOS, Linux and Windows
     --strip                leave the source out
 bt check FILE              report mistakes without building
-bt decompile PROGRAM       turn an executable or .btb back into BackTape (-o NAME.bt)
+bt decompile PROGRAM       turn an executable or .btb back into BackTape (-o NAME.bt);
+                           a translation goes to NAME.bt instead of the screen
 bt shader FILE             print the WGSL for each 'gpu each' loop
 ```
 
