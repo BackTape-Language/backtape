@@ -70,9 +70,10 @@ measured.
 - `--strip` removes it. Decompiling then lifts the machine code back to BackTape that behaves the same.
 - The translation is one BackTape statement or so per instruction: registers are variables, jumps pick
   the next `match` arm. It behaves like the original; it is not the original source.
-- Foreign binaries: translated only when every instruction and every OS call has an exact form,
-  including what the condition flags mean at each jump; otherwise refused with the first reason.
-  In practice that is small libc-free programs. Arbitrary programs cannot all be translated.
+- Foreign binaries: always written; whatever has no exact form becomes a stop with a message, never
+  a guess. On macOS, calls go to the real C library, from a list of functions that take and return
+  whole numbers or pointers and never call back (`src/libc.rs`). Pointers in data are moved with the
+  program. arm64 coverage is broad (`src/a64.rs`, fuzzed by `tests/fuzz_c.py`); x86-64 is narrow.
 - A stripped `.btb` is printed from its IR instead, so the result is portable.
 - `.btb` = BackTape Binary: portable, optimized IR plus optional source. `bt run x.btb` works anywhere.
 - `--polyglot` = one script that is both `sh` and `cmd`, carrying native binaries for all targets and

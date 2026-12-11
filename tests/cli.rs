@@ -115,49 +115,75 @@ fn one_script_runs_here() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A C program is either translated faithfully or turned down; never translated wrong.
+/// What other compilers build runs as it did, or stops and says why; it never differs.
 #[cfg(target_os = "macos")]
 #[test]
-fn foreign_programs_are_exact_or_refused() {
+fn foreign_programs_run_the_same_or_stop() {
     let dir = scratch("foreign");
+    // The things ordinary C programs lean on: stdio, variables of the library, 32-bit arithmetic,
+    // jump tables, tables of pointers and the arguments they were given.
     let c = r#"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
-static void put(long v) { char b[32]; int i = 31; unsigned long u = v < 0 ? -(unsigned long)v : v;
-    b[i--] = '\n'; do { b[i--] = '0' + u % 10; u /= 10; } while (u); if (v < 0) b[i--] = '-'; write(1, b + i + 1, 31 - i); }
-__attribute__((noinline)) int add32(int a, int b) { return a + b; }
-__attribute__((noinline)) long steps(long a, long b) { long n = 0; while ((a -= b) >= 0) n++; return n; }
-__attribute__((noinline)) int sign(int a) { return a == 0 ? 0 : a < 0 ? -1 : 1; }
-int main(void) {
-    volatile int big = 2000000000; volatile long m = 100, d = 7;
-    put((unsigned)add32(big, big)); put(add32(big, big)); put(steps(m, d)); put(sign(add32(big, big))); put(sign(add32(-big, -big)));
-    for (volatile int i = 0; i < 5; i++) put(i * i - 7);
-    return 7;
+static int twice(int x) { return x * 2; }
+static int square(int x) { return x * x; }
+static int (*volatile ops[])(int) = { twice, square };
+static const char *names[] = { "ant", "bee", "cat", "dog", "eel", "fox", "gnu", "hen" };
+__attribute__((noinline)) static int pick(int k) {
+    switch (k) { case 0: return 11; case 1: return -7; case 2: return 400; case 3: return 9;
+                 case 4: return 81; case 5: return 3; case 6: return 1000; default: return 0; }
+}
+int main(int argc, char **argv) {
+    volatile int big = 2000000000;
+    unsigned h = 2166136261u;
+    for (int i = 0; i < 8; i++) {
+        char *copy = strdup(names[i]);
+        printf("%s %d %d %5.2s|\n", copy, pick(i), ops[i & 1](i), names[(i + 3) % 8]);
+        h = (h ^ (unsigned char)copy[0]) * 16777619u;
+        free(copy);
+    }
+    printf("%u %d %lld %s %d\n", h, big + big, (long long)big * big, argc > 1 ? argv[1] : "-", argc);
+    fputs("to stderr\n", stderr);
+    fprintf(stdout, "%c%c\n", 'o', 'k');
+    return (int)(h % 11);
 }
 "#;
-    let hello = "#include <unistd.h>\nint main(void) { write(1, \"from C\\n\", 7); return 3; }\n";
-    let mut translated = 0;
-    for (code, required) in [(hello, true), (c, false)] {
+    let build = |code: &str, arch: &str, level: &str| {
         std::fs::write(dir.join("f.c"), code).unwrap();
-        for (arch, level) in [("arm64", "-O0"), ("arm64", "-O2"), ("x86_64", "-O0"), ("x86_64", "-O2")] {
-            ok(run(&dir, "cc", &["-arch", arch, level, "-fwrapv", "-fno-stack-protector", "f.c", "-o", "f"]));
-            let out = run(&dir, BT, &["decompile", "f", "-o", "f.bt"]);
-            if !out.status.success() {
-                let err = String::from_utf8_lossy(&out.stderr);
-                assert!(!required, "{arch} {level}: {err}");
-                assert!(err.contains("cannot translate") || err.contains("no BackTape translation"), "{err}");
-                eprintln!("{arch} {level}: {err}");
-                continue;
-            }
-            let target = if arch == "arm64" { "macos-arm64" } else { "macos-x64" };
-            ok(run(&dir, BT, &["build", "f.bt", "--target", target, "-o", "again"]));
-            // Rosetta runs the x86-64 ones; skip them where it is missing.
-            let Ok(original) = Command::new(dir.join("f")).output() else { continue };
-            let again = run(&dir, &dir.join("again").display().to_string(), &[]);
-            assert_eq!(String::from_utf8_lossy(&again.stdout), String::from_utf8_lossy(&original.stdout), "{arch} {level}");
-            assert_eq!(again.status.code(), original.status.code(), "{arch} {level}");
-            translated += 1;
+        ok(run(&dir, "cc", &["-arch", arch, level, "-fwrapv", "f.c", "-o", "f"]));
+        ok(run(&dir, BT, &["decompile", "f", "-o", "f.bt"]));
+        let target = if arch == "arm64" { "macos-arm64" } else { "macos-x64" };
+        ok(run(&dir, BT, &["build", "f.bt", "--target", target, "-o", "again"]));
+    };
+    let again = dir.join("again").display().to_string();
+    for (arch, level) in [("arm64", "-O0"), ("arm64", "-O2"), ("arm64", "-Os"), ("x86_64", "-O0"), ("x86_64", "-O2")] {
+        build(c, arch, level);
+        // Rosetta runs the x86-64 ones; skip them where it is missing.
+        let Ok(original) = Command::new(dir.join("f")).arg("hi").current_dir(&dir).output() else { continue };
+        let new = run(&dir, &again, &["hi"]);
+        let err = String::from_utf8_lossy(&new.stderr);
+        if arch == "x86_64" && err.contains("translated program stopped") {
+            assert_eq!(new.status.code(), Some(70), "{arch} {level}: {err}");
+            continue;
         }
+        assert_eq!(String::from_utf8_lossy(&new.stdout), String::from_utf8_lossy(&original.stdout), "{arch} {level}");
+        assert_eq!(err, String::from_utf8_lossy(&original.stderr), "{arch} {level}");
+        assert_eq!(new.status.code(), original.status.code(), "{arch} {level}");
     }
-    assert!(translated > 0);
+
+    // A function that calls back cannot be translated. What came before it still happens.
+    let sorting = r#"
+#include <stdio.h>
+#include <stdlib.h>
+static int order(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+int main(void) { int v[] = {3, 1, 2}; puts("before"); qsort(v, 3, sizeof *v, order); puts("after"); return 0; }
+"#;
+    build(sorting, "arm64", "-O1");
+    let out = run(&dir, &again, &[]);
+    assert_eq!(out.status.code(), Some(70));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("_qsort"), "{}", String::from_utf8_lossy(&out.stderr));
     std::fs::remove_dir_all(&dir).unwrap();
 }

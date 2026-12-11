@@ -19,6 +19,9 @@ jobs:
         shell: bash
         run: |
           "$(command -v python3 || command -v python)" tests/fuzz.py 0 60
+      - name: Random C programs, compiled against decompiled
+        if: matrix.os == 'macos-latest'
+        run: python3 -I tests/fuzz_c.py 0 60
       - name: Installer syntax
         if: runner.os == 'Windows'
         shell: pwsh

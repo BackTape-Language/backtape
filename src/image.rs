@@ -18,6 +18,8 @@ pub struct Import {
     pub slot: u64,
     pub lib: String,
     pub symbol: String,
+    /// Added to the symbol's address.
+    pub addend: u64,
 }
 
 pub struct Segment {
@@ -33,6 +35,14 @@ pub struct Image {
     pub entry: u64,
     pub segments: Vec<Segment>,
     pub imports: Vec<Import>,
+    /// (slot, target): pointers within the program, which move when it is loaded.
+    pub rebases: Vec<(u64, u64)>,
+    /// Where the instructions are, if the file says.
+    pub text: Option<(u64, u64)>,
+    /// Where each function begins, if the file says.
+    pub function_starts: Vec<u64>,
+    /// Tables kept among the instructions, as (from, to).
+    pub data_in_code: Vec<(u64, u64)>,
 }
 
 impl Image {
@@ -85,9 +95,15 @@ pub fn load(file: &[u8]) -> Result<Image, String> {
             // A universal file: take the first slice we understand.
             let be = |at: u64| u32_at(file, at).map(u32::swap_bytes);
             let count = be(4)?.min(16) as u64;
-            let pick = (0..count)
-                .map(|i| 8 + 20 * i)
-                .find(|&e| matches!(be(e), Ok(0x0100_000C | 0x0100_0007)))
+            let (here, other) = if cfg!(target_arch = "x86_64") {
+                (0x0100_0007, 0x0100_000C)
+            } else {
+                (0x0100_000C, 0x0100_0007)
+            };
+            let entries = || (0..count).map(|i| 8 + 20 * i);
+            let pick = entries()
+                .find(|&e| be(e).is_ok_and(|cpu| cpu == here))
+                .or_else(|| entries().find(|&e| be(e).is_ok_and(|cpu| cpu == other)))
                 .ok_or("this universal file has no arm64 or x86-64 program")?;
             macho(slice(file, be(pick + 8)? as u64, be(pick + 12)? as u64)?)?
         }
@@ -107,6 +123,9 @@ fn macho(file: &[u8]) -> Result<Image, String> {
         0x0100_0007 => Arch::X64,
         _ => return Err("only arm64 and x86-64 Mach-O files can be decompiled".into()),
     };
+    if u32_at(file, 12)? == 7 {
+        return Err("this is the dynamic linker, which starts other programs; only programs can be decompiled".into());
+    }
     if u32_at(file, 12)? != 2 {
         return Err("only executables can be decompiled, not libraries or object files".into());
     }
@@ -115,7 +134,9 @@ fn macho(file: &[u8]) -> Result<Image, String> {
     let mut order = Vec::new();
     let mut dylibs = Vec::new();
     let mut entry = None;
-    let (mut bind, mut chained) = (None, None);
+    let (mut bind, mut chained, mut starts_at) = (None, None, None);
+    let (mut rebase, mut lazy, mut tables) = (None, None, None);
+    let mut text_section = None;
     let mut at = 32;
     for _ in 0..u32_at(file, 16)?.min(1000) {
         let (cmd, size) = (u32_at(file, at)?, u32_at(file, at + 4)? as u64);
@@ -125,6 +146,13 @@ fn macho(file: &[u8]) -> Result<Image, String> {
                 let (vmaddr, vmsize) = (u64_at(file, at + 24)?, u64_at(file, at + 32)?);
                 let (offset, filesize) = (u64_at(file, at + 40)?, u64_at(file, at + 48)?);
                 order.push((vmaddr, offset));
+                for i in 0..(u32_at(file, at + 64)? as u64).min(256) {
+                    let section = at + 72 + 80 * i;
+                    if slice(file, section, 16)?.starts_with(b"__text\0") && name == "__TEXT" {
+                        let from = u64_at(file, section + 32)?;
+                        text_section = Some((from, from.saturating_add(u64_at(file, section + 40)?)));
+                    }
+                }
                 if name != "__PAGEZERO" && name != "__LINKEDIT" {
                     let mut bytes = slice(file, offset, filesize)?.to_vec();
                     // The header and load commands are not part of the program.
@@ -136,7 +164,12 @@ fn macho(file: &[u8]) -> Result<Image, String> {
                 }
             }
             0x8000_0028 => entry = Some(u64_at(file, at + 8)?),
-            0x8000_0022 => bind = Some((u32_at(file, at + 16)? as u64, u32_at(file, at + 20)? as u64)),
+            0x22 | 0x8000_0022 => {
+                let part = |i: u64| Ok::<_, String>((u32_at(file, at + i)? as u64, u32_at(file, at + i + 4)? as u64));
+                (rebase, bind, lazy) = (Some(part(8)?), Some(part(16)?), Some(part(32)?));
+            }
+            0x29 => tables = Some((u32_at(file, at + 8)? as u64, u32_at(file, at + 12)? as u64)),
+            0x26 => starts_at = Some((u32_at(file, at + 8)? as u64, u32_at(file, at + 12)? as u64)),
             0x8000_0034 => chained = Some(u32_at(file, at + 8)? as u64),
             0xC | 0x8000_0018 => dylibs.push(text_at(file, at + u32_at(file, at + 8)? as u64)?),
             _ => {}
@@ -152,7 +185,8 @@ fn macho(file: &[u8]) -> Result<Image, String> {
     };
 
     let mut imports = Vec::new();
-    if let Some((off, len)) = bind {
+    let mut rebases = Vec::new();
+    for (off, len) in bind.into_iter().chain(lazy) {
         let code = slice(file, off, len)?;
         let (mut i, mut symbol, mut lib, mut segment, mut offset) = (0, String::new(), 0, 0usize, 0u64);
         let uleb = |i: &mut usize| {
@@ -202,7 +236,47 @@ fn macho(file: &[u8]) -> Result<Image, String> {
             }
             for _ in 0..times {
                 let base = order.get(segment).ok_or(BROKEN)?.0;
-                imports.push(Import { slot: base.wrapping_add(offset), lib: library(lib), symbol: symbol.clone() });
+                let (slot, lib) = (base.wrapping_add(offset), library(lib));
+                imports.push(Import { slot, lib, symbol: symbol.clone(), addend: 0 });
+                offset = offset.wrapping_add(8).wrapping_add(skip);
+            }
+        }
+    }
+    if let Some((off, len)) = rebase {
+        let code = slice(file, off, len)?;
+        let (mut i, mut segment, mut offset) = (0, 0usize, 0u64);
+        let uleb = |i: &mut usize| {
+            let (mut v, mut shift) = (0u64, 0);
+            while let Some(&b) = code.get(*i) {
+                *i += 1;
+                v |= ((b & 0x7F) as u64) << shift.min(63);
+                shift += 7;
+                if b < 0x80 {
+                    break;
+                }
+            }
+            v
+        };
+        while i < code.len() {
+            let (op, imm) = (code[i] & 0xF0, code[i] & 0x0F);
+            i += 1;
+            let (mut times, mut skip) = (0, 0);
+            match op {
+                0x20 => {
+                    segment = imm as usize;
+                    offset = uleb(&mut i);
+                }
+                0x30 => offset = offset.wrapping_add(uleb(&mut i)),
+                0x40 => offset = offset.wrapping_add(imm as u64 * 8),
+                0x50 => times = imm as u64,
+                0x60 => times = uleb(&mut i),
+                0x70 => (times, skip) = (1, uleb(&mut i)),
+                0x80 => (times, skip) = (uleb(&mut i), uleb(&mut i)),
+                _ => {}
+            }
+            for _ in 0..times.min(100_000) {
+                let &(vmaddr, fileoff) = order.get(segment).ok_or(BROKEN)?;
+                rebases.push((vmaddr.wrapping_add(offset), u64_at(file, fileoff.wrapping_add(offset))?));
                 offset = offset.wrapping_add(8).wrapping_add(skip);
             }
         }
@@ -220,8 +294,11 @@ fn macho(file: &[u8]) -> Result<Image, String> {
                 continue;
             }
             let info = starts + info;
+            // Layouts from <mach-o/fixup-chains.h>.
             let page_size = u16_at(file, info + 4)? as u64;
-            if !matches!(u16_at(file, info + 6)?, 2 | 6) {
+            let format = u16_at(file, info + 6)?;
+            let signed_pointers = matches!(format, 1 | 9 | 12);
+            if !signed_pointers && !matches!(format, 2 | 6) {
                 return Err("this program uses a pointer format we cannot read yet".into());
             }
             let &(vmaddr, fileoff) = order.get(seg as usize).ok_or(BROKEN)?;
@@ -233,24 +310,77 @@ fn macho(file: &[u8]) -> Result<Image, String> {
                 let mut at = page * page_size + first as u64;
                 loop {
                     let value = u64_at(file, fileoff + at)?;
-                    if value >> 63 != 0 {
-                        let entry = u32_at(file, table + 4 * (value & 0xFF_FFFF))?;
+                    let field = |from: u32, bits: u32| value >> from & ((1u64 << bits) - 1);
+                    let (is_bind, next, stride) = if signed_pointers {
+                        (field(62, 1) != 0, field(51, 11), 8)
+                    } else {
+                        (field(63, 1) != 0, field(51, 12), 4)
+                    };
+                    let authenticated = signed_pointers && field(63, 1) != 0;
+                    if is_bind {
+                        let ordinal = match format {
+                            1 | 9 => field(0, 16),
+                            _ => field(0, 24),
+                        };
+                        let addend = match (signed_pointers, authenticated) {
+                            (true, false) => ((field(32, 19) << 45) as i64 >> 45) as u64,
+                            (true, true) => 0,
+                            _ => field(24, 8),
+                        };
+                        let entry = u32_at(file, table + 4 * ordinal)?;
                         imports.push(Import {
                             slot: vmaddr + at,
                             lib: library((entry & 0xFF) as u64),
                             symbol: text_at(file, names + (entry >> 9) as u64)?,
+                            addend,
                         });
+                    } else {
+                        // Where the pointer leads: an address, or a distance from the start.
+                        let target = if authenticated {
+                            text + field(0, 32)
+                        } else if signed_pointers {
+                            let t = field(0, 43) | field(43, 8) << 56;
+                            if format == 1 { t } else { text + t }
+                        } else {
+                            let t = field(0, 36) | field(36, 8) << 56;
+                            if format == 2 { t } else { text + t }
+                        };
+                        rebases.push((vmaddr + at, target));
                     }
-                    let next = (value >> 51) & 0xFFF;
                     if next == 0 {
                         break;
                     }
-                    at += next * 4;
+                    at += next * stride;
                 }
             }
         }
     }
-    Ok(Image { arch, os: Os::Mac, entry, segments, imports })
+    let mut function_starts = Vec::new();
+    if let Some((off, len)) = starts_at {
+        let (mut addr, mut value, mut shift) = (text, 0u64, 0);
+        for &b in slice(file, off, len)? {
+            value |= ((b & 0x7F) as u64) << shift.min(63);
+            shift += 7;
+            if b < 0x80 {
+                if value == 0 {
+                    break;
+                }
+                addr = addr.wrapping_add(value);
+                function_starts.push(addr);
+                (value, shift) = (0, 0);
+            }
+        }
+    }
+    let mut data_in_code = Vec::new();
+    if let Some((off, len)) = tables {
+        for entry in slice(file, off, len)?.chunks_exact(8) {
+            // Each entry: where in the file, and how long.
+            let from = text + u32::from_le_bytes(entry[..4].try_into().unwrap()) as u64;
+            data_in_code.push((from, from + u16::from_le_bytes([entry[4], entry[5]]) as u64));
+        }
+    }
+    let text = text_section;
+    Ok(Image { arch, os: Os::Mac, entry, segments, imports, rebases, text, function_starts, data_in_code })
 }
 
 fn elf(file: &[u8]) -> Result<Image, String> {
@@ -282,7 +412,17 @@ fn elf(file: &[u8]) -> Result<Image, String> {
             _ => {}
         }
     }
-    Ok(Image { arch, os: Os::Linux, entry, segments, imports: Vec::new() })
+    Ok(Image {
+        arch,
+        os: Os::Linux,
+        entry,
+        segments,
+        imports: Vec::new(),
+        rebases: Vec::new(),
+        text: None,
+        function_starts: Vec::new(),
+        data_in_code: Vec::new(),
+    })
 }
 
 fn pe(file: &[u8]) -> Result<Image, String> {
@@ -349,9 +489,20 @@ fn pe(file: &[u8]) -> Result<Image, String> {
             if thunk >> 63 != 0 {
                 return Err(format!("it imports from {dll} by number, which cannot be translated"));
             }
-            imports.push(Import { slot: base + first + 8 * i, lib: lib.clone(), symbol: name(thunk + 2)? });
+            let (slot, symbol) = (base + first + 8 * i, name(thunk + 2)?);
+            imports.push(Import { slot, lib: lib.clone(), symbol, addend: 0 });
         }
         descriptor += 20;
     }
-    Ok(Image { arch, os: Os::Windows, entry: base + entry, segments, imports })
+    Ok(Image {
+        arch,
+        os: Os::Windows,
+        data_in_code: Vec::new(),
+        entry: base + entry,
+        segments,
+        imports,
+        rebases: Vec::new(),
+        text: None,
+        function_starts: Vec::new(),
+    })
 }

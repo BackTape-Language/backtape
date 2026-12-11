@@ -1,9 +1,14 @@
 //! Translates machine code to BackTape: registers become variables, jumps become values of `pc`,
-//! memory stays memory. Only code that can actually be reached is read, and anything without an
-//! exact translation stops the whole job, because the result has to behave like the original.
+//! memory stays memory. Calls into the C library go to the real one. Anything without an exact
+//! translation becomes a stop that says why, so the result behaves like the original or stops.
+
+#[path = "a64.rs"]
+mod a64;
+#[path = "libc.rs"]
+mod libc;
 
 use crate::image::{Arch, Image, Os};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 const MAX_INSTRUCTIONS: usize = 200_000;
@@ -33,6 +38,8 @@ enum Flow {
     Return,
     Jump(String),
     Stop,
+    /// Something here has no exact translation.
+    Gap(String),
 }
 
 struct Step {
@@ -50,8 +57,6 @@ enum Flags {
     Unknown,
     /// As if `ca - cb` had just been computed.
     Int,
-    /// An arm64 logical operation: like comparing with 0, except that carry is clear.
-    Logical,
     /// An x86 addition or shift: only "zero" and "negative" are meaningful against 0.
     ZeroSign,
     Float,
@@ -63,8 +68,10 @@ struct Lifter<'a> {
     /// Registers that need declaring.
     used: BTreeSet<String>,
     flags: Flags,
-    /// First pass, which only looks for the code; conditions are not written yet.
+    /// First pass, which only looks for the code; x86 conditions are not written yet.
     scanning: bool,
+    /// Functions the output has to define for itself.
+    helpers: BTreeSet<&'static str>,
 }
 
 fn number(v: i64) -> String {
@@ -119,366 +126,6 @@ impl Lifter<'_> {
         vec![format!("{ca} = {a}"), format!("{cb} = {b}")]
     }
 
-    // ---- arm64 ----
-
-    /// Register `n`, where 31 is the zero register.
-    fn x(&mut self, n: u32) -> String {
-        if n == 31 { "0".into() } else { self.name(format!("x{n}")) }
-    }
-
-    /// Register `n`, where 31 is the stack pointer.
-    fn xsp(&mut self, n: u32) -> String {
-        if n == 31 { "sp".into() } else { self.name(format!("x{n}")) }
-    }
-
-    fn d(&mut self, n: u32) -> String {
-        self.name(format!("d{n}"))
-    }
-
-    fn set(&mut self, n: u32, value: String) -> Vec<String> {
-        if n == 31 { Vec::new() } else { vec![format!("{} = {value}", self.x(n))] }
-    }
-
-    fn arm_condition(&self, code: u32) -> Option<String> {
-        let int = [
-            "ca == cb", "ca != cb", "not ult(ca, cb)", "ult(ca, cb)", "ca - cb < 0", "ca - cb >= 0", "", "",
-            "not ule(ca, cb)", "ule(ca, cb)", "ca >= cb", "ca < cb", "ca > cb", "ca <= cb",
-        ];
-        if self.scanning {
-            return Some(String::new());
-        }
-        match self.flags {
-            Flags::Unknown | Flags::ZeroSign => return None,
-            Flags::Logical if matches!(code, 2 | 3 | 8 | 9) => return None,
-            Flags::Int | Flags::Logical => {
-                return int.get(code as usize).filter(|c| !c.is_empty()).map(|c| c.to_string());
-            }
-            Flags::Float => {}
-        }
-        Some(match code {
-            0 => float_test("=="),
-            1 => float_test("!="),
-            4 => float_test("<"),
-            5 => format!("not ({})", float_test("<")),
-            8 => format!("not ({})", float_test("<=")),
-            9 => float_test("<="),
-            10 => float_test(">="),
-            11 => format!("not ({})", float_test(">=")),
-            12 => float_test(">"),
-            13 => format!("not ({})", float_test(">")),
-            _ => return None,
-        })
-    }
-
-    fn arm(&mut self, at: u64) -> Option<Step> {
-        let w = u32::from_le_bytes(self.image.code(at)?.get(..4)?.try_into().unwrap());
-        let (d, n, m, a) = (w & 31, w >> 5 & 31, w >> 16 & 31, w >> 10 & 31);
-        let mut step = Step { len: 4, lines: Vec::new(), flow: Flow::Next, refers: None };
-        let target = |bits: u32, shift: u32| at.wrapping_add((sign_extend((w >> shift) as u64, bits) * 4) as u64);
-
-        // Moves of constants.
-        if matches!(w & 0x7F80_0000, 0x5280_0000 | 0x1280_0000 | 0x7280_0000) {
-            let wide = w >> 31 != 0;
-            let shift = (w >> 21 & 3) * 16;
-            let value = ((w >> 5 & 0xFFFF) as u64) << shift;
-            let value = match w >> 29 & 3 {
-                // movn
-                0 => number(if wide { !value as i64 } else { !value as u32 as i64 }),
-                2 => number(value as i64),
-                // movk keeps the rest of the register
-                _ => {
-                    let old = self.x(d);
-                    let keep = !(0xFFFFu64 << shift) & if wide { u64::MAX } else { 0xFFFF_FFFF };
-                    format!("{old} & {} | {}", number(keep as i64), number(value as i64))
-                }
-            };
-            step.lines = self.set(d, value);
-        } else if matches!(w & 0xFF80_0000, 0x9100_0000 | 0xD100_0000 | 0xB100_0000 | 0xF100_0000) {
-            let imm = ((w >> 10 & 0xFFF) as i64) << (12 * (w >> 22 & 1));
-            let subtract = w >> 30 & 1 != 0;
-            let flags = w >> 29 & 1 != 0;
-            let left = self.xsp(n);
-            let value = plus(&left, if subtract { -imm } else { imm });
-            if flags && !subtract && imm == 0 {
-                return None;
-            }
-            if flags {
-                step.lines = self.compare(&left, &number(if subtract { imm } else { -imm }), false);
-                step.lines.extend(self.set(d, value));
-            } else {
-                let to = self.xsp(d);
-                step.lines.push(format!("{to} = {value}"));
-            }
-        } else if w & 0xFFE0_0000 == 0x8B20_0000 && w >> 10 & 63 == 0b011000 {
-            let (to, left, right) = (self.xsp(d), self.xsp(n), self.x(m));
-            step.lines.push(format!("{to} = {left} + {right}"));
-        } else if matches!(w & 0x1F00_0000, 0x0A00_0000 | 0x0B00_0000) && w >> 31 != 0 {
-            // add, sub and the logical group, second operand optionally shifted
-            let logical = w & 0x0100_0000 == 0;
-            let negate = w >> 21 & 1 != 0;
-            if !logical && negate {
-                return None;
-            }
-            let amount = w >> 10 & 63;
-            let (left, mut right) = (self.x(n), self.x(m));
-            if amount != 0 {
-                right = match w >> 22 & 3 {
-                    0 => format!("({right} << {amount})"),
-                    1 => format!("ushr({right}, {amount})"),
-                    2 => format!("({right} >> {amount})"),
-                    _ => return None,
-                };
-            }
-            if logical && negate {
-                right = format!("~{right}");
-            }
-            let op = w >> 29 & 3;
-            let value = match (logical, op) {
-                (true, 0 | 3) => format!("{left} & {right}"),
-                (true, 1) if n == 31 => right.clone(),
-                (true, 1) => format!("{left} | {right}"),
-                (true, _) => format!("{left} ^ {right}"),
-                (false, 0 | 1) => format!("{left} + {right}"),
-                (false, _) => format!("{left} - {right}"),
-            };
-            if !logical && op & 1 != 0 {
-                // adds with a register has no exact form as a comparison.
-                if op >> 1 == 0 {
-                    return None;
-                }
-                step.lines = self.compare(&left, &right, false);
-            } else if logical && op == 3 {
-                step.lines = self.compare(&value, "0", false);
-                self.flags = Flags::Logical;
-            }
-            step.lines.extend(self.set(d, value));
-        } else if matches!(w & 0xFFC0_0000, 0xD340_0000 | 0x9340_0000) {
-            let (r, s) = (w >> 16 & 63, w >> 10 & 63);
-            let signed = w & 0xFFC0_0000 == 0x9340_0000;
-            let x = self.x(n);
-            let value = match (signed, r, s) {
-                (true, _, 63) => format!("{x} >> {r}"),
-                (false, _, 63) => format!("ushr({x}, {r})"),
-                (false, _, _) if s + 1 == r => format!("{x} << {}", 63 - s),
-                _ => return None,
-            };
-            step.lines = self.set(d, value);
-        } else if w & 0xFFE0_0000 == 0x9AC0_0000 {
-            let (x, y) = (self.x(n), self.x(m));
-            let value = match a {
-                2 => format!("if {y} == 0 {{ 0 }} else {{ udiv({x}, {y}) }}"),
-                3 => format!("if {y} == 0 {{ 0 }} else {{ {x} / {y} }}"),
-                8 => format!("{x} << {y}"),
-                9 => format!("ushr({x}, {y})"),
-                10 => format!("{x} >> {y}"),
-                _ => return None,
-            };
-            step.lines = self.set(d, value);
-        } else if w & 0xFF00_0000 == 0x9B00_0000 {
-            let (x, y) = (self.x(n), self.x(m));
-            let extra = w >> 10 & 31;
-            let subtract = w >> 15 & 1 != 0;
-            let value = match w >> 21 & 7 {
-                0 if extra == 31 && !subtract => format!("{x} * {y}"),
-                0 => {
-                    let z = self.x(extra);
-                    format!("{z} {} {x} * {y}", if subtract { "-" } else { "+" })
-                }
-                2 => format!("mulh({x}, {y})"),
-                6 => format!("umulh({x}, {y})"),
-                _ => return None,
-            };
-            step.lines = self.set(d, value);
-        } else if w & 0xFFE0_0C00 == 0x9A80_0400 {
-            let condition = self.arm_condition(w >> 12 & 15)?;
-            let (x, y) = (self.x(n), self.x(m));
-            let value = if n == 31 && m == 31 {
-                format!("if {condition} {{ 0 }} else {{ 1 }}")
-            } else {
-                format!("if {condition} {{ {x} }} else {{ {y} + 1 }}")
-            };
-            step.lines = self.set(d, value);
-        } else if w & 0x1F00_0000 == 0x1000_0000 {
-            let imm = sign_extend(((w >> 5 & 0x7FFFF) << 2 | w >> 29 & 3) as u64, 21);
-            let to = if w >> 31 != 0 {
-                (at & !0xFFF).wrapping_add((imm << 12) as u64)
-            } else {
-                let t = at.wrapping_add(imm as u64);
-                step.refers = Some(t);
-                t
-            };
-            step.lines = self.set(d, self.here(to));
-        } else if w & 0x3A00_0000 == 0x2800_0000 {
-            self.arm_pair(w, &mut step)?;
-        } else if w & 0x3B00_0000 == 0x3900_0000 || w & 0x3B20_0000 == 0x3800_0000 {
-            self.arm_single(w, &mut step)?;
-        } else if w & 0x7C00_0000 == 0x1400_0000 {
-            let t = target(26, 0);
-            step.flow = if w >> 31 != 0 { Flow::Call(t) } else { Flow::Goto(t) };
-        } else if w & 0xFF00_0010 == 0x5400_0000 {
-            step.flow = Flow::Branch(self.arm_condition(w & 15)?, target(19, 5));
-        } else if w & 0x7E00_0000 == 0x3400_0000 {
-            let x = self.x(d);
-            let x = if w >> 31 != 0 { x } else { format!("{x} & 0xffffffff") };
-            let test = if w >> 24 & 1 != 0 { "!=" } else { "==" };
-            step.flow = Flow::Branch(format!("{x} {test} 0"), target(19, 5));
-        } else if w & 0xFF9F_FC1F == 0xD61F_0000 {
-            let x = self.x(n);
-            step.flow = match w >> 21 & 3 {
-                0 => Flow::Jump(x),
-                1 => Flow::CallValue(x),
-                2 => Flow::Return,
-                _ => return None,
-            };
-        } else if w == 0xD400_0001 {
-            if self.image.os != Os::Linux {
-                return None;
-            }
-            let args: Vec<String> = (0..6).map(|i| self.x(i)).collect();
-            let (nr, result) = (self.x(8), self.x(0));
-            // clone (220) fails on purpose: there are no threads here.
-            step.lines.push(format!("{result} = if {nr} == 220 {{ -11 }} else {{ syscall!({nr}, {}) }}", args.join(", ")));
-        } else if w & 0xFFE0_001F == 0xD420_0000 {
-            step.flow = Flow::Stop;
-        } else if w == 0xD503_201F {
-            // nop
-        } else {
-            self.arm_float(w, &mut step)?;
-        }
-        Some(step)
-    }
-
-    fn arm_pair(&mut self, w: u32, step: &mut Step) -> Option<()> {
-        let (t, n, t2) = (w & 31, w >> 5 & 31, w >> 10 & 31);
-        let float = w >> 26 & 1 != 0;
-        if w >> 30 != if float { 1 } else { 2 } {
-            return None;
-        }
-        let mode = w >> 23 & 7;
-        let offset = sign_extend((w >> 15 & 0x7F) as u64, 7) * 8;
-        let base = self.xsp(n);
-        let address = match mode {
-            1 => base.clone(),
-            2 | 3 => plus(&base, offset),
-            _ => return None,
-        };
-        if mode == 3 {
-            step.lines.push(format!("{base} = {address}"));
-        }
-        let at = if mode == 3 { base.clone() } else { address };
-        for (i, r) in [t, t2].into_iter().enumerate() {
-            let slot = plus(&at, 8 * i as i64);
-            if w >> 22 & 1 != 0 {
-                let to = if float { self.d(r) } else { self.x(r) };
-                step.lines.push(format!("{to} = peek64({slot})"));
-            } else {
-                let from = if float { self.d(r) } else { self.x(r) };
-                step.lines.push(format!("poke64({slot}, {from})"));
-            }
-        }
-        if mode == 1 {
-            step.lines.push(format!("{base} = {}", plus(&base, offset)));
-        }
-        Some(())
-    }
-
-    fn arm_single(&mut self, w: u32, step: &mut Step) -> Option<()> {
-        let (t, n) = (w & 31, w >> 5 & 31);
-        let size = 1i64 << (w >> 30);
-        let float = w >> 26 & 1 != 0;
-        let kind = w >> 22 & 3;
-        if float && (size != 8 || kind > 1) {
-            return None;
-        }
-        let base = self.xsp(n);
-        let (address, after) = if w & 0x0100_0000 != 0 {
-            (plus(&base, (w >> 10 & 0xFFF) as i64 * size), None)
-        } else {
-            let offset = sign_extend((w >> 12 & 0x1FF) as u64, 9);
-            match w >> 10 & 3 {
-                0 => (plus(&base, offset), None),
-                1 => (base.clone(), Some(plus(&base, offset))),
-                3 => {
-                    step.lines.push(format!("{base} = {}", plus(&base, offset)));
-                    (base.clone(), None)
-                }
-                _ => return None,
-            }
-        };
-        let bits = size * 8;
-        match kind {
-            0 => {
-                let from = if float { self.d(t) } else { self.x(t) };
-                step.lines.push(format!("poke{bits}({address}, {from})"));
-            }
-            1 if float => {
-                let to = self.d(t);
-                step.lines.push(format!("{to} = peek64({address})"));
-            }
-            1 => step.lines.extend(self.set(t, format!("peek{bits}({address})"))),
-            2 if size < 8 => {
-                step.lines.extend(self.set(t, format!("peek{bits}({address}) << {0} >> {0}", 64 - bits)))
-            }
-            _ => return None,
-        }
-        if let Some(next) = after {
-            step.lines.push(format!("{base} = {next}"));
-        }
-        Some(())
-    }
-
-    fn arm_float(&mut self, w: u32, step: &mut Step) -> Option<()> {
-        let (d, n, m) = (w & 31, w >> 5 & 31, w >> 16 & 31);
-        let two = match w & 0xFFE0_FC00 {
-            0x1E60_2800 => Some("+"),
-            0x1E60_3800 => Some("-"),
-            0x1E60_0800 => Some("*"),
-            0x1E60_1800 => Some("/"),
-            _ => None,
-        };
-        if let Some(op) = two {
-            let (x, y, to) = (self.d(n), self.d(m), self.d(d));
-            step.lines.push(format!("{to} = {}", float_op(&x, op, &y)));
-            return Some(());
-        }
-        if w & 0xFFE0_FC1F == 0x1E60_2000 {
-            let (x, y) = (self.d(n), self.d(m));
-            step.lines = self.compare(&x, &y, true);
-            return Some(());
-        }
-        match w & 0xFFFF_FC00 {
-            0x9E67_0000 => {
-                let (x, to) = (self.x(n), self.d(d));
-                step.lines.push(format!("{to} = {x}"));
-            }
-            0x9E66_0000 => {
-                let x = self.d(n);
-                step.lines = self.set(d, x);
-            }
-            0x9E62_0000 => {
-                let (x, to) = (self.x(n), self.d(d));
-                step.lines.push(format!("{to} = bits(float({x}))"));
-            }
-            0x9E78_0000 => {
-                let x = self.d(n);
-                step.lines = self.set(d, format!("int(frombits({x}))"));
-            }
-            code => {
-                let (x, to) = (self.d(n), self.d(d));
-                let value = match code {
-                    0x1E60_4000 => x,
-                    0x1E61_4000 => format!("bits(-frombits({x}))"),
-                    0x1E60_C000 => format!("bits(abs(frombits({x})))"),
-                    0x1E61_C000 => format!("bits(sqrt(frombits({x})))"),
-                    0x1E65_4000 => format!("bits(floor(frombits({x})))"),
-                    _ => return None,
-                };
-                step.lines.push(format!("{to} = {value}"));
-            }
-        }
-        Some(())
-    }
-
     // ---- x86-64 ----
 
     fn r(&mut self, n: u8) -> String {
@@ -496,7 +143,7 @@ impl Lifter<'_> {
             return Some(String::new());
         }
         match self.flags {
-            Flags::Unknown | Flags::Logical => return None,
+            Flags::Unknown => return None,
             Flags::ZeroSign if !matches!(code, 4 | 5 | 8 | 9) => return None,
             _ => {}
         }
@@ -972,16 +619,17 @@ impl Lifter<'_> {
         }
     }
 
-    fn step(&mut self, at: u64) -> Result<Step, String> {
+    fn step(&mut self, at: u64) -> Step {
         let step = match self.image.arch {
             Arch::Arm64 => self.arm(at),
             Arch::X64 => self.x86(at),
         };
-        step.ok_or_else(|| {
+        step.unwrap_or_else(|| {
             let bytes: String = self.image.code(at).map_or_else(String::new, |c| {
                 c.iter().take(if self.image.arch == Arch::Arm64 { 4 } else { 8 }).map(|b| format!(" {b:02x}")).collect()
             });
-            format!("cannot translate the instruction at {at:#x} (bytes{bytes}) exactly, so nothing was written")
+            let why = format!("the instruction at {at:#x} (bytes{bytes}) has no exact translation");
+            Step { len: 4, lines: Vec::new(), flow: Flow::Gap(why), refers: None }
         })
     }
 }
@@ -1076,49 +724,74 @@ impl Cursor<'_> {
     }
 }
 
-struct Call {
-    declared: String,
-    lib: String,
-    symbol: String,
-    params: usize,
-    returns: bool,
-    stub: Option<i64>,
+/// Lines that report why the program cannot go on, and end it.
+#[derive(Default)]
+struct Stops {
+    /// The C library is there to flush its buffers and write to the error stream.
+    library: bool,
+    reasons: BTreeSet<String>,
+}
+
+impl Stops {
+    fn lines(&mut self, why: &str) -> Vec<String> {
+        self.reasons.insert(why.to_string());
+        let clean: String = why.chars().filter(|c| !matches!(c, '"' | '\\' | '{' | '}')).collect();
+        let text = format!("translated program stopped: {clean}");
+        if self.library {
+            vec![
+                "h_fflush(0)".into(),
+                format!("h_write(2, addr(\"{text}\\n\") + 16, {})", text.len() + 1),
+                "h_exit(70)".into(),
+            ]
+        } else {
+            vec![format!("print! \"{text}\""), "exit! 70".into()]
+        }
+    }
+}
+
+/// An import's name as C spells it, without the version tail some have.
+fn c_name(symbol: &str) -> &str {
+    let name = symbol.strip_prefix('_').unwrap_or(symbol);
+    name.split('$').next().unwrap_or(name)
+}
+
+fn identifier(symbol: &str) -> String {
+    symbol.trim_start_matches('_').chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
 }
 
 pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     let base = image.base();
-    let mut lifter = Lifter { image, base, used: BTreeSet::new(), flags: Flags::Unknown, scanning: true };
+    let mut lifter =
+        Lifter { image, base, used: BTreeSet::new(), flags: Flags::Unknown, scanning: true, helpers: BTreeSet::new() };
 
-    let known = crate::compile::runtime_externs();
-    let mut calls = Vec::new();
-    let mut names = HashMap::new();
-    for import in &image.imports {
-        let symbol = &import.symbol;
-        let stub = STUBS.iter().find(|s| s.0 == symbol).map(|s| s.1);
-        let Some(&(params, returns)) = known.get(symbol.as_str()) else {
-            return Err(format!("it calls {symbol} from {}, which has no BackTape translation", import.lib));
-        };
-        let clean: String = symbol.trim_start_matches('_').chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-        let mut declared = format!("os_{clean}");
-        let count = names.entry(declared.clone()).or_insert(0);
-        *count += 1;
-        if *count > 1 {
-            declared = format!("{declared}_{count}");
-        }
-        calls.push(Call { declared, lib: import.lib.clone(), symbol: symbol.clone(), params, returns, stub });
-    }
+    // A program that bt built only asks for what the runtime does. Anything else is another
+    // compiler's, and its calls go to the C library.
+    let runtime = crate::compile::runtime_externs();
+    let ours = image.function_starts.is_empty()
+        && image.imports.iter().all(|i| runtime.contains_key(&i.symbol) || STUBS.iter().any(|s| s.0 == i.symbol));
+    let bridged = !ours && image.os == Os::Mac;
+    let arm = image.arch == Arch::Arm64;
 
     // Find the code by following every path from the start.
-    let mut leaders = BTreeSet::from([image.entry]);
+    let in_text = |a: u64| image.text.is_some_and(|(from, to)| (from..to).contains(&a));
+    let mut entries: BTreeSet<u64> = image.function_starts.iter().copied().filter(|&a| in_text(a)).collect();
+    // Code whose address is stored in the program's data.
+    entries.extend(image.rebases.iter().map(|r| r.1).filter(|&t| in_text(t) && (!arm || t % 4 == 0)));
+    entries.insert(image.entry);
+    let mut leaders = entries.clone();
     let mut seen: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut work = vec![image.entry];
+    let mut work: Vec<u64> = entries.into_iter().collect();
     let mut jumped_to = BTreeSet::new();
+    let mut tables_done = BTreeSet::new();
     while let Some(mut at) = work.pop() {
         while !seen.contains_key(&at) {
             if seen.len() >= MAX_INSTRUCTIONS {
                 return Err("the program is too large to translate".into());
             }
-            let step = lifter.step(at)?;
+            if image.code(at).is_none() || image.data_in_code.iter().any(|t| (t.0..t.1).contains(&at)) {
+                break;
+            }
+            let step = lifter.step(at);
             seen.insert(at, step.len);
             let next = at + step.len;
             let mut visit = |t: u64| {
@@ -1147,17 +820,32 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
                 Flow::CallValue(_) => {
                     leaders.insert(next);
                 }
-                Flow::Return | Flow::Jump(_) | Flow::Stop => break,
+                Flow::Jump(_) => {
+                    // A jump to a computed place, as a `switch` makes: any instruction of this
+                    // function may be where it lands.
+                    if arm && in_text(at) && !image.function_starts.is_empty() {
+                        let after = image.function_starts.partition_point(|&f| f <= at);
+                        let from = if after == 0 { at } else { image.function_starts[after - 1] };
+                        if tables_done.insert(from) {
+                            let to = image.function_starts.get(after).copied().unwrap_or(image.text.map_or(at, |t| t.1));
+                            for a in (from..to).step_by(4) {
+                                visit(a);
+                            }
+                        }
+                    }
+                    break;
+                }
+                Flow::Return | Flow::Stop | Flow::Gap(_) => break,
             }
             at = next;
         }
     }
 
     // Write it out.
-    let arm = image.arch == Arch::Arm64;
     let mut arms = String::new();
     lifter.scanning = false;
     lifter.used.clear();
+    let mut stops = Stops { library: bridged, ..Stops::default() };
     let (link, result) = if arm { (lifter.x(30), lifter.x(0)) } else { (String::new(), lifter.r(0)) };
     let back = |value: &str| plus(&format!("{value} - mem"), base as i64);
     let leave = if arm {
@@ -1166,26 +854,93 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
         vec![format!("pc = {}", back("peek64(sp)")), "sp = sp + 8".into()]
     };
 
-    for (i, call) in calls.iter().enumerate() {
-        let mut args = Vec::new();
-        for n in 0..call.params {
-            args.push(match (image.arch, image.os) {
-                (Arch::Arm64, _) if n < 8 => lifter.x(n as u32),
-                (Arch::Arm64, _) => format!("peek64({})", plus("sp", 8 * (n as i64 - 8))),
-                (Arch::X64, Os::Windows) if n < 4 => lifter.r([1, 2, 8, 9][n]),
-                (Arch::X64, Os::Windows) => format!("peek64({})", plus("sp", 40 + 8 * (n as i64 - 4))),
-                (Arch::X64, _) if n < 6 => lifter.r([7, 6, 2, 1, 8, 9][n]),
-                (Arch::X64, _) => format!("peek64({})", plus("sp", 8 + 8 * (n as i64 - 6))),
-            });
+    // What each import becomes. A call lands on a small number that stands for it.
+    let mut externs: BTreeMap<String, String> = BTreeMap::new();
+    let mut slots = Vec::new();
+    for (i, import) in image.imports.iter().enumerate() {
+        let symbol = &import.symbol;
+        let number_of = i as u64 + 1;
+        let plain_name = c_name(symbol);
+        if bridged && libc::lists(libc::DATA, plain_name) {
+            let looked_up = symbol.strip_prefix('_').unwrap_or(symbol);
+            let found = format!("h_dlsym(-2, addr(\"{looked_up}\") + 16)");
+            slots.push(format!("poke64({}, {})", lifter.here(import.slot), plus(&found, import.addend as i64)));
+            continue;
         }
-        let invoke = match call.stub {
-            Some(v) => v.to_string(),
-            None => format!("{}({})", call.declared, args.join(", ")),
+        slots.push(format!("poke64({}, {})", lifter.here(import.slot), lifter.here(number_of)));
+
+        let arg = |lifter: &mut Lifter, n: usize| match (image.arch, image.os) {
+            (Arch::Arm64, _) if n < 8 => lifter.x(n as u32),
+            (Arch::Arm64, _) => format!("peek64({})", plus("sp", 8 * (n as i64 - 8))),
+            (Arch::X64, Os::Windows) if n < 4 => lifter.r([1, 2, 8, 9][n]),
+            (Arch::X64, Os::Windows) => format!("peek64({})", plus("sp", 40 + 8 * (n as i64 - 4))),
+            (Arch::X64, _) if n < 6 => lifter.r([7, 6, 2, 1, 8, 9][n]),
+            (Arch::X64, _) => format!("peek64({})", plus("sp", 8 + 8 * (n as i64 - 6))),
         };
-        let line = if call.returns || call.stub.is_some() { format!("{result} = {invoke}") } else { invoke };
-        let _ = write!(arms, "        {} => {{    // {}\n            {line}\n", i + 1, call.symbol);
-        for l in &leave {
-            let _ = writeln!(arms, "            {l}");
+        let registers = if arm { 8 } else { 6 };
+        // (arguments to pass, whether there is a result)
+        let known = if !bridged {
+            runtime.get(symbol.as_str()).copied()
+        } else if !matches!(import.lib.as_str(), "libSystem" | "libutil" | "libxo") {
+            None
+        } else if libc::lists(libc::PLAIN, plain_name) || matches!(plain_name, "signal" | "fts_open") {
+            Some((registers, true))
+        } else if arm && libc::lists(libc::VARIADIC, plain_name) {
+            Some((32, true))
+        } else {
+            None
+        };
+        let mut body = Vec::new();
+        match (STUBS.iter().find(|s| s.0 == symbol).filter(|_| !bridged), known) {
+            (Some(stub), _) => {
+                body.push(format!("{result} = {}", stub.1));
+                body.extend(leave.clone());
+            }
+            (None, Some((params, returns))) => {
+                let declared = format!("c_{}", identifier(symbol));
+                let list: Vec<String> = (0..params).map(|i| format!("a{i}: int")).collect();
+                let arrow = if returns { " -> int" } else { "" };
+                externs.insert(
+                    declared.clone(),
+                    format!("extern \"{}\" \"{symbol}\" fn {declared}({}){arrow}", import.lib, list.join(", ")),
+                );
+                let args: Vec<String> = (0..params).map(|n| arg(&mut lifter, n)).collect();
+                let invoke = format!("{declared}({})", args.join(", "));
+                let invoke = if returns { format!("{result} = {invoke}") } else { invoke };
+                // These take a function to call back, which must be left out: for a signal,
+                // ignoring it or restoring the default; for a directory walk, no ordering.
+                let callback = match plain_name {
+                    "signal" if bridged => Some((1, 2, "it installs a signal handler")),
+                    "fts_open" if bridged => Some((2, 1, "it sorts a directory walk with its own function")),
+                    _ => None,
+                };
+                if let Some((n, below, why)) = callback {
+                    let handler = arg(&mut lifter, n);
+                    if plain_name == "signal" {
+                        // Signal 29 is Ctrl+T, which only asks how things are going.
+                        let which = arg(&mut lifter, 0);
+                        body.push(format!("if {which} == 29 and not ult({handler}, 2) {{"));
+                        body.push(format!("    {result} = 0"));
+                        body.push(format!("}} else if ult({handler}, {below}) {{"));
+                    } else {
+                        body.push(format!("if ult({handler}, {below}) {{"));
+                    }
+                    body.push(format!("    {invoke}"));
+                    body.push("} else {".into());
+                    body.extend(stops.lines(why).into_iter().map(|l| format!("    {l}")));
+                    body.push("}".into());
+                } else {
+                    body.push(invoke);
+                }
+                body.extend(leave.clone());
+            }
+            (None, None) => {
+                body = stops.lines(&format!("it calls {symbol} from {}, which has no BackTape translation", import.lib));
+            }
+        }
+        let _ = writeln!(arms, "        {number_of} => {{    // {symbol}");
+        for line in body {
+            let _ = writeln!(arms, "            {line}");
         }
         arms.push_str("        }\n");
     }
@@ -1197,10 +952,13 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
             lifter.flags = Flags::Unknown;
         }
         falls_into = None;
+        if !seen.contains_key(&leader) {
+            continue;
+        }
         let _ = writeln!(arms, "        {leader:#x} => {{");
         let mut at = leader;
         loop {
-            let step = lifter.step(at)?;
+            let step = lifter.step(at);
             for line in &step.lines {
                 let _ = writeln!(arms, "            {line}");
             }
@@ -1220,7 +978,7 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
                 falls_into = Some(next);
             }
             let end = match step.flow {
-                Flow::Next if leaders.contains(&next) => vec![format!("pc = {next:#x}")],
+                Flow::Next if leaders.contains(&next) || !seen.contains_key(&next) => vec![format!("pc = {next:#x}")],
                 Flow::Next => {
                     at = next;
                     continue;
@@ -1237,7 +995,8 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
                 }
                 Flow::Return => leave.clone(),
                 Flow::Jump(v) => vec![format!("pc = {}", back(&v))],
-                Flow::Stop => vec!["exit! 70".into()],
+                Flow::Stop => stops_quietly(bridged),
+                Flow::Gap(why) => stops.lines(&why),
             };
             for line in end {
                 let _ = writeln!(arms, "            {line}");
@@ -1248,17 +1007,20 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     }
 
     // Where the start-up code returns to, on the systems that allow that.
-    let finish = calls.len() as u64 + 1;
+    let finish = image.imports.len() as u64 + 1;
     if image.os != Os::Linux {
         let result = if arm { lifter.x(0) } else { lifter.r(0) };
-        let _ = write!(arms, "        {finish} => {{\n            exit! {result}\n        }}\n");
+        // The C library's own exit writes out what it still holds.
+        let exit = if bridged { format!("h_exit({result})") } else { format!("exit! {result}") };
+        let _ = write!(arms, "        {finish} => {{\n            {exit}\n        }}\n");
     }
 
     // Registers the start-up code hands to the program.
     let mut setup = vec![format!("stack := bytes({STACK})"), format!("sp := stack + {}", STACK - 4096)];
+    let program: String = name.chars().filter(|c| !matches!(c, '"' | '\\' | '{' | '}')).collect();
     let argv_into = |setup: &mut Vec<String>, argv: &str| {
         setup.push("words := args!()".into());
-        setup.push(format!("poke64({argv}, addr(\"program\") + 16)"));
+        setup.push(format!("poke64({argv}, addr(\"{program}\") + 16)"));
         setup.push("for i in 0..len(words) {".into());
         setup.push(format!("    poke64({argv} + (i + 1) * 8, addr(words[i]) + 16)"));
         setup.push("}".into());
@@ -1270,6 +1032,10 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
             argv_into(&mut setup, "argv");
             setup.push(format!("{argc} = len(words) + 1"));
             setup.push(format!("{argv} = argv"));
+            if bridged {
+                let envp = if arm { lifter.x(2) } else { lifter.r(2) };
+                setup.push(format!("{envp} = peek64(h_environ())"));
+            }
         }
         Os::Linux => {
             setup.push("poke64(sp, len(args!()) + 1)".into());
@@ -1298,17 +1064,34 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
         "// Translated from {name} by bt {}. It only builds for {system}-{cpu}:\n//     bt build --target {system}-{cpu} THIS_FILE\n// One statement per machine instruction. 'pc' picks the next block of them.\n",
         env!("CARGO_PKG_VERSION")
     );
-    for call in calls.iter().filter(|c| c.stub.is_none()) {
-        let params: Vec<String> = (0..call.params).map(|i| format!("a{i}: int")).collect();
-        let _ = writeln!(
-            out,
-            "extern \"{}\" \"{}\" fn {}({}){}",
-            call.lib,
-            call.symbol,
-            call.declared,
-            params.join(", "),
-            if call.returns { " -> int" } else { "" }
-        );
+    if !stops.reasons.is_empty() {
+        out.push_str("// It stops with a message if it gets as far as any of these:\n");
+        for why in &stops.reasons {
+            let _ = writeln!(out, "//   {why}");
+        }
+    }
+    if externs.contains_key("c_signal") && bridged {
+        out.push_str("// A handler for Ctrl+T is left out, so Ctrl+T does nothing.\n");
+    }
+    if bridged {
+        for helper in [
+            "\"_dlsym\" fn h_dlsym(handle: int, name: int) -> int",
+            "\"__NSGetEnviron\" fn h_environ() -> int",
+            "\"_fflush\" fn h_fflush(stream: int) -> int",
+            "\"_write\" fn h_write(file: int, from: int, size: int) -> int",
+            "\"_exit\" fn h_exit(code: int)",
+        ] {
+            let _ = writeln!(out, "extern \"libSystem\" {helper}");
+        }
+    }
+    for declaration in externs.values() {
+        let _ = writeln!(out, "{declaration}");
+    }
+    for helper in &lifter.helpers {
+        out.push_str(match *helper {
+            "leading_zeros" => "\nfn leading_zeros(v: int) -> int {\n    n := 0\n    x := v\n    if x == 0 {\n        n = 64\n    } else {\n        while x >= 0 {\n            x = x << 1\n            n += 1\n        }\n    }\n    n\n}\n",
+            _ => "\nfn swap_bytes(v: int) -> int {\n    r := 0\n    for i in 0..8 {\n        r = r << 8 | ushr(v, i * 8) & 255\n    }\n    r\n}\n",
+        });
     }
 
     let size = (image.end() - base).next_multiple_of(16);
@@ -1319,17 +1102,22 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
             let mut b = [0; 8];
             b[..word.len()].copy_from_slice(word);
             let value = u64::from_le_bytes(b);
-            // A word that is partly data must still be written.
-            let all_code =
-                (addr..addr + 8).all(|b| seen.range(..=b).next_back().is_some_and(|(&a, &len)| a + len > b));
+            // A word that is partly data must still be written. Other compilers may keep data
+            // among the instructions, so their code is written too.
+            let all_code = ours
+                && (addr..addr + 8).all(|b| seen.range(..=b).next_back().is_some_and(|(&a, &len)| a + len > b));
             if value != 0 && !all_code {
                 let _ = writeln!(out, "poke64({}, {value:#x})", lifter.here(addr));
             }
         }
     }
-    // Where the loader would have written each function's address.
-    for (i, import) in image.imports.iter().enumerate() {
-        let _ = writeln!(out, "poke64({}, {})", lifter.here(import.slot), lifter.here(i as u64 + 1));
+    // Pointers within the program, which the loader would have moved along with it.
+    for &(slot, target) in &image.rebases {
+        let _ = writeln!(out, "poke64({}, {})", lifter.here(slot), lifter.here(target));
+    }
+    // Where the loader would have written each import's address.
+    for line in slots {
+        let _ = writeln!(out, "{line}");
     }
 
     out.push_str("\n// ---- registers ----\n");
@@ -1339,10 +1127,27 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     for line in setup {
         let _ = writeln!(out, "{line}");
     }
+    let lost = stops.lines("it jumped somewhere that was not translated").join("\n            ");
     let _ = write!(
         out,
-        "\npc := {:#x}\nwhile true {{\n    match pc {{\n{arms}        else => {{\n            print! \"jumped to {{pc}}, which was not translated\"\n            exit! 70\n        }}\n    }}\n}}\n",
+        "\npc := {:#x}\nwhile true {{\n    match pc {{\n{arms}        else => {{\n            {lost}\n        }}\n    }}\n}}\n",
         image.entry
     );
+    // That last one is always there, so it is not worth reporting.
+    stops.reasons.remove("it jumped somewhere that was not translated");
+    if !stops.reasons.is_empty() {
+        eprintln!("bt: written, but {} thing(s) have no exact translation. The program stops if it reaches one:", stops.reasons.len());
+        for why in stops.reasons.iter().take(12) {
+            eprintln!("  - {why}");
+        }
+        if stops.reasons.len() > 12 {
+            eprintln!("  - and {} more, listed at the top of the file", stops.reasons.len() - 12);
+        }
+    }
     Ok(out)
+}
+
+/// A trap instruction: the original would die here too.
+fn stops_quietly(bridged: bool) -> Vec<String> {
+    vec![if bridged { "h_exit(70)".into() } else { "exit! 70".into() }]
 }

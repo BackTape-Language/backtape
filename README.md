@@ -149,9 +149,16 @@ bt shader FILE             print the WGSL for each 'gpu each' loop
 - **Stripped programs and `.btb` files** are translated from the code itself. The result behaves like
   the original and compiles again, but it is thousands of lines: registers, memory and jumps, written
   out in BackTape. A translated native program builds only for the system it came from.
-- **Programs from other compilers** are translated only if every instruction and every system call has
-  an exact BackTape form. A small C program using `write` may work. Anything using `printf` will not.
-  When `bt` cannot be exact it says why and writes nothing.
+- **Programs from other compilers** keep calling the real C library, so ordinary macOS command-line
+  tools (`pwd`, `echo`, `cat`, `wc`, `uname`) translate and run as before. Where something has no
+  exact translation, `bt` lists it, still writes the file, and the program stops with a message if
+  it gets there. It never carries on with a guess.
+- **What stops:** library functions that call back into the program (`qsort`, signal handlers, so
+  `ls` and shells such as `bash`), functions that take or return floating-point numbers, `setjmp`,
+  threads, Objective-C and Swift, and most vector instructions.
+- **This is for arm64.** Intel, Linux and Windows programs from other compilers usually stop within
+  their first few instructions.
+- One thing is left out of the running program: a handler for Ctrl+T. The translated file says so.
 
 No tool can turn every executable back into good source. BackTape does not pretend to.
 
