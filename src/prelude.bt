@@ -791,10 +791,20 @@ os "python" {
         __escape(peek64(__global(24576 + 6)))
     }
 
+    // The text goes into a fixed buffer, not new memory: allocating can fail, and failing calls
+    // this, which would make the allocator recursive and put a stack guard on all of it.
     fn __fail(place: int, message: int) {
         __worker_bail()
+        text := __global(24576 + 200)
+        at := peek64(place + 8)
+        if at > 1000 { at = 1000 }
+        left := peek64(message + 8)
+        if left > 3000 { left = 3000 }
+        __copy1(text, place + 16, at)
+        __copy1(text + at, message + 16, left)
+        poke8(text + at + left, 0)
         poke64(__global(24576 + 4), 1)
-        poke64(__global(24576 + 5), __str_concat(place, message))
+        poke64(__global(24576 + 5), text)
         __escape(peek64(__global(24576 + 6)))
     }
 }

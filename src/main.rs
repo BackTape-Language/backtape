@@ -116,7 +116,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
     match target {
-        Target::MacArm => Ok(macho::write_library(&mut code, &module, arm, fixup)),
+        Target::MacArm | Target::MacX64 => Ok(macho::write_library(&mut code, &module, arm, fixup)),
         other => Err(format!("Python modules are not built for {} yet", other.name())),
     }
 }

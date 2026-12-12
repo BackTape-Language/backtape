@@ -3,7 +3,7 @@
 //
 // A module's state lives at __global(24576), in words:
 //   0 lock   1 thread holding it   2 stack low   3 stack top   4 error (0 none, 1 error, 2 exit)
-//   5 error text, or exit code   6 where an error escapes to   7 result of the call
+//   5 error text (a C string at 200..), or exit code   6 where an error escapes to   7 result of the call
 //   8..39 area outside the program   40..71 area inside it   72 jobs of a running `each`
 //   73 how many   74 buffer views (80 bytes each)   75 how many
 //   100.. Python objects: True, False, None, RuntimeError, TypeError, SystemExit, ImportError
@@ -92,7 +92,7 @@ fn __py_throw(kind: int) {
         __Py_decref(v)
         return
     }
-    __Py_set_error(__py_obj(kind), __py_get(5) + 16)
+    __Py_set_error(__py_obj(kind), __py_get(5))
 }
 
 // ---- taking turns ----------------------------------------------------------------------------

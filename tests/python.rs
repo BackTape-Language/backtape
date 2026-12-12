@@ -39,21 +39,51 @@ fn ok(output: Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-#[test]
-fn modules_work() {
-    let Some(python) = python() else { return };
-    let dir = scratch("modules");
+/// Builds the fixtures for `target` (this computer's when `None`) and runs every check group with
+/// `launcher` in front of the Python command.
+fn check_modules(name: &str, python: &str, target: Option<&str>, launcher: &[&str]) {
+    let dir = scratch(name);
     for file in ["fast.bt", "boom.bt", "check.py"] {
         std::fs::copy(fixtures().join(file), dir.join(file)).unwrap();
     }
-    ok(run(&dir, BT, &["build", "fast.bt", "--python"]));
-    ok(run(&dir, BT, &["build", "boom.bt", "--python"]));
-    ok(run(&dir, &python, &["check.py", "basics", "errors", "top_level_crash", "data"]));
+    let mut build = vec!["build", "", "--python"];
+    if let Some(target) = target {
+        build.extend(["--target", target]);
+    }
+    for file in ["fast.bt", "boom.bt"] {
+        build[1] = file;
+        ok(run(&dir, BT, &build));
+    }
+    let mut command: Vec<&str> = launcher.to_vec();
+    command.extend([python, "check.py", "basics", "errors", "top_level_crash", "data"]);
+    ok(run(&dir, command[0], &command[1..]));
 
-    let module = if cfg!(windows) { "fast.pyd" } else { "fast.abi3.so" };
+    let module = if target == Some("windows-x64") || cfg!(windows) && target.is_none() { "fast.pyd" } else { "fast.abi3.so" };
     let source = std::fs::read_to_string(dir.join("fast.bt")).unwrap();
     assert_eq!(ok(run(&dir, BT, &["decompile", module])), source);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn modules_work() {
+    let Some(python) = python() else { return };
+    check_modules("modules", &python, None, &[]);
+}
+
+/// On a Mac, the Intel build runs under Rosetta when this Python has an Intel half.
+#[test]
+fn modules_work_on_intel_macs() {
+    let Some(python) = python() else { return };
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let probe = ["-x86_64", python.as_str(), "-c", "import platform, sys; sys.exit(platform.machine() != 'x86_64')"];
+    if !Command::new("arch").args(probe).status().is_ok_and(|s| s.success()) {
+        assert!(std::env::var_os("BT_REQUIRE_PYTHON").is_none(), "this Python cannot run as x86_64");
+        eprintln!("skipped: this Python cannot run as x86_64");
+        return;
+    }
+    check_modules("intel", &python, Some("macos-x64"), &["arch", "-x86_64"]);
 }
 
 #[test]

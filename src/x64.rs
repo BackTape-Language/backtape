@@ -698,7 +698,22 @@ impl Asm {
                 self.lea_sym(Sym::Bss(*off), rd);
                 self.done(f, *d, rd);
             }
-            Inst::Protect(..) | Inst::Escape(..) => unimplemented!("Python modules for x86-64 come later"),
+            Inst::Protect(d, func, arg, top, area) => {
+                // Pushed and popped so that no operand is overwritten before it is read.
+                for op in [*func, *arg, *top, *area] {
+                    self.push_op(f, op);
+                }
+                self.pop(R11);
+                self.pop(RDX);
+                self.pop(self.abi.args[0]);
+                self.pop(RAX);
+                self.protect();
+                self.done(f, *d, RAX);
+            }
+            Inst::Escape(area) => {
+                self.into(f, *area, R11);
+                self.escape();
+            }
             Inst::Clone(d, func, arg, stack, ctid) => {
                 // The child finds its function and argument on its own stack.
                 self.into(f, *stack, RAX);
@@ -728,6 +743,52 @@ impl Asm {
                 self.done(f, *d, RAX);
             }
         }
+    }
+
+    /// The registers a function must keep, in the 32-word area at `r11`: 0 stack pointer, 1 where to
+    /// resume, then rbx rbp r12 r13 r14 r15, then rsi and rdi (kept across calls on Windows only).
+    fn area_registers(&mut self, load: bool) {
+        let mut regs = vec![RBX, RBP, 12, 13, 14, 15];
+        if self.abi.shadow != 0 {
+            regs.extend([RSI, RDI]);
+        }
+        for (i, r) in regs.into_iter().enumerate() {
+            self.rm(true, &[if load { 0x8B } else { 0x89 }], r, R11, 16 + 8 * i as i32);
+        }
+    }
+
+    /// `Protect`: rax the function, the first argument register its argument, rdx the stack top (0 for
+    /// this stack), r11 the area.
+    /// Gives 0 in rax when the function returns and 1 when `escape` ran.
+    fn protect(&mut self) {
+        self.bytes(&[0x48, 0x85, 0xD2]); // test rdx, rdx
+        self.bytes(&[0x75, 3]); // jnz past the next
+        self.mov(RDX, RSP);
+        self.bytes(&[0x48, 0x83, 0xE2, 0xF0]); // and rdx, -16
+        self.arith(0x2B, 5, RDX, Src::Imm(16 + self.abi.shadow as i32));
+        self.rm(true, &[0x89], RSP, RDX, self.abi.shadow as i32); // the old stack pointer, on the new stack
+        self.rm(true, &[0x89], RSP, R11, 0);
+        self.rex(true, R10, 0, false);
+        self.bytes(&[0x8D, 0x05 | (R10 & 7) << 3]); // lea r10, [rip + resume]
+        let resume = self.text.len();
+        self.word(0);
+        self.rm(true, &[0x89], R10, R11, 8);
+        self.area_registers(false);
+        self.mov(RSP, RDX);
+        self.bytes(&[0xFF, 0xD0]); // call rax
+        self.rm(true, &[0x8B], RSP, RSP, self.abi.shadow as i32);
+        self.imm(RAX, 0);
+        self.bytes(&[0xEB, 5]); // jmp past resume
+        self.land(resume);
+        self.imm(RAX, 1);
+    }
+
+    /// `Escape`: r11 holds the area.
+    fn escape(&mut self) {
+        self.rm(true, &[0x8B], RCX, R11, 8);
+        self.area_registers(true);
+        self.rm(true, &[0x8B], RSP, R11, 0);
+        self.bytes(&[0xFF, 0xE1]); // jmp rcx
     }
 
     /// Points the rel32 at `at` to the current position.
