@@ -1,0 +1,77 @@
+// The Python side of a module build, written in BackTape. `__Py_` names are the CPython C API,
+// from its stable ABI; they are looked up in the running Python when the module is loaded.
+//
+// Memory words from __global(24576): 0 True, 1 False, 2 None, 3 RuntimeError, 4 TypeError.
+
+extern "python" "PyImport_ImportModule" fn __Py_import(name: int) -> int
+extern "python" "PyObject_GetAttrString" fn __Py_attr(o: int, name: int) -> int
+extern "python" "PyModule_Create2" fn __Py_module(def: int, version: int) -> int
+extern "python" "PyLong_AsLongLong" fn __Py_to_int(o: int) -> int
+extern "python" "PyLong_FromLongLong" fn __Py_from_int(v: int) -> int
+extern "python" "PyFloat_AsDouble" fn __Py_to_float(o: int) -> float
+extern "python" "PyFloat_FromDouble" fn __Py_from_float(v: float) -> int
+extern "python" "PyErr_Occurred" fn __Py_occurred() -> int
+extern "python" "PyErr_SetString" fn __Py_set_error(kind: int, text: int)
+extern "python" "Py_IncRef" fn __Py_incref(o: int)
+
+fn __py_get(i: int) -> int { peek64(__global(24576 + i)) }
+fn __py_set(i: int, v: int) { poke64(__global(24576 + i), v) }
+
+fn __py_raise(kind: int, text: str) { __Py_set_error(__py_get(kind), addr(text) + 16) }
+
+fn __py_count(name: str, want: int, got: int) -> int {
+    __enter()
+    __py_raise(4, "{name}() takes {want} values ({got} given)")
+    __leave()
+    0
+}
+
+fn __py_int(o: int) -> int { __Py_to_int(o) }
+fn __py_float(o: int) -> float { __Py_to_float(o) }
+
+fn __py_bool(o: int) -> bool {
+    if o == __py_get(0) { return true }
+    if o == __py_get(1) { return false }
+    __py_raise(4, "expected a bool")
+    false
+}
+
+fn __py_from_bool(b: bool) -> int {
+    r := if b { __py_get(0) } else { __py_get(1) }
+    __Py_incref(r)
+    r
+}
+
+fn __py_none() -> int {
+    __Py_incref(__py_get(2))
+    __py_get(2)
+}
+
+// One PyMethodDef: name, function, METH_FASTCALL, no docstring.
+fn __py_method(table: int, i: int, name: int, f: int) {
+    poke64(table + 32 * i, name)
+    poke64(table + 32 * i + 8, f)
+    poke64(table + 32 * i + 16, 128)
+}
+
+// What Python calls when it loads the file: PyInit_<name>.
+fn __py_init() -> int {
+    __rt_init()
+    builtins := __Py_import(addr("builtins") + 16)
+    if builtins == 0 { return 0 }
+    __py_set(0, __Py_attr(builtins, addr("True") + 16))
+    __py_set(1, __Py_attr(builtins, addr("False") + 16))
+    __py_set(2, __Py_attr(builtins, addr("None") + 16))
+    __py_set(3, __Py_attr(builtins, addr("RuntimeError") + 16))
+    __py_set(4, __Py_attr(builtins, addr("TypeError") + 16))
+    // PyModuleDef: reference count 1, name at 40, size -1 at 56, methods at 64.
+    def := __os_alloc(104)
+    poke64(def, 1)
+    poke64(def + 40, __py_module_name())
+    poke64(def + 56, -1)
+    poke64(def + 64, __py_methods())
+    m := __Py_module(def, 3)
+    if m == 0 { return 0 }
+    __top_level()
+    m
+}

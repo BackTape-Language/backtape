@@ -149,6 +149,23 @@ fn internal<T>(line: u32, msg: String) -> R<T> {
 impl<'a> Lowerer<'a> {
     /// Lowers `main` and everything reachable from it.
     pub fn run(prog: &'a Program, checked: &'a Checked, main: &[Stmt], file: &str, comptime: bool) -> R<Module> {
+        Self::build(prog, checked, main, file, comptime, None)
+    }
+
+    /// A shared library: no entry point, and `PyInit_<name>` (from the runtime's `__py_init`) is
+    /// offered to the loader. The program's own top-level code is reached with `__top_level()`.
+    pub fn library(prog: &'a Program, checked: &'a Checked, main: &[Stmt], file: &str, name: &str) -> R<Module> {
+        Self::build(prog, checked, main, file, false, Some(name))
+    }
+
+    fn build(
+        prog: &'a Program,
+        checked: &'a Checked,
+        main: &[Stmt],
+        file: &str,
+        comptime: bool,
+        library: Option<&str>,
+    ) -> R<Module> {
         let mut lw = Lowerer {
             prog,
             checked,
@@ -174,12 +191,18 @@ impl<'a> Lowerer<'a> {
             .collect();
 
         let main_id = lw.add_func("main");
+        lw.module.main = main_id;
         let mut cx = Cx::new(0);
-        if !comptime {
+        if !comptime && library.is_none() {
             lw.call(&mut cx, "__rt_init", vec![], false)?;
         }
         lw.stmts(&mut cx, main)?;
-        if !comptime {
+        if let Some(name) = library {
+            cx.leave_flow(Term::Ret(Op::C(0)));
+            let init = lw.func_id("__py_init")?;
+            lw.module.exports.push((format!("PyInit_{name}"), init));
+            lw.module.overflow = Some(lw.func_id("__stack_overflow")?);
+        } else if !comptime {
             lw.call(&mut cx, "__rt_exit", vec![Op::C(0)], false)?;
             lw.module.overflow = Some(lw.func_id("__stack_overflow")?);
         }
@@ -316,7 +339,7 @@ impl<'a> Lowerer<'a> {
             return Ok(name);
         }
         // Reserve the name first: a record may contain a list of itself.
-        self.generated.insert(name.clone(), Func { name: String::new(), params: Vec::new(), ret: None, body: Vec::new(), line: 1, prelude: true });
+        self.generated.insert(name.clone(), Func { name: String::new(), params: Vec::new(), ret: None, body: Vec::new(), line: 1, prelude: true, exported: false });
         let src = match kind {
             Helper::Promote => self.promote_source(&name, ty)?,
             Helper::Show => self.show_source(&name, ty)?,
@@ -1056,7 +1079,13 @@ impl<'a> Lowerer<'a> {
                 Op::C(0)
             }
             "bytes" => self.call(cx, "__bytes", a, true)?,
-            "addr" | "bits" | "frombits" => a[0],
+            "addr" | "bits" | "frombits" | "__cast_str" | "__cast_ints" | "__cast_floats" | "__cast_bools"
+            | "__cast_strs" => a[0],
+            "__top_level" => {
+                let d = cx.reg();
+                cx.emit(Inst::Call(Some(d), self.module.main, vec![]));
+                Op::V(d)
+            }
             "ushr" => cx.bin(BinK::Shr, a[0], a[1]),
             "udiv" => cx.bin(BinK::UDiv, a[0], a[1]),
             "urem" => cx.bin(BinK::URem, a[0], a[1]),

@@ -915,33 +915,35 @@ impl Asm {
 pub fn generate(module: &Module, target: Target) -> Code {
     let abi = if target == Target::WindowsX64 { &WIN } else { &SYSV };
     let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), abi };
-    // Entry: record the arguments, then run main, which never returns.
-    match target {
-        Target::LinuxX64 => {
-            asm.rm(true, &[0x8B], RDI, RSP, 0); // argc
-            asm.rm(true, &[0x8D], RSI, RSP, 8); // argv
+    // Entry: record the arguments, then run main, which never returns. A library has none.
+    if module.exports.is_empty() {
+        match target {
+            Target::LinuxX64 => {
+                asm.rm(true, &[0x8B], RDI, RSP, 0); // argc
+                asm.rm(true, &[0x8D], RSI, RSP, 8); // argv
+            }
+            // Windows has no such arguments; the runtime asks for the command line.
+            Target::WindowsX64 => {
+                asm.imm(RDI, 0);
+                asm.imm(RSI, 0);
+            }
+            _ => {}
         }
-        // Windows has no such arguments; the runtime asks for the command line.
-        Target::WindowsX64 => {
-            asm.imm(RDI, 0);
-            asm.imm(RSI, 0);
+        asm.arith(0x23, 4, RSP, Src::Imm(-16));
+        if abi.shadow != 0 {
+            asm.arith(0x2B, 5, RSP, Src::Imm(abi.shadow as i32));
         }
-        _ => {}
+        asm.lea_sym(Sym::Bss(8), RAX);
+        asm.rm(true, &[0x89], RDI, RAX, 0);
+        asm.rm(true, &[0x89], RSI, RAX, 8);
+        asm.mov(RCX, RSP);
+        asm.arith(0x2B, 5, RCX, Src::Imm(stack_budget(target) as i32));
+        asm.rm(true, &[0x89], RCX, RAX, (STACK_FLOOR - 8) as i32);
+        asm.byte(0xE8);
+        asm.calls.push((asm.text.len(), module.main));
+        asm.word(0);
+        asm.bytes(&[0x0F, 0x0B]);
     }
-    asm.arith(0x23, 4, RSP, Src::Imm(-16));
-    if abi.shadow != 0 {
-        asm.arith(0x2B, 5, RSP, Src::Imm(abi.shadow as i32));
-    }
-    asm.lea_sym(Sym::Bss(8), RAX);
-    asm.rm(true, &[0x89], RDI, RAX, 0);
-    asm.rm(true, &[0x89], RSI, RAX, 8);
-    asm.mov(RCX, RSP);
-    asm.arith(0x2B, 5, RCX, Src::Imm(stack_budget(target) as i32));
-    asm.rm(true, &[0x89], RCX, RAX, (STACK_FLOOR - 8) as i32);
-    asm.byte(0xE8);
-    asm.calls.push((asm.text.len(), module.main));
-    asm.word(0);
-    asm.bytes(&[0x0F, 0x0B]);
 
     let mut starts = Vec::with_capacity(module.funcs.len());
     for f in &module.funcs {
@@ -959,7 +961,7 @@ pub fn generate(module: &Module, target: Target) -> Code {
         let delta = starts[func] as i64 - (at as i64 + 4);
         asm.patch(at, delta as i32);
     }
-    Code { text: asm.text, relocs: asm.relocs }
+    Code { text: asm.text, relocs: asm.relocs, starts }
 }
 
 /// Fills in the rip-relative displacements once addresses are known.

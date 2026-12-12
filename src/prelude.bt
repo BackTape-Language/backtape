@@ -998,7 +998,7 @@ os "vm" "macos" "linux-x64" "linux-arm64" {
     }
 }
 
-os "vm" "linux-x64" "linux-arm64" "windows" "macos-x64" {
+os "vm" "linux-x64" "linux-arm64" "windows" "macos-x64" "python" {
     fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int) -> int { 0 }
 }
 

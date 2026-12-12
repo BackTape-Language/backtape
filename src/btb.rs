@@ -468,7 +468,7 @@ pub fn decode(file: &[u8]) -> Option<Btb> {
         return None;
     }
     let guard = vec![false; funcs.len()];
-    Some(Btb { module: Module { funcs, imports, data, bss, main, guard, overflow: None }, source })
+    Some(Btb { module: Module { exports: Vec::new(), funcs, imports, data, bss, main, guard, overflow: None }, source })
 }
 
 #[cfg(test)]

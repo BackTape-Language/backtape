@@ -213,6 +213,8 @@ pub struct Import {
 
 #[derive(Clone, Debug, Default)]
 pub struct Module {
+    /// C symbols a shared library offers, with the function behind each.
+    pub exports: Vec<(String, usize)>,
     pub funcs: Vec<Func>,
     pub imports: Vec<Import>,
     pub data: Vec<u8>,

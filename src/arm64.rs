@@ -706,21 +706,23 @@ impl Asm {
 
 pub fn generate(module: &Module, target: Target) -> Code {
     let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module) };
-    // Entry: record the arguments, then run main, which never returns.
-    if target == Target::LinuxArm {
-        asm.mem(true, 8, 0, 31, 0); // argc
-        asm.put(0x910023E1); // add x1, sp, #8
+    // Entry: record the arguments, then run main, which never returns. A library has none.
+    if module.exports.is_empty() {
+        if target == Target::LinuxArm {
+            asm.mem(true, 8, 0, 31, 0); // argc
+            asm.put(0x910023E1); // add x1, sp, #8
+        }
+        asm.symbol(Sym::Bss(8), T0);
+        asm.mem(false, 8, 0, T0, 0);
+        asm.mem(false, 8, 1, T0, 8);
+        asm.put(0x910003F1); // mov x17, sp
+        asm.imm(1, stack_budget(target));
+        asm.rrr(0xCB000000, T1, T1, 1);
+        asm.mem(false, 8, T1, T0, (STACK_FLOOR - 8) as i64);
+        asm.calls.push((asm.text.len(), module.main));
+        asm.put(0x94000000);
+        asm.put(0xD4200000);
     }
-    asm.symbol(Sym::Bss(8), T0);
-    asm.mem(false, 8, 0, T0, 0);
-    asm.mem(false, 8, 1, T0, 8);
-    asm.put(0x910003F1); // mov x17, sp
-    asm.imm(1, stack_budget(target));
-    asm.rrr(0xCB000000, T1, T1, 1);
-    asm.mem(false, 8, T1, T0, (STACK_FLOOR - 8) as i64);
-    asm.calls.push((asm.text.len(), module.main));
-    asm.put(0x94000000);
-    asm.put(0xD4200000);
 
     let mut starts = Vec::with_capacity(module.funcs.len());
     for f in &module.funcs {
@@ -747,7 +749,7 @@ pub fn generate(module: &Module, target: Target) -> Code {
         let word = 0x10000000 | (delta as u32 & 3) << 29 | ((delta >> 2) as u32 & 0x7FFFF) << 5 | d;
         asm.patch(at, word);
     }
-    Code { text: asm.text, relocs: asm.relocs }
+    Code { text: asm.text, relocs: asm.relocs, starts }
 }
 
 /// Fills in the `adrp` pairs once addresses are known.

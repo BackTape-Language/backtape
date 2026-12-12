@@ -33,6 +33,8 @@ pub struct Reloc {
 pub struct Code {
     pub text: Vec<u8>,
     pub relocs: Vec<Reloc>,
+    /// Where each function starts in `text`.
+    pub starts: Vec<usize>,
 }
 
 /// Load addresses chosen by an object writer.

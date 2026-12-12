@@ -19,6 +19,7 @@ mod opt;
 mod parse;
 mod pe;
 mod polyglot;
+mod python;
 mod sha256;
 mod vm;
 mod x64;
@@ -69,6 +70,7 @@ const HELP: &str = "BackTape
       --btb                  write portable BackTape Binary instead (also: -o NAME.btb)
       --polyglot             one script that runs on macOS, Linux and Windows
       --strip                leave the source out of the output
+      --python               a Python module of the functions marked 'export fn'
   bt check FILE              report mistakes without building
   bt decompile PROGRAM       turn an executable or .btb back into BackTape
       -o NAME.bt             where to write it
@@ -101,6 +103,22 @@ fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(fail)?;
     }
     Ok(())
+}
+
+/// A Python extension module for `target`. `keep_source` tucks the source inside.
+fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_source: bool) -> Result<Vec<u8>, String> {
+    let mut module = compile::compile_module(source, path, target, name)
+        .map_err(|e| e.show(&path.display().to_string(), source))?;
+    if keep_source {
+        module.data.extend(btb::embed(source));
+    }
+    let arm = matches!(target, Target::MacArm | Target::LinuxArm);
+    let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
+    let fixup = if arm { arm64::relocate } else { x64::relocate };
+    match target {
+        Target::MacArm => Ok(macho::write_library(&mut code, &module, arm, fixup)),
+        other => Err(format!("Python modules are not built for {} yet", other.name())),
+    }
 }
 
 /// A native program. `keep_source` tucks the source inside, for exact decompilation.
@@ -192,7 +210,7 @@ fn run(path: &str, args: &[String], interpreted: bool) -> Result<i32, String> {
 fn build(args: &[String]) -> Result<i32, String> {
     let usage = "usage: bt build FILE [-o NAME] [--target T] [--btb] [--polyglot] [--strip]";
     let (mut input, mut out, mut target) = (None, None, None);
-    let (mut portable, mut polyglot_file, mut keep) = (false, false, true);
+    let (mut portable, mut polyglot_file, mut keep, mut python_file) = (false, false, true, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -203,6 +221,7 @@ fn build(args: &[String]) -> Result<i32, String> {
             }
             "--btb" => portable = true,
             "--polyglot" => polyglot_file = true,
+            "--python" => python_file = true,
             "--strip" => keep = false,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n{usage}")),
             file if input.is_none() => input = Some(PathBuf::from(file)),
@@ -218,7 +237,15 @@ fn build(args: &[String]) -> Result<i32, String> {
         if p == input { input.with_extension("out") } else { p }
     };
 
-    let (out, bytes) = if polyglot_file {
+    let (out, bytes) = if python_file {
+        if portable || polyglot_file {
+            return Err("--python cannot be combined with --btb or --polyglot".into());
+        }
+        let name = python::module_name(&input)?;
+        let target = target.or_else(Target::host).ok_or("no code generator for this computer: give --target")?;
+        let out = out.unwrap_or_else(|| input.with_file_name(python::file_name(&name, target)));
+        (out, python_module(&source, &input, target, &name, keep)?)
+    } else if polyglot_file {
         let mut programs = Vec::new();
         for t in compile::NATIVE {
             match executable(&source, &input, t, keep) {

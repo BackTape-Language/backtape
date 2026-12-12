@@ -6,7 +6,7 @@ use crate::lex::{Part, Tok, Token, lex};
 
 const KEYWORDS: &[&str] = &[
     "and", "or", "not", "if", "else", "while", "for", "in", "break", "continue", "return", "fn",
-    "type", "true", "false", "each", "where", "gpu", "match", "extern", "os",
+    "type", "true", "false", "each", "where", "gpu", "match", "extern", "os", "export",
 ];
 
 /// Deeper nesting than this is refused instead of overflowing the stack.
@@ -126,6 +126,14 @@ impl Parser {
             }
             if self.is_kw("fn") {
                 prog.funcs.push(self.func()?);
+            } else if self.is_kw("export") {
+                self.bump();
+                if !self.is_kw("fn") {
+                    return self.err("'export' goes before 'fn'");
+                }
+                let mut f = self.func()?;
+                f.exported = true;
+                prog.funcs.push(f);
             } else if self.is_kw("type") {
                 prog.records.push(self.record()?);
             } else if self.is_kw("extern") {
@@ -189,7 +197,7 @@ impl Parser {
         }
         let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
         let body = self.braces()?;
-        Ok(Func { name, params, ret, body, line, prelude: self.prelude })
+        Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false })
     }
 
     fn record(&mut self) -> R<Record> {

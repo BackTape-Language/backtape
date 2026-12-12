@@ -131,6 +131,8 @@ pub struct Func {
     pub line: u32,
     /// Runtime code: lives in the prelude, may do anything.
     pub prelude: bool,
+    /// `export fn`: what a Python module offers.
+    pub exported: bool,
 }
 
 #[derive(Debug, Clone)]

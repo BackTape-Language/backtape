@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const PRELUDE: &str = include_str!("prelude.bt");
+const PYGLUE: &str = include_str!("pyglue.bt");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
@@ -62,13 +63,20 @@ impl Target {
     /// Which `os "..."` blocks of the prelude apply.
     fn tags(self) -> &'static [&'static str] {
         match self {
-            Target::Vm => &["vm"],
-            Target::MacArm => &["macos", "macos-arm64"],
-            Target::MacX64 => &["macos", "macos-x64"],
-            Target::LinuxX64 => &["linux-x64"],
-            Target::LinuxArm => &["linux-arm64"],
-            Target::WindowsX64 => &["windows"],
+            Target::Vm => &["vm", "exe"],
+            Target::MacArm => &["macos", "macos-arm64", "exe"],
+            Target::MacX64 => &["macos", "macos-x64", "exe"],
+            Target::LinuxX64 => &["linux-x64", "exe"],
+            Target::LinuxArm => &["linux-arm64", "exe"],
+            Target::WindowsX64 => &["windows", "exe"],
         }
+    }
+
+    /// The same for a Python module: no executable runtime, and no Metal.
+    fn module_tags(self) -> Vec<&'static str> {
+        let mut tags: Vec<&str> = self.tags().iter().copied().filter(|t| !matches!(*t, "exe" | "macos-arm64")).collect();
+        tags.push("python");
+        tags
     }
 }
 
@@ -93,8 +101,27 @@ pub fn front(source: &str, target: Target) -> Result<(Program, Checked), Error> 
     Ok((prog, checked))
 }
 
+/// A Python module: the runtime, the glue, then the program. `name` is the module's name.
+pub fn compile_module(source: &str, file: &Path, target: Target, name: &str) -> Result<Module, Error> {
+    // The first pass only finds what the program exports and what types those have.
+    let (first, checked) = front(source, target)?;
+    let glue = crate::python::glue(name, &crate::python::exports(&first, &checked)?);
+    let mut prog = Program::default();
+    let tags = target.module_tags();
+    parse(PRELUDE, &mut prog, true, &tags).map_err(|e| e.within("prelude"))?;
+    parse(PYGLUE, &mut prog, true, &tags).map_err(|e| e.within("Python glue"))?;
+    parse(&glue, &mut prog, true, &tags).map_err(|e| e.within("Python glue"))?;
+    parse(source, &mut prog, false, &tags)?;
+    let checked = check(&mut prog)?;
+    finish(source, file, prog, checked, Some(name))
+}
+
 pub fn compile(source: &str, file: &Path, target: Target) -> Result<Module, Error> {
-    let (mut prog, checked) = front(source, target)?;
+    let (prog, checked) = front(source, target)?;
+    finish(source, file, prog, checked, None)
+}
+
+fn finish(source: &str, file: &Path, mut prog: Program, checked: Checked, library: Option<&str>) -> Result<Module, Error> {
     let name = file.file_name().map_or_else(|| "main.bt".into(), |n| n.to_string_lossy().into_owned());
     let dir = file.parent().unwrap_or_else(|| Path::new(""));
     let values = evaluate_comptime(source, &name, dir)?;
@@ -108,7 +135,10 @@ pub fn compile(source: &str, file: &Path, target: Target) -> Result<Module, Erro
             Ok(())
         })?;
     }
-    let mut module = Lowerer::run(&prog, &checked, &prog.main, &name, false)?;
+    let mut module = match library {
+        Some(library) => Lowerer::library(&prog, &checked, &prog.main, &name, library)?,
+        None => Lowerer::run(&prog, &checked, &prog.main, &name, false)?,
+    };
     opt::optimize(&mut module);
     Ok(module)
 }

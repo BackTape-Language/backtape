@@ -702,6 +702,12 @@ impl Checker<'_> {
             // Runtime internals, only reachable from the prelude.
             ("__global" | "__alloc_raw" | "__argc" | "__argv", _) if self.prelude => Int,
             ("__funcptr", [Str]) if self.prelude => Int,
+            ("__top_level", []) if self.prelude => Int,
+            ("__cast_str", [Int]) if self.prelude => Str,
+            ("__cast_ints", [Int]) if self.prelude => List(Box::new(Int)),
+            ("__cast_floats", [Int]) if self.prelude => List(Box::new(Float)),
+            ("__cast_bools", [Int]) if self.prelude => List(Box::new(Bool)),
+            ("__cast_strs", [Int]) if self.prelude => List(Box::new(Str)),
             ("__callptr3" | "__clone", _) if self.prelude => Int,
             ("ushr" | "udiv" | "urem" | "umulh" | "mulh", [Int, Int]) => Int,
             ("ult" | "ule", [Int, Int]) => Bool,
