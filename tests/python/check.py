@@ -1,4 +1,5 @@
 """Imports the module `bt` built beside this file and checks the groups named on the command line."""
+import array
 import subprocess
 import sys
 import threading
@@ -65,6 +66,43 @@ def errors():
 def top_level_crash():
     e = raises(ImportError, lambda: __import__("boom"))
     assert "boom.bt:3" in str(e) and "out of bounds" in str(e), e
+
+
+def data():
+    a = array.array("q", [1, 2, 3])
+    out = array.array("q", [0, 0, 0])
+    fast.doubled(a, out)
+    assert list(out) == [2, 4, 6]
+    fast.doubled(a, a)
+    assert list(a) == [2, 4, 6]  # aliased
+    assert fast.total(array.array("d", [1.5, 2.0])) == 3.5 == fast.total([1.5, 2.0])
+    assert fast.total([]) == 0.0 == fast.total(array.array("d"))  # empty
+    raises(TypeError, lambda: fast.total(array.array("f", [1.0])))  # wrong item size
+    raises(TypeError, lambda: fast.total([1.0, "x", 2.0]))
+    assert fast.total([1.0]) == 1.0  # still usable
+    ro = memoryview(array.array("d", [1.0])).toreadonly()
+    assert fast.total(ro) == 1.0  # read-only is fine to read
+    raises(TypeError, lambda: fast.doubled([1], memoryview(a).toreadonly()))
+    plain = [0]
+    fast.doubled([1], plain)
+    assert plain == [0]  # a list is a copy
+    assert fast.shout("é\0a") == "é\0A"
+    assert fast.grown(a) == 4 and len(a) == 3
+    assert fast.squares(list(range(100_000))) == [i * i for i in range(100_000)]
+    assert fast.flags([True, False]) == [False, True]
+    assert fast.words(["ab", "é"]) == ["AB", "é"]
+    assert fast.squares([]) == []
+    raises(TypeError, lambda: fast.shout(3))
+    raises(TypeError, lambda: fast.squares("abc"))
+    raises(TypeError, lambda: fast.squares([1, 2.5]))
+    raises(RuntimeError, lambda: fast.inverse([1] * 100_000 + [0]))
+    assert fast.inverse([1]) == [100]  # recovers
+    raises(RuntimeError, lambda: fast.deep([10**9] * 8))
+    assert fast.deep([3]) == [3]
+    short = array.array("q", [0])
+    raises(RuntimeError, lambda: fast.doubled(a, short))  # index out of bounds inside
+    a.append(7)  # nothing is still borrowed after an error
+    short.append(1)
 
 
 if __name__ == "__main__":

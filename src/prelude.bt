@@ -792,6 +792,7 @@ os "python" {
     }
 
     fn __fail(place: int, message: int) {
+        __worker_bail()
         poke64(__global(24576 + 4), 1)
         poke64(__global(24576 + 5), __str_concat(place, message))
         __escape(peek64(__global(24576 + 6)))
@@ -802,6 +803,7 @@ fn __die(message: int) { __fail(addr("bt: "), message) }
 fn __stack_overflow() { __die("recursion is too deep") }
 
 fn __fail_index(place: int, i: int, len: int) {
+    __worker_bail()
     m := __str_concat(__str_concat("index ", __str_int(i)), " is out of bounds (length ")
     __fail(place, __str_concat(__str_concat(m, __str_int(len)), ")"))
 }
@@ -926,7 +928,7 @@ fn __random(n: int) -> int {
 
 // A job is [function, context, items, first slice, stride, slice size]. Threads take slices in turn,
 // which spreads uneven work well enough without a shared counter.
-fn __thread_entry(job: int) -> int {
+fn __slices(job: int) -> int {
     f := peek64(job)
     context := peek64(job + 8)
     n := peek64(job + 16)
@@ -954,10 +956,12 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
     }
     size := n / (threads * 8)
     if size < 1 { size = 1 }
-    jobs := __alloc(threads * 56)
+    size_of_job := __job_size()
+    jobs := __alloc(threads * size_of_job)
+    __par_begin(jobs, threads)
     t := 0
     while t < threads {
-        job := jobs + t * 56
+        job := jobs + t * size_of_job
         poke64(job, f)
         poke64(job + 8, context)
         poke64(job + 16, n)
@@ -972,12 +976,23 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
     __thread_entry(jobs)
     t = 1
     while t < threads {
-        job := jobs + t * 56
+        job := jobs + t * size_of_job
         handle := peek64(job + 48)
         // A thread that could not start leaves its share to us.
         if handle == 0 { __thread_entry(job) } else { __os_join(handle) }
         t += 1
     }
+    __par_end(jobs, threads)
+}
+
+// What a job record holds beyond the six words above and the thread handle at +48: a Python
+// module (pyglue.bt) adds the thread's identity, a done flag and an area to escape to.
+os "exe" {
+    fn __job_size() -> int { 56 }
+    fn __par_begin(jobs: int, threads: int) { }
+    fn __par_end(jobs: int, threads: int) { }
+    fn __worker_bail() { }
+    fn __thread_entry(job: int) -> int { __slices(job) }
 }
 
 // ---- operating systems -----------------------------------------------------------------------

@@ -9,3 +9,13 @@ export fn at(i: int) -> int {
 }
 export fn down(n: int) -> int { if n == 0 { 0 } else { 1 + down(n - 1) } }
 export fn stop!() { exit! 3 }
+export fn total(xs: [float]) -> float { sum xs }
+export fn doubled(xs: [int], out: [int]) { for i in 0..len(xs) { out[i] = xs[i] * 2 } }
+export fn shout(s: str) -> str { upper(s) }
+export fn squares(xs: [int]) -> [int] { each x in xs -> x * x }
+export fn grown(xs: [int]) -> int { push(xs, 1)
+    len(xs) }
+export fn inverse(xs: [int]) -> [int] { each x in xs -> 100 / x }
+export fn deep(xs: [int]) -> [int] { each x in xs -> down(x) }
+export fn flags(xs: [bool]) -> [bool] { each x in xs -> not x }
+export fn words(xs: [str]) -> [str] { each w in xs -> upper(w) }

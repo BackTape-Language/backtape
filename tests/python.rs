@@ -48,7 +48,7 @@ fn modules_work() {
     }
     ok(run(&dir, BT, &["build", "fast.bt", "--python"]));
     ok(run(&dir, BT, &["build", "boom.bt", "--python"]));
-    ok(run(&dir, &python, &["check.py", "basics", "errors", "top_level_crash"]));
+    ok(run(&dir, &python, &["check.py", "basics", "errors", "top_level_crash", "data"]));
 
     let module = if cfg!(windows) { "fast.pyd" } else { "fast.abi3.so" };
     let source = std::fs::read_to_string(dir.join("fast.bt")).unwrap();
@@ -67,6 +67,9 @@ fn module_mistakes_are_explained() {
         ("twice.bt", "export fn save() { }\nexport fn save!() { }\n", "would both be 'save'"),
         ("word.bt", "export fn lambda() -> int { 1 }\n", "Python keyword"),
         ("kind.bt", "type P { x: int }\nexport fn get(p: P) -> int { p.x }\n", "cannot take"),
+        ("nested.bt", "export fn n(xs: [[int]]) -> int { len(xs) }\n", "cannot take"),
+        ("gives.bt", "export fn s() -> [[int]] { [[1]] }\n", "cannot give"),
+        ("bytes.bt", "export fn reserve(n: int) -> int { bytes(n) }\n", "cannot use bytes()"),
     ];
     for (file, text, message) in cases {
         std::fs::write(dir.join(file), text).unwrap();
