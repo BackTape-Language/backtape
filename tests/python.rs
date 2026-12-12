@@ -43,11 +43,12 @@ fn ok(output: Output) -> String {
 fn modules_work() {
     let Some(python) = python() else { return };
     let dir = scratch("modules");
-    for file in ["fast.bt", "check.py"] {
+    for file in ["fast.bt", "boom.bt", "check.py"] {
         std::fs::copy(fixtures().join(file), dir.join(file)).unwrap();
     }
     ok(run(&dir, BT, &["build", "fast.bt", "--python"]));
-    ok(run(&dir, &python, &["check.py", "basics"]));
+    ok(run(&dir, BT, &["build", "boom.bt", "--python"]));
+    ok(run(&dir, &python, &["check.py", "basics", "errors", "top_level_crash"]));
 
     let module = if cfg!(windows) { "fast.pyd" } else { "fast.abi3.so" };
     let source = std::fs::read_to_string(dir.join("fast.bt")).unwrap();

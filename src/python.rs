@@ -74,11 +74,14 @@ pub fn exports(prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> 
     Ok(out)
 }
 
-/// BackTape source for the method table and one wrapper per export. The wrappers are runtime code,
-/// so they may call anything, and are compiled like the rest of the runtime.
-pub fn glue(name: &str, exports: &[Export]) -> String {
+/// BackTape source for the method table and, per export, three functions: the one Python calls
+/// (takes the lock), one that turns arguments into BackTape values and the result into a Python
+/// object, and one that runs the program's function on the module's own stack. They are runtime
+/// code, so they may call anything.
+pub fn glue(name: &str, exports: &[Export], stack: i64) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "fn __py_module_name() -> int {{ addr(\"{name}\") + 16 }}");
+    let _ = writeln!(s, "fn __py_stack_size() -> int {{ {} }}", stack + (2 << 20));
     let _ = writeln!(s, "fn __py_methods() -> int {{\n    table := __os_alloc({})", 32 * (exports.len() + 1));
     for (i, e) in exports.iter().enumerate() {
         let _ = writeln!(s, "    __py_method(table, {i}, addr(\"{}\") + 16, __funcptr(\"__py_w{i}\"))", e.py_name);
@@ -88,7 +91,11 @@ pub fn glue(name: &str, exports: &[Export]) -> String {
         let n = e.params.len();
         let _ = writeln!(s, "fn __py_w{i}(self: int, argv: int, nargs: int) -> int {{");
         let _ = writeln!(s, "    if nargs != {n} {{ return __py_count(\"{}\", {n}, nargs) }}", e.py_name);
-        s.push_str("    __enter()\n");
+        s.push_str("    if not __py_lock() { return 0 }\n");
+        let _ = writeln!(s, "    r := __py_outer(__funcptr(\"__py_c{i}\"), argv, 3)");
+        s.push_str("    __py_unlock()\n    r\n}\n");
+
+        let _ = writeln!(s, "fn __py_c{i}(argv: int) -> int {{\n    __enter()");
         for (k, t) in e.params.iter().enumerate() {
             let convert = match t {
                 Ty::Float => "__py_float",
@@ -98,27 +105,53 @@ pub fn glue(name: &str, exports: &[Export]) -> String {
             let _ = writeln!(s, "    a{k} := {convert}(peek64(argv + {}))", 8 * k);
             s.push_str("    if __Py_occurred() != 0 {\n        __leave()\n        return 0\n    }\n");
         }
+        let _ = writeln!(s, "    block := __alloc({})", 8 * (n + 1));
+        for (k, t) in e.params.iter().enumerate() {
+            let word = match t {
+                Ty::Float => format!("bits(a{k})"),
+                Ty::Bool => format!("if a{k} {{ 1 }} else {{ 0 }}"),
+                _ => format!("a{k}"),
+            };
+            let _ = writeln!(s, "    poke64(block + {}, {word})", 8 * k);
+        }
+        let _ = writeln!(s, "    if __py_body(__funcptr(\"__py_b{i}\"), block) {{ return 0 }}");
+        let back = format!("peek64(block + {})", 8 * n);
+        let result = match &e.ret {
+            Ty::Unit => "__py_none()".to_string(),
+            Ty::Float => format!("__Py_from_float(frombits({back}))"),
+            Ty::Bool => format!("__py_from_bool({back} != 0)"),
+            _ => format!("__Py_from_int({back})"),
+        };
+        let _ = writeln!(s, "    __py_set(7, {result})\n    __leave()\n    0\n}}");
+
+        let _ = writeln!(s, "fn __py_b{i}(block: int) -> int {{");
+        for (k, t) in e.params.iter().enumerate() {
+            let word = format!("peek64(block + {})", 8 * k);
+            let value = match t {
+                Ty::Float => format!("frombits({word})"),
+                Ty::Bool => format!("{word} != 0"),
+                _ => word,
+            };
+            let _ = writeln!(s, "    a{k} := {value}");
+        }
         let args: Vec<String> = (0..n).map(|k| format!("a{k}")).collect();
         let call = format!("{}({})", e.name, args.join(", "));
-        let result = match &e.ret {
+        let at = 8 * n;
+        match &e.ret {
             Ty::Unit => {
                 let _ = writeln!(s, "    {call}");
-                "__py_none()".to_string()
             }
             Ty::Float => {
-                let _ = writeln!(s, "    r := {call}");
-                "__Py_from_float(r)".into()
+                let _ = writeln!(s, "    poke64(block + {at}, bits({call}))");
             }
             Ty::Bool => {
-                let _ = writeln!(s, "    r := {call}");
-                "__py_from_bool(r)".into()
+                let _ = writeln!(s, "    r := {call}\n    poke64(block + {at}, if r {{ 1 }} else {{ 0 }})");
             }
             _ => {
-                let _ = writeln!(s, "    r := {call}");
-                "__Py_from_int(r)".into()
+                let _ = writeln!(s, "    poke64(block + {at}, {call})");
             }
-        };
-        let _ = writeln!(s, "    __flush()\n    out := {result}\n    __leave()\n    out\n}}");
+        }
+        s.push_str("    0\n}\n");
     }
     s
 }

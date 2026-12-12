@@ -698,6 +698,7 @@ impl Asm {
                 self.lea_sym(Sym::Bss(*off), rd);
                 self.done(f, *d, rd);
             }
+            Inst::Protect(..) | Inst::Escape(..) => unimplemented!("Python modules for x86-64 come later"),
             Inst::Clone(d, func, arg, stack, ctid) => {
                 // The child finds its function and argument on its own stack.
                 self.into(f, *stack, RAX);

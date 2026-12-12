@@ -218,5 +218,7 @@ fn statement(m: &Module, i: &Inst) -> String {
         Inst::Data(d, off) => format!("v{d} = m + {}", bss + off),
         Inst::Bss(d, off) => format!("v{d} = m + {off}"),
         Inst::Clone(d, ..) => format!("v{d} = -11"),
+        Inst::Protect(d, ..) => format!("v{d} = 1"),
+        Inst::Escape(..) => "exit! 70".to_string(),
     }
 }

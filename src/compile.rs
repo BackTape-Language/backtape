@@ -105,7 +105,7 @@ pub fn front(source: &str, target: Target) -> Result<(Program, Checked), Error> 
 pub fn compile_module(source: &str, file: &Path, target: Target, name: &str) -> Result<Module, Error> {
     // The first pass only finds what the program exports and what types those have.
     let (first, checked) = front(source, target)?;
-    let glue = crate::python::glue(name, &crate::python::exports(&first, &checked)?);
+    let glue = crate::python::glue(name, &crate::python::exports(&first, &checked)?, crate::native::stack_budget(target));
     let mut prog = Program::default();
     let tags = target.module_tags();
     parse(PRELUDE, &mut prog, true, &tags).map_err(|e| e.within("prelude"))?;

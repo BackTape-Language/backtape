@@ -1115,6 +1115,15 @@ impl<'a> Lowerer<'a> {
                 cx.emit(Inst::CallPtr(Some(d), a[0], a[1..].to_vec()));
                 Op::V(d)
             }
+            "__protect" => {
+                let d = cx.reg();
+                cx.emit(Inst::Protect(d, a[0], a[1], a[2], a[3]));
+                Op::V(d)
+            }
+            "__escape" => {
+                cx.emit(Inst::Escape(a[0]));
+                Op::C(0)
+            }
             "__clone" => {
                 let d = cx.reg();
                 cx.emit(Inst::Clone(d, a[0], a[1], a[2], a[3]));

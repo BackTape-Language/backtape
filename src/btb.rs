@@ -216,6 +216,14 @@ impl Writer {
                 tag(self, 12, *d);
                 [f, a, s, c].into_iter().for_each(|o| self.op(*o));
             }
+            Inst::Protect(d, f, a, s, c) => {
+                tag(self, 13, *d);
+                [f, a, s, c].into_iter().for_each(|o| self.op(*o));
+            }
+            Inst::Escape(a) => {
+                self.0.push(14);
+                self.op(*a);
+            }
         }
     }
 
@@ -394,6 +402,8 @@ impl FuncLimits {
             10 => Inst::Data(self.reg(r)?, u32::try_from(r.num()?).ok()?),
             11 => Inst::Bss(self.reg(r)?, u32::try_from(r.num()?).ok()?),
             12 => Inst::Clone(self.reg(r)?, self.op(r)?, self.op(r)?, self.op(r)?, self.op(r)?),
+            13 => Inst::Protect(self.reg(r)?, self.op(r)?, self.op(r)?, self.op(r)?, self.op(r)?),
+            14 => Inst::Escape(self.op(r)?),
             _ => return None,
         })
     }

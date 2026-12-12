@@ -766,19 +766,36 @@ fn __rt_init() {
     poke64(__global(3), __os_isatty(1))
 }
 
-fn __rt_exit(code: int) {
-    __flush()
-    __os_exit(code)
-}
-
 fn __err(s: int) { __write_all(2, s + 16, peek64(s + 8)) }
 
-fn __fail(place: int, message: int) {
-    __flush()
-    __err(place)
-    __err(message)
-    __err("\n")
-    __os_exit(1)
+// A program ends the process; a Python module hands the error to Python (see pyglue.bt).
+os "exe" {
+    fn __rt_exit(code: int) {
+        __flush()
+        __os_exit(code)
+    }
+
+    fn __fail(place: int, message: int) {
+        __flush()
+        __err(place)
+        __err(message)
+        __err("\n")
+        __os_exit(1)
+    }
+}
+
+os "python" {
+    fn __rt_exit(code: int) {
+        poke64(__global(24576 + 4), 2)
+        poke64(__global(24576 + 5), code)
+        __escape(peek64(__global(24576 + 6)))
+    }
+
+    fn __fail(place: int, message: int) {
+        poke64(__global(24576 + 4), 1)
+        poke64(__global(24576 + 5), __str_concat(place, message))
+        __escape(peek64(__global(24576 + 6)))
+    }
 }
 
 fn __die(message: int) { __fail(addr("bt: "), message) }

@@ -1,7 +1,15 @@
 // The Python side of a module build, written in BackTape. `__Py_` names are the CPython C API,
 // from its stable ABI; they are looked up in the running Python when the module is loaded.
 //
-// Memory words from __global(24576): 0 True, 1 False, 2 None, 3 RuntimeError, 4 TypeError.
+// A module's state lives at __global(24576), in words:
+//   0 lock   1 thread holding it   2 stack low   3 stack top   4 error (0 none, 1 error, 2 exit)
+//   5 error text, or exit code   6 where an error escapes to   7 result of the call
+//   8..39 area outside the program   40..71 area inside it
+//   100.. Python objects: True, False, None, RuntimeError, TypeError, SystemExit, ImportError
+//
+// A call takes the lock, then builds arguments with the GIL held (outer area), then lets the
+// program run on the module's own stack with the GIL released (inner area). A failure in the
+// program escapes to whichever area is current, and the call turns it into an exception.
 
 extern "python" "PyImport_ImportModule" fn __Py_import(name: int) -> int
 extern "python" "PyObject_GetAttrString" fn __Py_attr(o: int, name: int) -> int
@@ -12,12 +20,22 @@ extern "python" "PyFloat_AsDouble" fn __Py_to_float(o: int) -> float
 extern "python" "PyFloat_FromDouble" fn __Py_from_float(v: float) -> int
 extern "python" "PyErr_Occurred" fn __Py_occurred() -> int
 extern "python" "PyErr_SetString" fn __Py_set_error(kind: int, text: int)
+extern "python" "PyErr_SetObject" fn __Py_set_object(kind: int, value: int)
 extern "python" "Py_IncRef" fn __Py_incref(o: int)
+extern "python" "Py_DecRef" fn __Py_decref(o: int)
+extern "python" "PyThread_allocate_lock" fn __Py_new_lock() -> int
+extern "python" "PyThread_acquire_lock" fn __Py_acquire(lock: int, wait: int) -> int
+extern "python" "PyThread_release_lock" fn __Py_release(lock: int)
+extern "python" "PyThread_get_thread_ident" fn __Py_thread() -> int
+extern "python" "PyEval_SaveThread" fn __Py_save() -> int
+extern "python" "PyEval_RestoreThread" fn __Py_restore(state: int)
 
-fn __py_get(i: int) -> int { peek64(__global(24576 + i)) }
-fn __py_set(i: int, v: int) { poke64(__global(24576 + i), v) }
+fn __py_slot(i: int) -> int { __global(24576 + i) }
+fn __py_get(i: int) -> int { peek64(__py_slot(i)) }
+fn __py_set(i: int, v: int) { poke64(__py_slot(i), v) }
+fn __py_obj(i: int) -> int { __py_get(100 + i) }
 
-fn __py_raise(kind: int, text: str) { __Py_set_error(__py_get(kind), addr(text) + 16) }
+fn __py_raise(kind: int, text: str) { __Py_set_error(__py_obj(kind), addr(text) + 16) }
 
 fn __py_count(name: str, want: int, got: int) -> int {
     __enter()
@@ -30,21 +48,21 @@ fn __py_int(o: int) -> int { __Py_to_int(o) }
 fn __py_float(o: int) -> float { __Py_to_float(o) }
 
 fn __py_bool(o: int) -> bool {
-    if o == __py_get(0) { return true }
-    if o == __py_get(1) { return false }
+    if o == __py_obj(0) { return true }
+    if o == __py_obj(1) { return false }
     __py_raise(4, "expected a bool")
     false
 }
 
 fn __py_from_bool(b: bool) -> int {
-    r := if b { __py_get(0) } else { __py_get(1) }
+    r := if b { __py_obj(0) } else { __py_obj(1) }
     __Py_incref(r)
     r
 }
 
 fn __py_none() -> int {
-    __Py_incref(__py_get(2))
-    __py_get(2)
+    __Py_incref(__py_obj(2))
+    __py_obj(2)
 }
 
 // One PyMethodDef: name, function, METH_FASTCALL, no docstring.
@@ -54,24 +72,115 @@ fn __py_method(table: int, i: int, name: int, f: int) {
     poke64(table + 32 * i + 16, 128)
 }
 
+// ---- errors ----------------------------------------------------------------------------------
+
+// Raises what the program ended with: its own error (as `kind`, a Python class), or SystemExit.
+fn __py_throw(kind: int) {
+    if __py_get(4) == 2 {
+        v := __Py_from_int(__py_get(5))
+        __Py_set_object(__py_obj(5), v)
+        __Py_decref(v)
+        return
+    }
+    __Py_set_error(__py_obj(kind), __py_get(5) + 16)
+}
+
+// ---- taking turns ----------------------------------------------------------------------------
+
+// Takes the module's lock, letting go of the GIL while waiting. False when Python has the
+// answer already: this thread is in the module and called it again.
+fn __py_lock() -> bool {
+    me := __Py_thread()
+    if __py_get(1) == me {
+        __py_raise(3, "this BackTape module is already running on this thread")
+        return false
+    }
+    if (__Py_acquire(__py_get(0), 0) & 4294967295) == 0 {
+        saved := __Py_save()
+        __Py_acquire(__py_get(0), 1)
+        __Py_restore(saved)
+    }
+    __py_set(1, me)
+    true
+}
+
+fn __py_unlock() {
+    __py_set(1, 0)
+    __Py_release(__py_get(0))
+}
+
+// Runs `func(arg)` where an error can escape to; gives the Python object it left, or 0 with the
+// exception raised. `kind` is the Python class for the program's own errors.
+fn __py_outer(func: int, arg: int, kind: int) -> int {
+    start := __depth()
+    __py_set(4, 0)
+    __py_set(7, 0)
+    __py_set(6, __py_slot(8))
+    __protect(func, arg, 0, __py_slot(8))
+    while __depth() > start { __leave() }
+    __py_set(6, 0)
+    if __py_get(4) != 0 {
+        __py_throw(kind)
+        __flush()
+        return 0
+    }
+    __flush()
+    __py_get(7)
+}
+
+// Runs `func(arg)` on the module's stack with the GIL released. True when it ended in an error.
+fn __py_body(func: int, arg: int) -> bool {
+    saved := __Py_save()
+    __py_set(6, __py_slot(40))
+    poke64(__global(10), __py_get(2) + 1048576)
+    failed := __protect(func, arg, __py_get(3), __py_slot(40))
+    poke64(__global(10), 0)
+    __py_set(6, __py_slot(8))
+    __Py_restore(saved)
+    failed != 0
+}
+
+// ---- loading ---------------------------------------------------------------------------------
+
+fn __py_top(arg: int) -> int {
+    __top_level()
+    0
+}
+
+fn __py_load(arg: int) -> int {
+    __py_body(__funcptr("__py_top"), 0)
+    0
+}
+
 // What Python calls when it loads the file: PyInit_<name>.
 fn __py_init() -> int {
     __rt_init()
     builtins := __Py_import(addr("builtins") + 16)
     if builtins == 0 { return 0 }
-    __py_set(0, __Py_attr(builtins, addr("True") + 16))
-    __py_set(1, __Py_attr(builtins, addr("False") + 16))
-    __py_set(2, __Py_attr(builtins, addr("None") + 16))
-    __py_set(3, __Py_attr(builtins, addr("RuntimeError") + 16))
-    __py_set(4, __Py_attr(builtins, addr("TypeError") + 16))
+    __py_set(100, __Py_attr(builtins, addr("True") + 16))
+    __py_set(101, __Py_attr(builtins, addr("False") + 16))
+    __py_set(102, __Py_attr(builtins, addr("None") + 16))
+    __py_set(103, __Py_attr(builtins, addr("RuntimeError") + 16))
+    __py_set(104, __Py_attr(builtins, addr("TypeError") + 16))
+    __py_set(105, __Py_attr(builtins, addr("SystemExit") + 16))
+    __py_set(106, __Py_attr(builtins, addr("ImportError") + 16))
+    __py_set(0, __Py_new_lock())
+    size := __py_stack_size()
+    low := __os_alloc(size)
+    if low == 0 {
+        __py_raise(3, "out of memory")
+        return 0
+    }
+    __py_set(2, low)
+    __py_set(3, (low + size) & ~15)
+    // The program's own top-level code runs now, the way a program's does when it starts.
+    __py_outer(__funcptr("__py_load"), 0, 6)
+    if __py_get(4) != 0 { return 0 }
     // PyModuleDef: reference count 1, name at 40, size -1 at 56, methods at 64.
     def := __os_alloc(104)
     poke64(def, 1)
     poke64(def + 40, __py_module_name())
     poke64(def + 56, -1)
     poke64(def + 64, __py_methods())
-    m := __Py_module(def, 3)
-    if m == 0 { return 0 }
-    __top_level()
-    m
+    __Py_module(def, 3)
 }

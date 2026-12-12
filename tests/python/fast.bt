@@ -3,3 +3,9 @@ export fn half(x: float) -> float { x / 2.0 }
 export fn flip(x: bool) -> bool { not x }
 export fn quiet!() { print! "from BackTape" }
 fn hidden() -> int { 1 }
+export fn at(i: int) -> int {
+    v := [1, 2, 3]
+    v[i]
+}
+export fn down(n: int) -> int { if n == 0 { 0 } else { 1 + down(n - 1) } }
+export fn stop!() { exit! 3 }
