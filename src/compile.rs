@@ -66,16 +66,20 @@ impl Target {
             Target::Vm => &["vm", "exe"],
             Target::MacArm => &["macos", "macos-arm64", "exe"],
             Target::MacX64 => &["macos", "macos-x64", "exe"],
-            Target::LinuxX64 => &["linux-x64", "exe"],
-            Target::LinuxArm => &["linux-arm64", "exe"],
+            Target::LinuxX64 => &["linux-x64", "linux-exe", "exe"],
+            Target::LinuxArm => &["linux-arm64", "linux-exe", "exe"],
             Target::WindowsX64 => &["windows", "exe"],
         }
     }
 
     /// The same for a Python module: no executable runtime, and no Metal.
     fn module_tags(self) -> Vec<&'static str> {
-        let mut tags: Vec<&str> = self.tags().iter().copied().filter(|t| !matches!(*t, "exe" | "macos-arm64")).collect();
+        let mut tags: Vec<&str> =
+            self.tags().iter().copied().filter(|t| !matches!(*t, "exe" | "linux-exe" | "macos-arm64")).collect();
         tags.push("python");
+        if matches!(self, Target::LinuxX64 | Target::LinuxArm) {
+            tags.push("linux-python");
+        }
         tags
     }
 }

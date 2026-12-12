@@ -1255,7 +1255,10 @@ os "linux-x64" "linux-arm64" {
         poke64(__global(8), n)
         n
     }
-    // The handle is a word the kernel clears when the thread ends.
+}
+
+// Programs start threads themselves. The handle is a word the kernel clears when the thread ends.
+os "linux-exe" {
     fn __os_spawn(f: int, arg: int, slot: int) -> int {
         stack := peek64(__global(64 + slot))
         if stack == 0 {
@@ -1275,6 +1278,24 @@ os "linux-x64" "linux-arm64" {
             syscall!(__nr_futex(), handle, 0, v, 0, 0, 0)
         }
     }
+}
+
+// A module's threads must be known to the C library Python runs on, so they come from it.
+os "linux-python" {
+    extern "python" "pthread_create" fn __c_thread(out: int, attr: int, f: int, arg: int) -> int
+    extern "python" "pthread_join" fn __c_join(thread: int, out: int) -> int
+    extern "python" "pthread_attr_init" fn __c_attr_init(attributes: int) -> int
+    extern "python" "pthread_attr_setstacksize" fn __c_attr_stack(attributes: int, size: int) -> int
+
+    fn __os_spawn(f: int, arg: int, slot: int) -> int {
+        out := __alloc(8)
+        attributes := __alloc(64)
+        __c_attr_init(attributes)
+        __c_attr_stack(attributes, 16777216)
+        if (__c_thread(out, attributes, f, arg) & 4294967295) != 0 { return 0 }
+        peek64(out)
+    }
+    fn __os_join(handle: int) { __c_join(handle, 0) }
 }
 
 os "windows" {

@@ -117,6 +117,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
     let fixup = if arm { arm64::relocate } else { x64::relocate };
     match target {
         Target::MacArm | Target::MacX64 => Ok(macho::write_library(&mut code, &module, arm, fixup)),
+        Target::LinuxX64 | Target::LinuxArm => Ok(elf::write_library(&mut code, &module, arm, fixup)),
         other => Err(format!("Python modules are not built for {} yet", other.name())),
     }
 }
