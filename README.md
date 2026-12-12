@@ -75,6 +75,7 @@ bt decompile hello           # the source, back again
 | Any function might touch the disk or network | Names ending in `!` do I/O. Nothing else can |
 | Memory is a GC or a borrow checker | `[< ... >]`: everything made inside is freed at the end |
 | Release crashes say `Segmentation fault` | `crash.bt:4: index 3 is out of bounds (length 3)` |
+| Making Python fast means a C extension and a build chain | `bt build --python` makes the extension module directly |
 
 ## The language
 
@@ -162,6 +163,45 @@ bt shader FILE             print the WGSL for each 'gpu each' loop
 - One thing is left out of the running program: a handler for Ctrl+T. The translated file says so.
 
 No tool can turn every executable back into good source. BackTape does not pretend to.
+
+## Call it from Python
+
+Mark a function `export` and build with `--python`. The result is a real Python extension module, with
+no binding code, no Python headers and no C compiler:
+
+```
+// speed.bt
+export fn total(xs: [float]) -> float { sum xs }
+export fn shout(s: str) -> str { upper(s) }
+```
+
+```sh
+bt build speed.bt --python           # speed.abi3.so (speed.pyd on Windows)
+python3 -c "import speed, array; print(speed.total(array.array('d', [1, 2, 3.5])))"
+```
+
+| In BackTape | In Python |
+|---|---|
+| `int`, `float`, `bool`, `str` | `int`, `float`, `bool`, `str` |
+| `[int]`, `[float]` | a list, or any `array`, `memoryview` or NumPy array of 64-bit ints or doubles |
+| `[bool]`, `[str]` | a list |
+
+- **Arrays are not copied.** The function reads and writes the caller's memory, so an `array` or NumPy
+  array you pass in is changed in place. A plain list is copied in and never changed.
+- **Mistakes are Python exceptions.** A wrong type or argument count is a `TypeError`; a crash such as
+  `index 3 is out of bounds (length 3)` is a `RuntimeError` with that text; `exit! 3` is
+  `SystemExit(3)`. The module stays usable afterwards.
+- **One call at a time per module.** Other threads wait for their turn, with Python's lock released.
+  Inside a call, `each` still uses every core.
+- **Output goes to file descriptor 1**, not to `sys.stdout`, so it can come out ahead of Python's
+  own buffered output.
+- Records, maps and lists of lists cannot cross, and `bytes()` is refused: `bt` says so when it builds.
+- Needs Python 3.11 or newer. `bt decompile speed.abi3.so` gives the source back.
+- `--target` builds for other systems, as for programs.
+
+Measured on the same Apple M5 (Python 3.15; `benches/python.py`): a call to `add(1, 2)` takes 42 ns, and
+the same function through `ctypes` takes 163 ns. Summing 10 million floats in an `array` takes 5.0 ms,
+against 63.6 ms for Python's `sum`.
 
 ## Speed and size
 

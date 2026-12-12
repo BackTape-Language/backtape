@@ -96,7 +96,24 @@ measured.
 
 ## Not in v1
 
-Maps, closures, generics for user functions, a package manager, GPU outside macOS, Windows arm64.
+Maps, closures, generics for user functions, a package manager, GPU outside macOS, Windows arm64. (Python modules came in v2; see below.)
+
+## Python modules (v2)
+
+`bt build FILE --python` writes a CPython extension module (`NAME.abi3.so`, `NAME.pyd`): a Mach-O
+bundle, ELF shared object or PE DLL that exports `PyInit_NAME` and imports the stable ABI by name, so
+one file loads in every Python from 3.11. The BackTape runtime is the same code as in a program; what
+changes is who owns the process:
+
+- The module has its own stack and state (`pyglue.bt`), and one call runs at a time: a lock, taken
+  with the GIL released, and released again when the call ends.
+- A crash cannot exit the process. `__protect`/`__escape` save and restore the callee-saved registers,
+  so a failure inside a call goes back to the entry point, which turns the message into an exception.
+- Arrays are borrowed through the buffer protocol and released when the call ends, normally or not.
+- `each` threads come from `pthread_create` where the C library must know them; a worker that fails
+  escapes to its own area, and the caller finishes its work and reports it.
+
+Spec: `docs/superpowers/specs/2026-12-11-python-extension-design.md`.
 
 ## Approaches considered
 
