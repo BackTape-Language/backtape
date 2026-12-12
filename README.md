@@ -183,11 +183,11 @@ python3 -c "import speed, array; print(speed.total(array.array('d', [1, 2, 3.5])
 | In BackTape | In Python |
 |---|---|
 | `int`, `float`, `bool`, `str` | `int`, `float`, `bool`, `str` |
-| `[int]`, `[float]` | a list, or any `array`, `memoryview` or NumPy array of 64-bit ints or doubles |
+| `[int]`, `[float]` | a list, or an `array` or `memoryview` of 64-bit ints or doubles |
 | `[bool]`, `[str]` | a list |
 
-- **Arrays are not copied.** The function reads and writes the caller's memory, so an `array` or NumPy
-  array you pass in is changed in place. A plain list is copied in and never changed.
+- **Arrays are not copied.** The function reads and writes the caller's memory, so an `array` or `memoryview`
+  you pass in is changed in place. A plain list is copied in and never changed.
 - **Mistakes are Python exceptions.** A wrong type or argument count is a `TypeError`; a crash such as
   `index 3 is out of bounds (length 3)` is a `RuntimeError` with that text; `exit! 3` is
   `SystemExit(3)`. The module stays usable afterwards.
