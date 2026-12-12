@@ -5,6 +5,9 @@ use crate::ir::*;
 
 /// The BSS slot holding the lowest stack address the main thread may recurse to.
 pub const STACK_FLOOR: u32 = 10 * 8;
+/// Where a Python module keeps the low end of its own stack (word 2 of its state, after the 24576
+/// words the runtime uses). Windows wants it in the thread block while code runs on that stack.
+pub const MODULE_STACK_LOW: u32 = (24576 + 2) * 8;
 
 /// How far below its starting point the main stack may grow.
 pub fn stack_budget(target: Target) -> i64 {

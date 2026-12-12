@@ -105,6 +105,24 @@ def data():
     short.append(1)
 
 
+def two_modules():
+    # Two modules in one process, called in turn thousands of times: whatever one call leaves
+    # behind (a register, a stack bound) must not reach the interpreter or the other module.
+    import other
+
+    assert other.one() == 1
+    keep = [str(i) for i in range(50)]
+    total = 0
+    for i in range(10_000):
+        total += fast.add(i, 1) if i % 3 else other.one()
+        if i % 7 == 0:
+            assert fast.shout("ab") == "AB"
+        if i % 11 == 0:
+            raises(RuntimeError, lambda: fast.inverse([0]))
+    assert total == sum(i + 1 if i % 3 else 1 for i in range(10_000))
+    assert keep == [str(i) for i in range(50)]
+
+
 if __name__ == "__main__":
     for group in sys.argv[1:]:
         globals()[group]()

@@ -59,6 +59,10 @@ const WIN: Abi = Abi {
     shadow: 32,
 };
 
+/// Thread block fields describing the stack: where it starts, where it ends, and where it was
+/// allocated from.
+const TEB_STACK: [u32; 3] = [0x08, 0x10, 0x1478];
+
 struct Asm {
     text: Vec<u8>,
     relocs: Vec<Reloc>,
@@ -761,6 +765,17 @@ impl Asm {
     /// this stack), r11 the area.
     /// Gives 0 in rax when the function returns and 1 when `escape` ran.
     fn protect(&mut self) {
+        let windows = self.abi.shadow != 0;
+        if windows {
+            // Windows checks the stack pointer against the thread block's idea of the stack, in its
+            // own functions and in exception handling: keep that idea, to put it back afterwards.
+            for field in TEB_STACK {
+                self.bytes(&[0x65, 0x4C, 0x8B, 0x04, 0x25]); // mov r8, gs:[field]
+                self.bytes(&field.to_le_bytes());
+                self.bytes(&[0x41, 0x50]); // push r8
+            }
+            self.mov(R8, RDX); // not 0 when about to switch stacks
+        }
         self.bytes(&[0x48, 0x85, 0xD2]); // test rdx, rdx
         self.bytes(&[0x75, 3]); // jnz past the next
         self.mov(RDX, RSP);
@@ -775,12 +790,33 @@ impl Asm {
         self.rm(true, &[0x89], R10, R11, 8);
         self.area_registers(false);
         self.mov(RSP, RDX);
+        if windows {
+            self.bytes(&[0x4D, 0x85, 0xC0]); // test r8, r8
+            self.bytes(&[0x74, 0]); // jz past the new stack's description
+            let skip = self.text.len();
+            self.bytes(&[0x65, 0x4C, 0x89, 0x04, 0x25]); // mov gs:[top], r8
+            self.bytes(&TEB_STACK[0].to_le_bytes());
+            self.lea_sym(Sym::Bss(MODULE_STACK_LOW), R9);
+            self.rm(true, &[0x8B], R9, R9, 0);
+            for field in &TEB_STACK[1..] {
+                self.bytes(&[0x65, 0x4C, 0x89, 0x0C, 0x25]); // mov gs:[low], r9
+                self.bytes(&field.to_le_bytes());
+            }
+            self.text[skip - 1] = (self.text.len() - skip) as u8;
+        }
         self.bytes(&[0xFF, 0xD0]); // call rax
         self.rm(true, &[0x8B], RSP, RSP, self.abi.shadow as i32);
         self.imm(RAX, 0);
         self.bytes(&[0xEB, 5]); // jmp past resume
         self.land(resume);
         self.imm(RAX, 1);
+        if windows {
+            for field in TEB_STACK.iter().rev() {
+                self.bytes(&[0x41, 0x58]); // pop r8
+                self.bytes(&[0x65, 0x4C, 0x89, 0x04, 0x25]); // mov gs:[field], r8
+                self.bytes(&field.to_le_bytes());
+            }
+        }
     }
 
     /// `Escape`: r11 holds the area.

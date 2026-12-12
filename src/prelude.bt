@@ -1353,11 +1353,14 @@ os "windows" {
         poke64(__global(8), n)
         n
     }
-    fn __os_spawn(f: int, arg: int, slot: int) -> int { __w_thread(0, 0, f, arg, 0, 0) }
     fn __os_join(handle: int) {
         __w_wait(handle, 4294967295)
         __w_close(handle)
     }
+}
+
+os "windows-exe" {
+    fn __os_spawn(f: int, arg: int, slot: int) -> int { __w_thread(0, 0, f, arg, 0, 0) }
     // Splits the command line on spaces, keeping quoted parts together; the program name is dropped.
     fn __args() -> int {
         s := __w_command()
@@ -1401,4 +1404,11 @@ os "windows" {
         }
         out
     }
+}
+
+// A module is not a program: it has no command line of its own, and its threads get 16 MB stacks
+// as on the other systems rather than whatever the Python executable asks for.
+os "windows-python" {
+    fn __os_spawn(f: int, arg: int, slot: int) -> int { __w_thread(0, 16777216, f, arg, 0, 0) }
+    fn __args() -> int { __list_new(4) }
 }

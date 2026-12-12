@@ -43,19 +43,19 @@ fn ok(output: Output) -> String {
 /// `launcher` in front of the Python command.
 fn check_modules(name: &str, python: &str, target: Option<&str>, launcher: &[&str]) {
     let dir = scratch(name);
-    for file in ["fast.bt", "boom.bt", "check.py"] {
+    for file in ["fast.bt", "boom.bt", "other.bt", "check.py"] {
         std::fs::copy(fixtures().join(file), dir.join(file)).unwrap();
     }
     let mut build = vec!["build", "", "--python"];
     if let Some(target) = target {
         build.extend(["--target", target]);
     }
-    for file in ["fast.bt", "boom.bt"] {
+    for file in ["fast.bt", "boom.bt", "other.bt"] {
         build[1] = file;
         ok(run(&dir, BT, &build));
     }
     let mut command: Vec<&str> = launcher.to_vec();
-    command.extend([python, "check.py", "basics", "errors", "top_level_crash", "data"]);
+    command.extend([python, "check.py", "basics", "errors", "top_level_crash", "data", "two_modules"]);
     ok(run(&dir, command[0], &command[1..]));
 
     let module = if target == Some("windows-x64") || cfg!(windows) && target.is_none() { "fast.pyd" } else { "fast.abi3.so" };

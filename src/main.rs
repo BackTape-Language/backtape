@@ -118,6 +118,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
     match target {
         Target::MacArm | Target::MacX64 => Ok(macho::write_library(&mut code, &module, arm, fixup)),
         Target::LinuxX64 | Target::LinuxArm => Ok(elf::write_library(&mut code, &module, arm, fixup)),
+        Target::WindowsX64 => Ok(pe::write_library(&mut code, &module, fixup)),
         other => Err(format!("Python modules are not built for {} yet", other.name())),
     }
 }

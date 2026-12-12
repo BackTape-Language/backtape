@@ -40,6 +40,15 @@ extern "python" "PyList_SetItem" fn __Py_list_set(l: int, i: int, v: int) -> int
 extern "python" "PyObject_GetBuffer" fn __Py_get_buffer(o: int, view: int, flags: int) -> int
 extern "python" "PyBuffer_Release" fn __Py_release_buffer(view: int)
 
+// The calling thread, as one word. Windows gives a 32-bit number and leaves the rest of the register
+// as it was.
+os "windows" {
+    fn __py_me() -> int { __Py_thread() & 4294967295 }
+}
+os "macos" "linux-x64" "linux-arm64" {
+    fn __py_me() -> int { __Py_thread() }
+}
+
 fn __py_slot(i: int) -> int { __global(24576 + i) }
 fn __py_get(i: int) -> int { peek64(__py_slot(i)) }
 fn __py_set(i: int, v: int) { poke64(__py_slot(i), v) }
@@ -100,7 +109,7 @@ fn __py_throw(kind: int) {
 // Takes the module's lock, letting go of the GIL while waiting. False when Python has the
 // answer already: this thread is in the module and called it again.
 fn __py_lock() -> bool {
-    me := __Py_thread()
+    me := __py_me()
     if __py_get(1) == me {
         __py_raise(3, "this BackTape module is already running on this thread")
         return false
@@ -366,7 +375,7 @@ fn __par_begin(jobs: int, threads: int) {
 fn __job_here() -> int {
     n := __py_get(73)
     if n == 0 { return 0 }
-    me := __Py_thread()
+    me := __py_me()
     jobs := __py_get(72)
     t := 0
     while t < n {
@@ -384,7 +393,7 @@ fn __worker_bail() {
 }
 
 fn __thread_entry(job: int) -> int {
-    poke64(job + 56, __Py_thread())
+    poke64(job + 56, __py_me())
     if __protect(__funcptr("__slices"), job, 0, job + 80) == 0 { poke64(job + 64, 1) }
     0
 }
