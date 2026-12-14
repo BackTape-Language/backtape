@@ -27,6 +27,8 @@ pub enum TyExpr {
     Name(String, u32),
     List(Box<TyExpr>),
     Map(Box<TyExpr>, Box<TyExpr>),
+    /// `Pair<int, str>`: a generic type and what its parameters stand for.
+    Apply(String, Vec<TyExpr>, u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,6 +164,8 @@ pub struct Record {
     pub name: String,
     pub fields: Vec<(String, TyExpr)>,
     pub line: u32,
+    /// `type Pair<A, B>`: the checker makes one record for each set of types it is used with.
+    pub generics: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone)]

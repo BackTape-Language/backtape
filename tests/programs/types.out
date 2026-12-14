@@ -1,0 +1,8 @@
+Pair { first: 1, second: "one" }
+Pair { first: "one", second: 1 }
+4 Stack { items: [3, 4] }
+3
+Grid { rows: [Stack { items: ["a"] }, Stack { items: ["b"] }] }
+Stack { items: [Stack { items: [9] }, Stack { items: [] }] }
+{"a": Pair { first: 1, second: 2 }}
+Pair { first: [Stack { items: [1.5] }], second: true }

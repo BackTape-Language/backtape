@@ -426,7 +426,8 @@ impl<'a> Lowerer<'a> {
             Ty::Rec(r) => {
                 let rec = &self.checked.records[*r];
                 // Printed without the module's name, as it is written inside the module.
-                let rname = rec.name.rsplit('.').next().unwrap_or_default().to_string();
+                let base = rec.name.split('<').next().unwrap_or_default();
+                let rname = base.rsplit('.').next().unwrap_or_default().to_string();
                 let fields = rec.fields.clone();
                 let mut src = format!("{head} out := \"{rname} \\{{ \"\n");
                 for (i, (f, t)) in fields.iter().enumerate() {

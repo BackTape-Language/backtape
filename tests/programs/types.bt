@@ -1,0 +1,39 @@
+// generic record types
+type Pair<A, B> { first: A, second: B }
+type Stack<T> { items: [T] }
+type Node<T> { value: T, kids: [Node<T>] }
+type Grid<T> { rows: [Stack<T>] }
+
+fn push_on<T>(s: Stack<T>, x: T) { push(s.items, x) }
+fn top<T>(s: Stack<T>) -> T { s.items[len(s.items) - 1] }
+fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> { Pair { first: p.second, second: p.first } }
+fn wrap<T>(x: T) -> Stack<T> { Stack { items: [x] } }
+
+fn total(n: Node<int>) -> int {
+    t := n.value
+    for k in n.kids { t += total(k) }
+    t
+}
+
+p := Pair { first: 1, second: "one" }
+print! p
+print! swap(p)
+s: Stack<int> := Stack { items: [] }
+push_on(s, 3)
+s.push_on(4)
+print! top(s), s
+leaf: Node<int> := Node { value: 2, kids: [] }
+print! total(Node { value: 1, kids: [leaf] })
+print! Grid { rows: [wrap("a"), wrap("b")] }
+// copied out of a rewind block, several types deep
+deep := [<
+    t: Stack<Stack<int>> := Stack { items: [] }
+    push_on(t, wrap(9))
+    push_on(t, Stack { items: [] })
+    t
+>]
+print! deep
+m: {str: Pair<int, int>} := {"a": Pair { first: 1, second: 2 }}
+print! m
+k := $ Pair { first: [wrap(1.5)], second: true }
+print! k

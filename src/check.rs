@@ -7,6 +7,9 @@ use std::collections::{HashMap, HashSet};
 pub struct RecInfo {
     pub name: String,
     pub fields: Vec<(String, Ty)>,
+    /// For a copy of a generic type: its name and what its parameters stand for.
+    base: String,
+    args: Vec<Ty>,
 }
 
 pub struct Sig {
@@ -34,7 +37,7 @@ struct Var {
 }
 
 struct Checker<'a> {
-    records: &'a [RecInfo],
+    types: Types,
     sigs: HashMap<String, Sig>,
     /// Generic functions, never checked themselves: only the copies made for real types are.
     templates: &'a HashMap<String, Func>,
@@ -82,33 +85,114 @@ pub fn type_name(t: &Ty, records: &[RecInfo]) -> String {
     }
 }
 
-fn resolve(t: &TyExpr, names: &HashMap<String, usize>, bound: &HashMap<String, Ty>) -> R<Ty> {
-    Ok(match t {
-        TyExpr::List(t) => Ty::List(Box::new(resolve(t, names, bound)?)),
-        TyExpr::Map(k, v) => {
-            let key = resolve(k, names, bound)?;
-            if !matches!(key, Ty::Int | Ty::Str) {
-                return err_at(line_of(k), "a map key is int or str");
+/// Every record type there is: the declared ones, and the copies of generic ones made so far.
+#[derive(Default)]
+struct Types {
+    records: Vec<RecInfo>,
+    names: HashMap<String, usize>,
+    templates: HashMap<String, Record>,
+}
+
+/// A program that makes this many copies of its generic types is making them without end.
+const MAX_COPIES: usize = 1000;
+
+impl Types {
+    fn resolve(&mut self, t: &TyExpr, bound: &HashMap<String, Ty>) -> R<Ty> {
+        Ok(match t {
+            TyExpr::List(t) => Ty::List(Box::new(self.resolve(t, bound)?)),
+            TyExpr::Map(k, v) => {
+                let key = self.resolve(k, bound)?;
+                if !matches!(key, Ty::Int | Ty::Str) {
+                    return err_at(line_of(k), "a map key is int or str");
+                }
+                Ty::Map(Box::new(key), Box::new(self.resolve(v, bound)?))
             }
-            Ty::Map(Box::new(key), Box::new(resolve(v, names, bound)?))
-        }
-        TyExpr::Name(n, _) if bound.contains_key(n) => bound[n].clone(),
-        TyExpr::Name(n, line) => match n.as_str() {
-            "int" => Ty::Int,
-            "float" => Ty::Float,
-            "bool" => Ty::Bool,
-            "str" => Ty::Str,
-            _ => match names.get(n) {
-                Some(i) => Ty::Rec(*i),
-                None => return err_at(*line, format!("unknown type '{n}'")),
+            TyExpr::Name(n, _) if bound.contains_key(n) => bound[n].clone(),
+            TyExpr::Name(n, line) => match n.as_str() {
+                "int" => Ty::Int,
+                "float" => Ty::Float,
+                "bool" => Ty::Bool,
+                "str" => Ty::Str,
+                _ => match self.names.get(n) {
+                    Some(i) => Ty::Rec(*i),
+                    None if self.templates.contains_key(n) => {
+                        return err_at(*line, format!("'{n}' needs its types: {n}<...>"));
+                    }
+                    None => return err_at(*line, format!("unknown type '{n}'")),
+                },
             },
-        },
-    })
+            TyExpr::Apply(n, args, line) => {
+                if !self.templates.contains_key(n) {
+                    let plain = self.names.contains_key(n) || matches!(n.as_str(), "int" | "float" | "bool" | "str");
+                    return err_at(*line, if plain { format!("'{n}' takes no types") } else { format!("unknown type '{n}'") });
+                }
+                let args = args.iter().map(|a| self.resolve(a, bound)).collect::<R<Vec<_>>>()?;
+                Ty::Rec(self.instance(n, args, *line)?)
+            }
+        })
+    }
+
+    /// The record for a generic type with these types, made the first time it is asked for.
+    fn instance(&mut self, base: &str, args: Vec<Ty>, line: u32) -> R<usize> {
+        let template = self.templates[base].clone();
+        if template.generics.len() != args.len() {
+            let s = if template.generics.len() == 1 { "" } else { "s" };
+            return err_at(line, format!("'{base}' takes {} type{s}, given {}", template.generics.len(), args.len()));
+        }
+        let shown: Vec<String> = args.iter().map(|a| type_name(a, &self.records)).collect();
+        let name = format!("{base}<{}>", shown.join(", "));
+        if let Some(i) = self.names.get(&name) {
+            return Ok(*i);
+        }
+        if args.iter().any(|a| nesting(a, &self.records) > 16) || self.records.len() > MAX_COPIES {
+            return err_at(line, format!("'{base}' keeps making new types: each one asks for a deeper one"));
+        }
+        // It has its number before its fields do: a type may hold a list of itself.
+        let i = self.records.len();
+        let bound = template.generics.iter().cloned().zip(args.iter().cloned()).collect();
+        self.names.insert(name.clone(), i);
+        self.records.push(RecInfo { name, fields: Vec::new(), base: base.to_string(), args });
+        self.records[i].fields = self.fields(&template, &bound)?;
+        Ok(i)
+    }
+
+    fn fields(&mut self, r: &Record, bound: &HashMap<String, Ty>) -> R<Vec<(String, Ty)>> {
+        let mut fields = Vec::new();
+        for (f, t) in &r.fields {
+            fields.push((f.clone(), self.resolve(t, bound)?));
+        }
+        Ok(fields)
+    }
+
+    /// Matches a written type against a value's type, binding type parameters.
+    fn unify(&mut self, want: &TyExpr, got: &Ty, generics: &[String], bound: &mut HashMap<String, Ty>) -> R<bool> {
+        Ok(match (want, got) {
+            (TyExpr::Name(n, _), _) if generics.contains(n) => *bound.entry(n.clone()).or_insert_with(|| got.clone()) == *got,
+            (TyExpr::Name(..), _) => self.resolve(want, bound)? == *got,
+            (TyExpr::List(w), Ty::List(g)) => self.unify(w, g, generics, bound)?,
+            (TyExpr::Map(k, v), Ty::Map(gk, gv)) => {
+                self.unify(k, gk, generics, bound)? && self.unify(v, gv, generics, bound)?
+            }
+            (TyExpr::Apply(n, args, _), Ty::Rec(i)) => {
+                let rec = &self.records[*i];
+                if rec.base != *n || rec.args.len() != args.len() {
+                    return Ok(false);
+                }
+                for (w, g) in args.iter().zip(rec.args.clone()) {
+                    if !self.unify(w, &g, generics, bound)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            _ => false,
+        })
+    }
 }
 
 fn line_of(t: &TyExpr) -> u32 {
     match t {
-        TyExpr::Name(_, line) => *line,
+        TyExpr::Name(_, line) | TyExpr::Apply(_, _, line) => *line,
         TyExpr::List(t) | TyExpr::Map(t, _) => line_of(t),
     }
 }
@@ -119,6 +203,7 @@ fn written(t: &TyExpr) -> String {
         TyExpr::List(t) => format!("[{}]", written(t)),
         TyExpr::Map(k, v) => format!("{{{}: {}}}", written(k), written(v)),
         TyExpr::Name(n, _) => n.clone(),
+        TyExpr::Apply(n, args, _) => format!("{n}<{}>", args.iter().map(written).collect::<Vec<_>>().join(", ")),
     }
 }
 
@@ -127,35 +212,20 @@ fn mentions(t: &TyExpr, name: &str) -> bool {
         TyExpr::List(t) => mentions(t, name),
         TyExpr::Map(k, v) => mentions(k, name) || mentions(v, name),
         TyExpr::Name(n, _) => n == name,
+        TyExpr::Apply(_, args, _) => args.iter().any(|a| mentions(a, name)),
     }
 }
 
-/// How many lists deep a type goes.
-fn nesting(t: &Ty) -> u32 {
+/// How many lists, maps and generic types deep a type goes.
+fn nesting(t: &Ty, records: &[RecInfo]) -> u32 {
     match t {
-        Ty::List(t) => 1 + nesting(t),
-        Ty::Map(_, v) => 1 + nesting(v),
+        Ty::List(t) => 1 + nesting(t, records),
+        Ty::Map(_, v) => 1 + nesting(v, records),
+        Ty::Rec(i) if !records[*i].args.is_empty() => {
+            1 + records[*i].args.iter().map(|a| nesting(a, records)).max().unwrap_or(0)
+        }
         _ => 0,
     }
-}
-
-/// Matches a parameter's written type against a value's type, binding type parameters.
-fn unify(
-    want: &TyExpr,
-    got: &Ty,
-    generics: &[String],
-    names: &HashMap<String, usize>,
-    bound: &mut HashMap<String, Ty>,
-) -> R<bool> {
-    Ok(match (want, got) {
-        (TyExpr::Name(n, _), _) if generics.contains(n) => *bound.entry(n.clone()).or_insert_with(|| got.clone()) == *got,
-        (TyExpr::Name(..), _) => resolve(want, names, bound)? == *got,
-        (TyExpr::List(w), Ty::List(g)) => unify(w, g, generics, names, bound)?,
-        (TyExpr::Map(k, v), Ty::Map(gk, gv)) => {
-            unify(k, gk, generics, names, bound)? && unify(v, gv, generics, names, bound)?
-        }
-        _ => false,
-    })
 }
 
 fn is_const_expr(e: &Expr) -> bool {
@@ -163,22 +233,38 @@ fn is_const_expr(e: &Expr) -> bool {
 }
 
 pub fn check(prog: &mut Program) -> R<Checked> {
-    let mut names = HashMap::new();
-    for (i, r) in prog.records.iter().enumerate() {
-        if names.insert(r.name.clone(), i).is_some() {
+    // Every name first, so that types can mention each other in any order.
+    let mut types = Types::default();
+    for r in &prog.records {
+        if types.names.contains_key(&r.name) || types.templates.contains_key(&r.name) {
             return err_at(r.line, format!("type '{}' is defined twice", r.name));
         }
-    }
-    let mut records = Vec::new();
-    for r in &prog.records {
-        let mut fields = Vec::new();
-        for (f, t) in &r.fields {
-            if fields.iter().any(|(n, _)| n == f) {
+        for (i, (f, _)) in r.fields.iter().enumerate() {
+            if r.fields[..i].iter().any(|(n, _)| n == f) {
                 return err_at(r.line, format!("field '{f}' appears twice in '{}'", r.name));
             }
-            fields.push((f.clone(), resolve(t, &names, &HashMap::new())?));
         }
-        records.push(RecInfo { name: r.name.clone(), fields });
+        if r.generics.is_empty() {
+            types.names.insert(r.name.clone(), types.records.len());
+            types.records.push(RecInfo { name: r.name.clone(), fields: Vec::new(), base: String::new(), args: Vec::new() });
+        } else {
+            types.templates.insert(r.name.clone(), r.clone());
+        }
+    }
+    for r in prog.records.iter().filter(|r| !r.generics.is_empty()) {
+        for (i, t) in r.generics.iter().enumerate() {
+            if r.generics[..i].contains(t) || types.names.contains_key(t) || types.templates.contains_key(t) {
+                return err_at(r.line, format!("'{t}' is already a type here"));
+            }
+            if !r.fields.iter().any(|f| mentions(&f.1, t)) {
+                return err_at(r.line, format!("cannot tell what '{t}' is: no field uses it"));
+            }
+        }
+    }
+    for r in prog.records.iter().filter(|r| r.generics.is_empty()) {
+        let fields = types.fields(r, &HashMap::new())?;
+        let i = types.names[&r.name];
+        types.records[i].fields = fields;
     }
 
     let ordered = order_consts(std::mem::take(&mut prog.module_consts), &prog.funcs);
@@ -193,7 +279,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
             return err_at(f.line, "a generic function cannot be exported: Python needs one set of types");
         }
         for (i, t) in f.generics.iter().enumerate() {
-            if f.generics[..i].contains(t) || names.contains_key(t) {
+            if f.generics[..i].contains(t) || types.names.contains_key(t) || types.templates.contains_key(t) {
                 return err_at(f.line, format!("'{t}' is already a type here"));
             }
             if !f.params.iter().any(|p| mentions(&p.1, t)) {
@@ -209,9 +295,9 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     let mut sigs = HashMap::new();
     for f in &prog.funcs {
         let none = HashMap::new();
-        let params = f.params.iter().map(|(_, t)| resolve(t, &names, &none)).collect::<R<Vec<_>>>()?;
+        let params = f.params.iter().map(|(_, t)| types.resolve(t, &none)).collect::<R<Vec<_>>>()?;
         let ret = match &f.ret {
-            Some(t) => resolve(t, &names, &none)?,
+            Some(t) => types.resolve(t, &none)?,
             None => Ty::Unit,
         };
         if !f.prelude && f.name.starts_with("__") {
@@ -223,7 +309,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     }
 
     let mut ck = Checker {
-        records: &records,
+        types,
         sigs,
         templates: &templates,
         pending: Vec::new(),
@@ -250,7 +336,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
             let (name, mut value) = (name.clone(), value.clone());
             ck.module = module_of(&name).to_string();
             let want = match ann {
-                Some(t) => Some(resolve(t, &ck.record_names(), &ck.bindings)?),
+                Some(t) => Some(ck.types.resolve(t, &ck.bindings)?),
                 None => None,
             };
             let ty = ck.expr(&mut value, want.as_ref())?;
@@ -293,7 +379,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         let types: Vec<String> = templates[&template]
             .generics
             .iter()
-            .map(|g| format!("{g} = {}", type_name(&bindings[g], &records)))
+            .map(|g| format!("{g} = {}", type_name(&bindings[g], &ck.types.records)))
             .collect();
         ck.bindings = bindings;
         ck.func(&mut f).map_err(|mut e| {
@@ -307,6 +393,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     let sigs = std::mem::take(&mut ck.sigs);
     prog.funcs.extend(made);
 
+    let records = ck.types.records;
     let unshareable = unshareable(prog);
     Ok(Checked { records, sigs, unshareable, consts })
 }
@@ -386,32 +473,31 @@ impl Checker<'_> {
         if t.params.len() != args.len() {
             return fail(format!("'{}' takes {} values, given {}", t.name, t.params.len(), args.len()));
         }
-        let names = self.record_names();
         let mut bound = HashMap::new();
         for (a, (_, want)) in args.iter_mut().zip(&t.params) {
-            match resolve(want, &names, &bound) {
-                Ok(want) => self.expect(a, &want)?,
-                // It still has a type parameter nothing has decided: take it from this value.
-                Err(_) => {
-                    let got = self.value(a, None)?;
-                    if got != Ty::Never && !unify(want, &got, &t.generics, &names, &mut bound)? {
-                        return err(a, format!("expected {}, found {}", written(want), self.name_of(&got)));
-                    }
+            // While it has a type parameter nothing has decided, this value decides it.
+            if t.generics.iter().any(|g| !bound.contains_key(g) && mentions(want, g)) {
+                let got = self.value(a, None)?;
+                if got != Ty::Never && !self.types.unify(want, &got, &t.generics, &mut bound)? {
+                    return err(a, format!("expected {}, found {}", written(want), self.name_of(&got)));
                 }
+            } else {
+                let want = self.types.resolve(want, &bound)?;
+                self.expect(a, &want)?;
             }
         }
         if let Some(g) = t.generics.iter().find(|g| !bound.contains_key(*g)) {
             return fail(format!("cannot tell what '{g}' is here"));
         }
-        if bound.values().any(|b| nesting(b) > 16) {
+        if bound.values().any(|b| nesting(b, &self.types.records) > 16) {
             return fail(format!("'{}' keeps making new types: each call asks for a deeper one", t.name));
         }
         let types: Vec<String> = t.generics.iter().map(|g| self.name_of(&bound[g])).collect();
         let instance = format!("{}<{}>", t.name, types.join(", "));
         if !self.sigs.contains_key(&instance) {
-            let params = t.params.iter().map(|p| resolve(&p.1, &names, &bound)).collect::<R<Vec<_>>>()?;
+            let params = t.params.iter().map(|p| self.types.resolve(&p.1, &bound)).collect::<R<Vec<_>>>()?;
             let ret = match &t.ret {
-                Some(r) => resolve(r, &names, &bound)?,
+                Some(r) => self.types.resolve(r, &bound)?,
                 None => Ty::Unit,
             };
             self.sigs.insert(instance.clone(), Sig { params, ret });
@@ -425,7 +511,7 @@ impl Checker<'_> {
     }
 
     fn name_of(&self, t: &Ty) -> String {
-        type_name(t, self.records)
+        type_name(t, &self.types.records)
     }
 
     fn lookup(&self, name: &str) -> Option<(usize, &Var)> {
@@ -501,7 +587,7 @@ impl Checker<'_> {
         match s {
             Stmt::Let { name, ann, value, line } => {
                 let want = match ann {
-                    Some(t) => Some(resolve(t, &self.record_names(), &self.bindings)?),
+                    Some(t) => Some(self.types.resolve(t, &self.bindings)?),
                     None => None,
                 };
                 let ty = self.value(value, want.as_ref())?;
@@ -604,10 +690,6 @@ impl Checker<'_> {
             }
         }
         Ok(())
-    }
-
-    fn record_names(&self) -> HashMap<String, usize> {
-        self.records.iter().enumerate().map(|(i, r)| (r.name.clone(), i)).collect()
     }
 
     /// Returns the element type.
@@ -725,9 +807,9 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Field(base, field) => match self.expr(base, None)? {
-                Ty::Rec(i) => match self.records[i].fields.iter().find(|f| f.0 == *field) {
+                Ty::Rec(i) => match self.types.records[i].fields.iter().find(|f| f.0 == *field) {
                     Some(f) => f.1.clone(),
-                    None => return fail(format!("'{}' has no field '{field}'", self.records[i].name)),
+                    None => return fail(format!("'{}' has no field '{field}'", self.types.records[i].name)),
                 },
                 t => return fail(format!("{} has no field '{field}'", self.name_of(&t))),
             },
@@ -772,25 +854,7 @@ impl Checker<'_> {
                     None => return fail("what goes in this empty map? write it as 'm: {str: int} := {}'".into()),
                 }
             }
-            ExprKind::Record(name, fields) => {
-                let Some(i) = self.records.iter().position(|r| r.name == *name) else {
-                    return fail(format!("unknown type '{name}'"));
-                };
-                let decl = &self.records[i].fields;
-                for (f, v) in fields.iter_mut() {
-                    let Some((_, t)) = decl.iter().find(|d| d.0 == *f) else {
-                        return fail(format!("'{name}' has no field '{f}'"));
-                    };
-                    let t = t.clone();
-                    self.expect(v, &t)?;
-                }
-                for (f, _) in decl {
-                    if fields.iter().filter(|x| x.0 == *f).count() != 1 {
-                        return fail(format!("field '{f}' of '{name}' must be given exactly once"));
-                    }
-                }
-                Ty::Rec(i)
-            }
+            ExprKind::Record(name, fields) => self.record(name, fields, want, line, col)?,
             ExprKind::Rewind(body) => self.block(body, want)?,
             ExprKind::If(cond, then, other) => {
                 self.expect(cond, &Ty::Bool)?;
@@ -867,6 +931,71 @@ impl Checker<'_> {
                 return self.call(&name, args, want, line, col);
             }
         })
+    }
+
+    fn record(&mut self, name: &str, fields: &mut [(String, Expr)], want: Option<&Ty>, line: u32, col: u32) -> R<Ty> {
+        let fail = |msg: String| Err::<Ty, _>(Error::new(line, col, msg));
+        let template = self.types.templates.get(name).cloned();
+        // A generic type is already decided when the place it goes to says which copy it wants.
+        let decided = match (&template, want) {
+            (Some(_), Some(Ty::Rec(i))) if self.types.records[*i].base == name => Some(*i),
+            (Some(_), _) => None,
+            (None, _) => match self.types.names.get(name) {
+                Some(i) => Some(*i),
+                None => return fail(format!("unknown type '{name}'")),
+            },
+        };
+        let declared: Vec<String> = match (&template, decided) {
+            (Some(t), None) => t.fields.iter().map(|f| f.0.clone()).collect(),
+            (_, i) => self.types.records[i.expect("decided")].fields.iter().map(|f| f.0.clone()).collect(),
+        };
+        if let Some((f, _)) = fields.iter().find(|f| !declared.contains(&f.0)) {
+            return fail(format!("'{name}' has no field '{f}'"));
+        }
+        if let Some(f) = declared.iter().find(|d| fields.iter().filter(|x| x.0 == **d).count() != 1) {
+            return fail(format!("field '{f}' of '{name}' must be given exactly once"));
+        }
+        if let Some(i) = decided {
+            for (f, v) in fields.iter_mut() {
+                let t = self.types.records[i].fields.iter().find(|d| d.0 == *f).expect("declared").1.clone();
+                self.expect(v, &t)?;
+            }
+            return Ok(Ty::Rec(i));
+        }
+        // Otherwise the values decide. An empty list or map says nothing, so those go last.
+        let t = template.expect("not decided");
+        let mut order: Vec<usize> = (0..fields.len()).collect();
+        order.sort_by_key(|&i| match &fields[i].1.kind {
+            ExprKind::List(items) => items.is_empty(),
+            ExprKind::Map(entries) => entries.is_empty(),
+            _ => false,
+        });
+        let mut bound = HashMap::new();
+        for i in order {
+            let (f, v) = &mut fields[i];
+            let written_as = &t.fields.iter().find(|d| d.0 == *f).expect("declared").1;
+            if t.generics.iter().any(|g| !bound.contains_key(g) && mentions(written_as, g)) {
+                let got = match self.value(v, None) {
+                    Ok(got) => got,
+                    Err(_) if matches!(&v.kind, ExprKind::List(x) if x.is_empty()) || matches!(&v.kind, ExprKind::Map(x) if x.is_empty()) => {
+                        let g = t.generics.iter().find(|g| !bound.contains_key(*g)).expect("one is left");
+                        return fail(format!("cannot tell what '{g}' is here; write the type: 'x: {name}<...> := ...'"));
+                    }
+                    Err(e) => return Err(e),
+                };
+                if got != Ty::Never && !self.types.unify(written_as, &got, &t.generics, &mut bound)? {
+                    return err(v, format!("expected {}, found {}", written(written_as), self.name_of(&got)));
+                }
+            } else {
+                let want = self.types.resolve(written_as, &bound)?;
+                self.expect(v, &want)?;
+            }
+        }
+        if let Some(g) = t.generics.iter().find(|g| !bound.contains_key(*g)) {
+            return fail(format!("cannot tell what '{g}' is here; write the type: 'x: {name}<...> := ...'"));
+        }
+        let args = t.generics.iter().map(|g| bound[g].clone()).collect();
+        Ok(Ty::Rec(self.types.instance(name, args, line)?))
     }
 
     /// A module's own functions were given their full names; a bare one in it is the main file's.

@@ -10,3 +10,5 @@ tally.say! "hello"
 print! tally.count(["a", "b", "a"])
 print! tally.first([7, 8]), $ shapes.square(1.0)
 print! shapes.unit, shapes.scaled(2), shapes.sides[0], tally.cheer(), tally.loud
+h: shapes.Held<shapes.Held<int>> := shapes.held(shapes.Held { item: 5 })
+print! h

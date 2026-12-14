@@ -281,20 +281,7 @@ impl Parser {
         self.bump();
         let name = self.name("a function name")?;
         let name = self.full(name);
-        let mut generics = Vec::new();
-        if self.eat("<") {
-            loop {
-                let t = self.name("a type parameter")?;
-                if !t.starts_with(|c: char| c.is_uppercase()) {
-                    return self.err(format!("type parameters start with a capital letter: '{t}'"));
-                }
-                generics.push(t);
-                if !self.eat(",") {
-                    break;
-                }
-            }
-            self.expect(">")?;
-        }
+        let generics = self.type_params()?;
         self.names.generics = generics.clone();
         self.expect("(")?;
         let mut params = Vec::new();
@@ -316,6 +303,38 @@ impl Parser {
         Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false, module, generics })
     }
 
+    /// `<T, U>` after the name of a function or type, or nothing.
+    fn type_params(&mut self) -> R<Vec<String>> {
+        let mut generics = Vec::new();
+        if self.eat("<") {
+            loop {
+                let t = self.name("a type parameter")?;
+                if !t.starts_with(|c: char| c.is_uppercase()) {
+                    return self.err(format!("type parameters start with a capital letter: '{t}'"));
+                }
+                generics.push(t);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.close_angle()?;
+        }
+        Ok(generics)
+    }
+
+    /// The `>` that ends a list of types; `>>` and `>]` begin with one.
+    fn close_angle(&mut self) -> R<()> {
+        let t = &mut self.toks[self.pos];
+        let rest = match t.tok {
+            Tok::Punct(">>") => ">",
+            Tok::Punct(">]") => "]",
+            _ => return self.expect(">"),
+        };
+        t.tok = Tok::Punct(rest);
+        t.col += 1;
+        Ok(())
+    }
+
     fn record(&mut self) -> R<Record> {
         let line = self.here().0;
         self.bump();
@@ -323,6 +342,8 @@ impl Parser {
         if !name.starts_with(|c: char| c.is_uppercase()) {
             return self.err(format!("type names start with a capital letter: '{name}'"));
         }
+        let generics = self.type_params()?;
+        self.names.generics = generics.clone();
         self.expect("{")?;
         let mut fields = Vec::new();
         loop {
@@ -335,8 +356,9 @@ impl Parser {
             fields.push((f, self.type_expr()?));
             self.eat(",");
         }
+        self.names.generics.clear();
         let name = self.full(name);
-        Ok(Record { name, fields, line })
+        Ok(Record { name, fields, line, generics })
     }
 
     /// `extern "lib" "symbol" fn name(a: int, b: int) -> int`
@@ -394,7 +416,24 @@ impl Parser {
         let line = self.here().0;
         let name = self.name("a type")?;
         let name = self.qualified(name)?;
-        Ok(TyExpr::Name(self.type_name(name)?, line))
+        let name = self.type_name(name)?;
+        if !self.eat("<") {
+            return Ok(TyExpr::Name(name, line));
+        }
+        self.nest += 1;
+        if self.nest > MAX_NEST {
+            return self.err("code is nested too deeply");
+        }
+        let mut args = Vec::new();
+        loop {
+            args.push(self.type_expr()?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.close_angle()?;
+        self.nest -= 1;
+        Ok(TyExpr::Apply(name, args, line))
     }
 
     fn braces(&mut self) -> R<Vec<Stmt>> {

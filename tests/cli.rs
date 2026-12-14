@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
@@ -162,6 +162,13 @@ fn new_mistakes_are_explained() {
         ("xs := $ [1]\nxs[0] = 2\n", "'xs' is a $ constant"),
         ("xs := $ [1]\nfn f() { push(xs, 2) }\n", "'xs' is a $ constant"),
         ("fn f() -> int { k }\na := $ f()\nk := $ 1\n", "'k' has no value yet"),
+        ("type P<T> { x: T }\na: P := P { x: 1 }\n", "'P' needs its types"),
+        ("type P<T> { x: T }\na: P<int, int> := P { x: 1 }\n", "'P' takes 1 type, given 2"),
+        ("type P<T> { x: [T] }\na := P { x: [] }\n", "cannot tell what 'T' is"),
+        ("type P<A> { x: A, y: A }\na := P { x: 1, y: \"s\" }\n", "expected int, found str"),
+        ("type P<T> { x: int }\n", "cannot tell what 'T' is: no field uses it"),
+        ("type B<T> { next: [B<[T]>] }\nx: B<int> := B { next: [] }\n", "keeps making new types"),
+        ("a: int<str> := 1\n", "'int' takes no types"),
     ];
     for (text, message) in cases {
         std::fs::write(dir.join("x.bt"), text).unwrap();

@@ -1,5 +1,8 @@
 // a module only defines things
 type Rect { w: float, h: float }
+type Held<T> { item: T }
+
+fn held<T>(x: T) -> Held<T> { Held { item: x } }
 
 unit := $ square(1.0)
 sides := $ range(3, 6)
