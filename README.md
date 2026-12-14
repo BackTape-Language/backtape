@@ -134,7 +134,7 @@ fn adder(n: int) -> fn(int) -> int { fn(x: int) -> int { x + n } }
 add5 := adder(5)
 print! add5(1), tapes                    // 6 Stack { items: ["B side"] }
 
-// $ constants: built once, read by every function, never changed
+// $ constants: built once, read by every function, not changed through their names
 cubes := $ each i in 0..100 -> i * i * i
 fn cube(i: int) -> int { cubes[i] }
 

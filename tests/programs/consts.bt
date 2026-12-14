@@ -11,6 +11,15 @@ fn twice() -> int { at(3) * 2 }
 
 early := $ twice() + 1
 
+// a name of its own is not the constant declared later
+fn own(n: int) -> int {
+    f := fn(late: int) -> int { late }
+    sum(each last in 0..n -> f(last))
+}
+owned := $ own(4)
+late := $ 1
+last := $ 2
+
 fn word(i: int) -> str { words[i] + str(table["two"]) }
 
 // threads
@@ -26,3 +35,4 @@ mine := copy(xs)
 push(mine, 5)
 mine[0] = 99
 print! len(mine), len(xs), xs[0]
+print! owned + late + last

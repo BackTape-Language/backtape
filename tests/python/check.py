@@ -96,6 +96,9 @@ def data():
     fast.cleared(z)
     assert list(z) == [0, 6]
     raises(TypeError, lambda: fast.cleared(memoryview(z).toreadonly()))  # through a generic
+    fast.poke(z)
+    assert z[0] == 7
+    raises(TypeError, lambda: fast.poke(memoryview(z).toreadonly()))     # through a closure
     assert fast.shout("é\0a") == "é\0A"
     assert fast.grown(a) == 4 and len(a) == 3
     assert fast.squares(list(range(100_000))) == [i * i for i in range(100_000)]

@@ -34,3 +34,7 @@ export fn words(xs: [str]) -> [str] { each w in xs -> upper(w) }
 // a type parameter that is a list: what the copy writes must still count as written
 fn zero_first<T>(x: T) { x[0] = 0 }
 export fn cleared(xs: [int]) { zero_first(xs) }
+export fn poke(xs: [int]) {
+    f := fn(i: int) { xs[i] = 7 }
+    f(0)
+}

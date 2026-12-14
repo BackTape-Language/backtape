@@ -2,6 +2,7 @@
 
 use crate::Error;
 use crate::ast::*;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 pub struct RecInfo {
@@ -1410,6 +1411,23 @@ pub fn const_reads(e: &Expr, module: &str, funcs: &[Func], known: &HashSet<&str>
     // Code still to look at, its module, and the names that are its own variables.
     let mut work = vec![(e.clone(), module.to_string(), HashSet::<String>::new())];
     while let Some((e, module, locals)) = work.pop() {
+        // Names the code declares for itself hide constants.
+        let mut locals = locals;
+        let declared = RefCell::new(Vec::new());
+        walk_expr(
+            &e,
+            &mut |x| match &x.kind {
+                ExprKind::Lambda { params, .. } => declared.borrow_mut().extend(params.iter().map(|p| p.0.clone())),
+                ExprKind::Each { var, .. } => declared.borrow_mut().push(var.clone()),
+                _ => {}
+            },
+            &mut |s| {
+                if let Stmt::Let { name, .. } | Stmt::For { var: name, .. } = s {
+                    declared.borrow_mut().push(name.clone());
+                }
+            },
+        );
+        locals.extend(declared.into_inner());
         let mut calls = Vec::new();
         walk_expr(
             &e,
@@ -1433,13 +1451,7 @@ pub fn const_reads(e: &Expr, module: &str, funcs: &[Func], known: &HashSet<&str>
                 continue;
             }
             let body = Expr::new(ExprKind::Rewind(f.body.clone()), 1, 1);
-            let mut locals: HashSet<String> = f.params.iter().map(|p| p.0.clone()).collect();
-            walk_expr(&body, &mut |_| {}, &mut |s| {
-                if let Stmt::Let { name, .. } | Stmt::For { var: name, .. } = s {
-                    locals.insert(name.clone());
-                }
-            });
-            work.push((body, f.module.clone(), locals));
+            work.push((body, f.module.clone(), f.params.iter().map(|p| p.0.clone()).collect()));
         }
     }
     out
