@@ -124,6 +124,20 @@ print!({"a": 1})                         // a map written in place needs the bra
 fn biggest<T>(a: T, b: T) -> T { if a > b { a } else { b } }
 print! biggest(2, 9), biggest("ape", "bee")
 
+// generic types: the types come from the values, or from what you write
+type Stack<T> { items: [T] }
+tapes: Stack<str> := Stack { items: [] }
+tapes.items.push("B side")
+
+// closures: functions as values, with their own copy of the variables they use
+fn adder(n: int) -> fn(int) -> int { fn(x: int) -> int { x + n } }
+add5 := adder(5)
+print! add5(1), tapes                    // 6 Stack { items: ["B side"] }
+
+// $ constants: built once, read by every function, not changed through their names
+cubes := $ each i in 0..100 -> i * i * i
+fn cube(i: int) -> int { cubes[i] }
+
 // memory
 report := [<
     lines := lines(read! "log.txt")      // everything built in here...
@@ -138,6 +152,15 @@ contains slice repeat chr ord range copy str int float assert get remove keys va
 
 `read! "file"` is the text; `read! "file", 100` is its first 100 numbers. `$ read! "file"` bakes a file
 into the program.
+
+A closure's type is written `fn(int, str) -> bool`. It cannot call `!` functions, so a name without
+`!` still means no I/O. It cannot assign to a variable it captured; a captured list, map or record is
+the same one, so what goes into it is seen outside. To pass a named function as a value, wrap it:
+`fn(x: int) -> int { double(x) }`.
+
+A generic function is checked once for each set of types it is used with, so a mistake in one that
+is never called goes unreported, and `biggest` above fails for records with a message saying which
+type it was given. Generic types work the same way.
 
 The logical operators are `and`, `or`, `not`. Raw memory (`peek64`, `poke8`, `bytes`), unsigned
 arithmetic, `syscall!` and `extern` exist for low-level work, and are what decompiled code is made of.
@@ -158,16 +181,12 @@ r := shapes.Rect { w: 2.0, h: 3.0 }
 print! shapes.area(r)
 ```
 
-- A module holds functions, types, `extern` and `import`. Top-level code is refused, so importing
-  never runs anything.
+- A module holds functions, types, `$` constants, `extern` and `import`. Other top-level code is
+  refused, so importing never runs anything. `$ read!` in a module starts beside that module.
 - Everything a module defines is used as `module.name`. The module sees its own names and the ones it
   imports, never the main file's.
 - A program and all its modules compile into one output. `bt decompile` gives back one `.bt` file:
   your main file, then each module behind a `//bt:module path` line. It builds and runs as it is.
-
-A generic function is checked once for each set of types it is used with, so a mistake in one that
-is never called goes unreported, and `biggest` above fails for records with a message saying which
-type it was given.
 
 ## Commands
 
@@ -236,7 +255,7 @@ python3 -c "import speed, array; print(speed.total(array.array('d', [1, 2, 3.5])
   Inside a call, `each` still uses every core.
 - **Output goes to file descriptor 1**, not to `sys.stdout`, so it can come out ahead of Python's
   own buffered output.
-- Records, maps and lists of lists cannot cross, and `bytes()` is refused: `bt` says so when it builds.
+- Records, maps, closures and lists of lists cannot cross, and `bytes()` is refused: `bt` says so when it builds.
 - Needs Python 3.11 or newer. `bt decompile speed.abi3.so` gives the source back.
 - `--target` builds for other systems, as for programs.
 
@@ -268,8 +287,10 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   WGSL; there is no built-in WebGPU runtime.
 - Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
   until its block ends: 100 million pushes use about 1.8 GB.
-- No closures and no generic types (`type Box<T>`) yet. Windows is x86-64 only.
-- No module-level `$` constants, and no package manager: `import` reads files you have.
+- Closures cannot do I/O. Windows is x86-64 only.
+- A `$` constant cannot be written through its own name. Another name for it can: after
+  `ys := cubes`, `push(ys, 1)` changes what every function reads. `copy` it first.
+- No package manager: `import` reads files you have.
 - `remove` from a map moves every later entry, so removing many keys from a big map is slow.
 - On systems with no code generator (32-bit, BSD, RISC-V) `bt run` interprets. Untested there.
 - A `--polyglot` script unpacks a program into a cache folder and runs it. Some antivirus tools

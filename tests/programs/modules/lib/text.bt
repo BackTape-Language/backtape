@@ -1,3 +1,5 @@
 import "tally" // modules may import each other
 
-fn shout(s: str) -> str { upper(s) + "!" }
+mark := $ "!"
+
+fn shout(s: str) -> str { upper(s) + mark }

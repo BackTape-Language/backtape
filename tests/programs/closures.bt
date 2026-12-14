@@ -1,0 +1,85 @@
+// closures: functions as values, with their own copy of what they use
+type Button { label: str, press: fn(int) -> str }
+type Box<T> { get: fn() -> T }
+
+fn map<T, U>(xs: [T], f: fn(T) -> U) -> [U] {
+    out: [U] := []
+    for x in xs { push(out, f(x)) }
+    out
+}
+
+fn adder(n: int) -> fn(int) -> int { fn(x: int) -> int { x + n } }
+
+fn compose<A, B, C>(f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C {
+    fn(a: A) -> C { g(f(a)) }
+}
+
+fn boxed<T>(x: T) -> Box<T> { Box { get: fn() -> T { x } } }
+
+add5 := adder(5)
+print! add5(1), adder(2)(3)
+print! map([1, 2, 3], add5)
+print! map([1, 2], fn(n: int) -> str { "#{n}" })
+
+// a copy of the number, the same list
+base := 10
+seen: [int] := []
+note := fn(n: int) {
+    push(seen, n + base)
+}
+base = 20
+note(1)
+note(2)
+print! seen, base
+
+b := Button { label: "ok", press: fn(n: int) -> str { "pressed {n}" } }
+print! b.press(3), b.label
+both := compose(add5, fn(n: int) -> str { str(n * 2) })
+print! both(1), boxed("kept").get(), boxed([1, 2]).get()
+
+// copied out of rewind blocks with everything they hold
+made := [<
+    words := split("a b c", " ")
+    n := 2
+    inner := fn() -> str { words[n] }
+    fn() -> str { inner() + join(words, "") }
+>]
+kept: {str: fn(int) -> int} := {}
+steps: [fn(int) -> int] := []
+for i in 1..4 {
+    [<
+        k := i * 100
+        label := "step {i}"
+        push(steps, fn(x: int) -> int { x + k + len(label) })
+        kept[label] = adder(k)
+        0
+    >]
+}
+junk := [< repeat("x", 5000) >]
+junk2 := [< repeat("y", 5000) >]
+print! made(), steps[0](1), steps[2](1), kept["step 2"](1), len(junk) + len(junk2)
+
+counts := $ [3, 4]
+scale := fn(x: int) -> int { x * counts[1] }
+r := each i in 0..5 -> scale(i)
+print! r, b.press, [add5]
+
+// by name, a local closure wins over a function
+fn twice(x: int) -> int { x * 2 }
+pick := fn() -> int {
+    twice := fn(x: int) -> int { x + x + 1 }
+    twice(10)
+}
+print! twice(10), pick(), 7.twice()
+
+// `$` can use closures of its own
+print! $ fn(x: int) -> int { x * 3 }(4), $ [<
+    y := 2
+    y * y
+>]
+
+// more values than every system passes in registers
+many := fn(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int) -> int {
+    a + 10 * b + 100 * c + d + e + f + g + h + 1000 * i
+}
+print! many(1, 2, 3, 4, 5, 6, 7, 8, 9)

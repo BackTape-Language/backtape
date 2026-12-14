@@ -3,6 +3,17 @@ export fn half(x: float) -> float { x / 2.0 }
 export fn flip(x: bool) -> bool { not x }
 export fn quiet!() { print! "from BackTape" }
 fn hidden() -> int { 1 }
+table := $ range(10, 20)
+export fn nth(i: int) -> int { table[i] }
+type Step { go: fn(Step, int) -> int }
+export fn times(xs: [int], k: int) -> int {
+    f := fn(i: int) -> int { xs[i] * k }
+    sum(each i in 0..len(xs) -> f(i))
+}
+export fn steps(n: int) -> int {
+    s := Step { go: fn(s: Step, n: int) -> int { if n == 0 { 0 } else { 1 + s.go(s, n - 1) } } }
+    s.go(s, n)
+}
 export fn at(i: int) -> int {
     v := [1, 2, 3]
     v[i]
@@ -23,3 +34,7 @@ export fn words(xs: [str]) -> [str] { each w in xs -> upper(w) }
 // a type parameter that is a list: what the copy writes must still count as written
 fn zero_first<T>(x: T) { x[0] = 0 }
 export fn cleared(xs: [int]) { zero_first(xs) }
+export fn poke(xs: [int]) {
+    f := fn(i: int) { xs[i] = 7 }
+    f(0)
+}

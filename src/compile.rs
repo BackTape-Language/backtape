@@ -1,13 +1,13 @@
 //! The pipeline from source text to an optimized IR module.
 
 use crate::ast::*;
-use crate::check::{Checked, check};
+use crate::check::{Checked, check, const_reads};
 use crate::ir::Module;
 use crate::lower::Lowerer;
 use crate::parse::parse;
 use crate::vm::{Stop, Vm};
 use crate::{Error, opt};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 const PRELUDE: &str = include_str!("prelude.bt");
@@ -164,13 +164,22 @@ fn evaluate_comptime(source: &str, name: &str, dir: &Path) -> Result<HashMap<(u3
     let mut eval = |e: &mut Expr, consts: &[Stmt]| -> Result<(), Error> {
         let ExprKind::Comptime(inner) = &e.kind else { return Ok(()) };
         let key = (e.line, e.col);
+        let fail = |why: String| Error::new(key.0, key.1, format!("'$' failed while compiling: {why}"));
+        let name_of = |s: &Stmt| if let Stmt::Let { name, .. } = s { name.clone() } else { String::new() };
+        let ready: Vec<String> = consts.iter().map(name_of).collect();
+        let all: HashSet<&str> = checked.consts.iter().map(|c| c.0.as_str()).collect();
+        if let Some(late) = const_reads(inner, "", &base.funcs, &all).into_iter().find(|c| !ready.contains(c)) {
+            return Err(fail(format!("'{late}' has no value yet here")));
+        }
         let mut run = consts.to_vec();
         run.push(Stmt::Return(Some((**inner).clone()), e.line));
         let mut module = Lowerer::run(&base, &checked, &run, name, true)?;
         opt::optimize(&mut module);
         let mut vm = Vm::new(&module, &[]);
-        vm.dir = dir.to_path_buf();
-        let fail = |why: String| Error::new(key.0, key.1, format!("'$' failed while compiling: {why}"));
+        // `$ read!` paths start beside the file they are written in.
+        let section = base.sections.iter().rev().find(|s| s.0 <= key.0);
+        let folder = section.and_then(|s| s.1.rsplit_once('/')).map_or("", |s| s.0);
+        vm.dir = dir.join(folder);
         let value = match vm.run() {
             Ok(v) => v,
             Err(Stop::Exit(code)) => return Err(fail(format!("stopped with code {code}"))),
@@ -184,7 +193,7 @@ fn evaluate_comptime(source: &str, name: &str, dir: &Path) -> Result<HashMap<(u3
     for s in &mut main {
         for_each_in_stmt(s, &mut |e| eval(e, &consts))?;
         if let Stmt::Let { name, .. } = s
-            && checked.consts.contains(name)
+            && checked.consts.iter().any(|c| c.0 == *name)
         {
             consts.push(s.clone());
         }
@@ -253,6 +262,7 @@ fn literal(vm: &Vm, checked: &Checked, ty: &Ty, v: i64, at: (u32, u32), depth: u
             }
             ExprKind::Record(rec.name.clone(), fields)
         }
+        Ty::Fn(..) => return Err("a function cannot be built while compiling".into()),
         _ => return Err("it gives no value".into()),
     };
     let mut e = Expr::new(kind, at.0, at.1);
@@ -337,7 +347,18 @@ fn for_each_in_expr(e: &mut Expr, f: &mut Visit) -> Result<(), Error> {
                 for_each_in_expr(v, f)?;
             }
         }
-        ExprKind::Rewind(b) => block(b, f)?,
+        ExprKind::Invoke(callee, args) => {
+            for_each_in_expr(callee, f)?;
+            for a in args {
+                for_each_in_expr(a, f)?;
+            }
+        }
+        ExprKind::Method { args, .. } => {
+            for a in args {
+                for_each_in_expr(a, f)?;
+            }
+        }
+        ExprKind::Rewind(b) | ExprKind::Lambda { body: b, .. } => block(b, f)?,
         ExprKind::If(c, a, b) => {
             for_each_in_expr(c, f)?;
             block(a, f)?;

@@ -1,5 +1,10 @@
 import "text"
 
+// made from a constant of a file that is read after this one
+loud := $ text.mark + text.mark
+
+fn cheer() -> str { "yes" + loud }
+
 fn say!(s: str) { print! text.shout(s) }
 
 fn count(all: [str]) -> {str: int} {

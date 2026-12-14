@@ -12,13 +12,15 @@ pub enum Ty {
     /// Key and value.
     Map(Box<Ty>, Box<Ty>),
     Rec(usize),
+    /// A closure: what it takes and what it gives.
+    Fn(Vec<Ty>, Box<Ty>),
     /// `return`, `break` and `exit!` never produce a value.
     Never,
 }
 
 impl Ty {
     pub fn is_heap(&self) -> bool {
-        matches!(self, Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Rec(_))
+        matches!(self, Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Rec(_) | Ty::Fn(..))
     }
 }
 
@@ -27,6 +29,10 @@ pub enum TyExpr {
     Name(String, u32),
     List(Box<TyExpr>),
     Map(Box<TyExpr>, Box<TyExpr>),
+    /// `Pair<int, str>`: a generic type and what its parameters stand for.
+    Apply(String, Vec<TyExpr>, u32),
+    /// `fn(int, str) -> bool`
+    Fn(Vec<TyExpr>, Option<Box<TyExpr>>, u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +86,13 @@ pub enum ExprKind {
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
+    /// Calls the closure a value holds.
+    Invoke(Box<Expr>, Vec<Expr>),
+    /// `x.name(...)`, with the receiver first; `full` is the function it means if `name` is not a
+    /// field holding a closure. The checker turns this into `Call` or `Invoke`.
+    Method { name: String, full: String, args: Vec<Expr> },
+    /// `fn(...) { ... }`. The checker fills in `captures`: the outer variables the body uses.
+    Lambda { params: Vec<(String, TyExpr)>, ret: Option<TyExpr>, body: Vec<Stmt>, captures: Vec<(String, Ty)> },
     Index(Box<Expr>, Box<Expr>),
     Field(Box<Expr>, String),
     List(Vec<Expr>),
@@ -162,6 +175,8 @@ pub struct Record {
     pub name: String,
     pub fields: Vec<(String, TyExpr)>,
     pub line: u32,
+    /// `type Pair<A, B>`: the checker makes one record for each set of types it is used with.
+    pub generics: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -170,6 +185,8 @@ pub struct Program {
     pub funcs: Vec<Func>,
     pub externs: Vec<Extern>,
     pub main: Vec<Stmt>,
+    /// Modules' `name := $ value` lines, named `module.name`; the checker puts them first in `main`.
+    pub module_consts: Vec<Stmt>,
     /// Where each imported module starts in the source: first line and path.
     pub sections: Vec<(u32, String)>,
 }

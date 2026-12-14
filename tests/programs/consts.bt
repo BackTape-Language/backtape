@@ -1,0 +1,38 @@
+// `$` constants are built once; every function and every thread reads the same one
+limit := $ 5000
+xs := $ range(0, limit)
+words := $ split("b,a,c", ",")
+table := $ {"one": 1, "two": 2}
+none: [int] := $ []
+
+fn at(i: int) -> int { xs[i % limit] }
+
+fn twice() -> int { at(3) * 2 }
+
+early := $ twice() + 1
+
+// a name of its own is not the constant declared later
+fn own(n: int) -> int {
+    f := fn(late: int) -> int { late }
+    sum(each last in 0..n -> f(last))
+}
+owned := $ own(4)
+late := $ 1
+last := $ 2
+
+fn word(i: int) -> str { words[i] + str(table["two"]) }
+
+// threads
+r := each i in 0..50000 -> at(i)
+print! sum r, early, len(none)
+
+// a call does not build the list again
+t := 0
+for i in 0..60000 { t += at(i) }
+print! t, word(1), $ word(0)
+
+mine := copy(xs)
+push(mine, 5)
+mine[0] = 99
+print! len(mine), len(xs), xs[0]
+print! owned + late + last

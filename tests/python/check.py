@@ -47,6 +47,8 @@ def basics():
     for bad in (lambda: fast.add(1.5, 1), lambda: fast.add(1), lambda: fast.flip(1), lambda: fast.half("x")):
         raises(TypeError, bad)
     raises(OverflowError, lambda: fast.add(2**64, 1))
+    # a constant is built when the module loads and is still there after other calls
+    assert [fast.nth(3), fast.add(1, 1), fast.nth(9)] == [13, 2, 19]
 
 
 def errors():
@@ -57,6 +59,10 @@ def errors():
     assert run_in_thread(lambda: fast.down(100_000)) == 100_000   # a small thread stack is not ours
     assert "recursion is too deep" in str(raises(RuntimeError, lambda: fast.down(10**9)))
     assert fast.down(10) == 10
+    # recursion through a closure is watched too
+    assert "recursion is too deep" in str(raises(RuntimeError, lambda: fast.steps(10**9)))
+    assert fast.steps(100) == 100
+    assert fast.times([1, 2, 3], 10) == 60
     assert raises(SystemExit, fast.stop).code == 3
     two_threads_call(lambda k: fast.down(1000 + k), 2000)
     # output reaches a pipe, though the program never ends through BackTape
@@ -90,6 +96,9 @@ def data():
     fast.cleared(z)
     assert list(z) == [0, 6]
     raises(TypeError, lambda: fast.cleared(memoryview(z).toreadonly()))  # through a generic
+    fast.poke(z)
+    assert z[0] == 7
+    raises(TypeError, lambda: fast.poke(memoryview(z).toreadonly()))     # through a closure
     assert fast.shout("é\0a") == "é\0A"
     assert fast.grown(a) == 4 and len(a) == 3
     assert fast.squares(list(range(100_000))) == [i * i for i in range(100_000)]

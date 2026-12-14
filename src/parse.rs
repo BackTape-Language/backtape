@@ -243,12 +243,29 @@ impl Parser {
                     }
                 }
             } else if !self.names.module.is_empty() {
-                return self.err("a module only defines things; top-level code runs in the main file");
+                prog.module_consts.push(self.module_const()?);
+                self.end_of_stmt()?;
             } else {
                 let s = self.stmt()?;
                 prog.main.push(s);
                 self.end_of_stmt()?;
             }
+        }
+    }
+
+    /// The one thing a module may say at top level: `name := $ value`.
+    fn module_const(&mut self) -> R<Stmt> {
+        let (line, col) = self.here();
+        let only = "a module only defines things; its constants are written 'name := $ value'";
+        let fail = || Error::new(line, col, only.into());
+        if !matches!(self.peek(), Tok::Ident(_)) || !matches!(self.peek_at(1), Tok::Punct(":=" | ":")) {
+            return Err(fail());
+        }
+        match self.stmt()? {
+            Stmt::Let { name, ann, value, line } if matches!(value.kind, ExprKind::Comptime(_)) => {
+                Ok(Stmt::Let { name: format!("{}.{name}", self.names.module), ann, value, line })
+            }
+            _ => Err(fail()),
         }
     }
 
@@ -264,21 +281,17 @@ impl Parser {
         self.bump();
         let name = self.name("a function name")?;
         let name = self.full(name);
-        let mut generics = Vec::new();
-        if self.eat("<") {
-            loop {
-                let t = self.name("a type parameter")?;
-                if !t.starts_with(|c: char| c.is_uppercase()) {
-                    return self.err(format!("type parameters start with a capital letter: '{t}'"));
-                }
-                generics.push(t);
-                if !self.eat(",") {
-                    break;
-                }
-            }
-            self.expect(">")?;
-        }
+        let generics = self.type_params()?;
         self.names.generics = generics.clone();
+        let (params, ret, body) = self.signature_and_body()?;
+        self.names.generics.clear();
+        let module = self.names.module.clone();
+        Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false, module, generics })
+    }
+
+    /// `(a: int) -> int { ... }`, for functions and closures.
+    #[allow(clippy::type_complexity)]
+    fn signature_and_body(&mut self) -> R<(Vec<(String, TyExpr)>, Option<TyExpr>, Vec<Stmt>)> {
         self.expect("(")?;
         let mut params = Vec::new();
         while !self.eat(")") {
@@ -293,10 +306,39 @@ impl Parser {
             }
         }
         let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
-        let body = self.braces()?;
-        self.names.generics.clear();
-        let module = self.names.module.clone();
-        Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false, module, generics })
+        Ok((params, ret, self.braces()?))
+    }
+
+    /// `<T, U>` after the name of a function or type, or nothing.
+    fn type_params(&mut self) -> R<Vec<String>> {
+        let mut generics = Vec::new();
+        if self.eat("<") {
+            loop {
+                let t = self.name("a type parameter")?;
+                if !t.starts_with(|c: char| c.is_uppercase()) {
+                    return self.err(format!("type parameters start with a capital letter: '{t}'"));
+                }
+                generics.push(t);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.close_angle()?;
+        }
+        Ok(generics)
+    }
+
+    /// The `>` that ends a list of types; `>>` and `>]` begin with one.
+    fn close_angle(&mut self) -> R<()> {
+        let t = &mut self.toks[self.pos];
+        let rest = match t.tok {
+            Tok::Punct(">>") => ">",
+            Tok::Punct(">]") => "]",
+            _ => return self.expect(">"),
+        };
+        t.tok = Tok::Punct(rest);
+        t.col += 1;
+        Ok(())
     }
 
     fn record(&mut self) -> R<Record> {
@@ -306,6 +348,8 @@ impl Parser {
         if !name.starts_with(|c: char| c.is_uppercase()) {
             return self.err(format!("type names start with a capital letter: '{name}'"));
         }
+        let generics = self.type_params()?;
+        self.names.generics = generics.clone();
         self.expect("{")?;
         let mut fields = Vec::new();
         loop {
@@ -318,8 +362,9 @@ impl Parser {
             fields.push((f, self.type_expr()?));
             self.eat(",");
         }
+        self.names.generics.clear();
         let name = self.full(name);
-        Ok(Record { name, fields, line })
+        Ok(Record { name, fields, line, generics })
     }
 
     /// `extern "lib" "symbol" fn name(a: int, b: int) -> int`
@@ -367,6 +412,25 @@ impl Parser {
             self.expect("]")?;
             return Ok(TyExpr::List(Box::new(inner)));
         }
+        let at = self.here().0;
+        if self.eat_kw("fn") {
+            self.nest += 1;
+            if self.nest > MAX_NEST {
+                return self.err("code is nested too deeply");
+            }
+            self.expect("(")?;
+            let mut params = Vec::new();
+            while !self.eat(")") {
+                params.push(self.type_expr()?);
+                if !self.eat(",") {
+                    self.expect(")")?;
+                    break;
+                }
+            }
+            let ret = if self.eat("->") { Some(Box::new(self.type_expr()?)) } else { None };
+            self.nest -= 1;
+            return Ok(TyExpr::Fn(params, ret, at));
+        }
         if self.eat("{") {
             let key = self.type_expr()?;
             self.expect(":")?;
@@ -377,7 +441,24 @@ impl Parser {
         let line = self.here().0;
         let name = self.name("a type")?;
         let name = self.qualified(name)?;
-        Ok(TyExpr::Name(self.type_name(name)?, line))
+        let name = self.type_name(name)?;
+        if !self.eat("<") {
+            return Ok(TyExpr::Name(name, line));
+        }
+        self.nest += 1;
+        if self.nest > MAX_NEST {
+            return self.err("code is nested too deeply");
+        }
+        let mut args = Vec::new();
+        loop {
+            args.push(self.type_expr()?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.close_angle()?;
+        self.nest -= 1;
+        Ok(TyExpr::Apply(name, args, line))
     }
 
     fn braces(&mut self) -> R<Vec<Stmt>> {
@@ -566,10 +647,14 @@ impl Parser {
                 if self.is("(") && !self.spaced() {
                     let mut args = vec![e];
                     args.extend(self.call_args()?);
-                    e = Expr::new(ExprKind::Call(self.full(name), args), line, col);
+                    let full = self.full(name.clone());
+                    e = Expr::new(ExprKind::Method { name, full, args }, line, col);
                 } else {
                     e = Expr::new(ExprKind::Field(Box::new(e), name), line, col);
                 }
+            } else if self.is("(") && !self.spaced() {
+                let args = self.call_args()?;
+                e = Expr::new(ExprKind::Invoke(Box::new(e), args), line, col);
             } else {
                 return Ok(e);
             }
@@ -711,6 +796,11 @@ impl Parser {
                     self.each(true)
                 }
                 "match" => self.match_(),
+                "fn" => {
+                    self.bump();
+                    let (params, ret, body) = self.signature_and_body()?;
+                    at(ExprKind::Lambda { params, ret, body, captures: Vec::new() })
+                }
                 k if KEYWORDS.contains(&k) => self.err(format!("unexpected '{k}'")),
                 _ => {
                     self.bump();

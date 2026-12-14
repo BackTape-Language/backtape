@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
@@ -130,6 +130,15 @@ fn modules_say_what_is_wrong_and_where() {
     stops("import \"nothing\"\n", "cannot read");
     write("lib/m.bt", "fn g() -> int { 2 }\n");
     stops("import \"m\"\nimport \"lib/m\"\n", "two different modules are called 'm'");
+    write("m.bt", "x := 1\n");
+    stops("import \"m\"\n", "a module only defines things");
+    write("m.bt", "x := $ [1]\n");
+    stops("import \"m\"\nm.x[0] = 2\n", "'m.x' is a $ constant");
+    // `$ read!` in a module starts beside the module.
+    write("lib/data.bt", "words := $ read! \"w.txt\"\n");
+    write("lib/w.txt", "beside me");
+    write("main.bt", "import \"lib/data\"\nprint! data.words\n");
+    assert_eq!(ok(run(&dir, BT, &["run", "--interpret", "main.bt"])), "beside me\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -150,6 +159,26 @@ fn new_mistakes_are_explained() {
         ),
         ("fn f<T>(x: T) -> int { f([x]) }\nprint! f(1)\n", "keeps making new types"),
         ("m := {1: 1}\nprint! each i in 0..3 -> remove(m, i)\n", "cannot change"),
+        ("xs := $ [1]\nxs[0] = 2\n", "'xs' is a $ constant"),
+        ("xs := $ [1]\nfn f() { push(xs, 2) }\n", "'xs' is a $ constant"),
+        ("fn f() -> int { k }\na := $ f()\nk := $ 1\n", "'k' has no value yet"),
+        ("type P<T> { x: T }\na: P := P { x: 1 }\n", "'P' needs its types"),
+        ("type P<T> { x: T }\na: P<int, int> := P { x: 1 }\n", "'P' takes 1 type, given 2"),
+        ("type P<T> { x: [T] }\na := P { x: [] }\n", "cannot tell what 'T' is"),
+        ("type P<A> { x: A, y: A }\na := P { x: 1, y: \"s\" }\n", "expected int, found str"),
+        ("type P<T> { x: int }\n", "cannot tell what 'T' is: no field uses it"),
+        ("type B<T> { next: [B<[T]>] }\nx: B<int> := B { next: [] }\n", "keeps making new types"),
+        ("a: int<str> := 1\n", "'int' takes no types"),
+        ("n := 1\nf := fn() { n = 2 }\n", "a closure has its own copy of 'n'"),
+        ("f := fn() { print! 1 }\n", "a closure cannot touch the outside world"),
+        ("fn d(x: int) -> int { x }\nf := d\n", "'d' is a function; to pass it as a value"),
+        ("x := 1\nx(2)\n", "'x' is a variable, not a function"),
+        ("x := [1]\nx[0](2)\n", "cannot call int"),
+        ("f := fn(x: int) -> int { x }\nf(1, 2)\n", "takes 1 value, given 2"),
+        ("f := fn(x: int) -> int { x }\nf(\"a\")\n", "expected int, found str"),
+        ("f := fn() -> int { \"a\" }\n", "this closure should give int"),
+        ("f := $ fn() -> int { 1 }\n", "a function cannot be built while compiling"),
+        ("f := fn() -> int { 1 }\nprint! f == f\n", "this operator does not work on fn() -> int"),
     ];
     for (text, message) in cases {
         std::fs::write(dir.join("x.bt"), text).unwrap();
@@ -167,6 +196,11 @@ fn crashes_say_what_and_where() {
         ("crash.bt", std::fs::read_to_string(programs().join("crash.bt")).unwrap(), "crash.bt:4: index 3 is out of bounds (length 3)"),
         ("zero.bt", "x := 0\nprint! 1 / x\n".into(), "zero.bt:2: division by zero"),
         ("deep.bt", "fn f(n: int) -> int { 1 + f(n) }\nprint! f(1)\n".into(), "recursion is too deep"),
+        (
+            "loop.bt",
+            "type R { f: fn(R) -> int }\nr := R { f: fn(r: R) -> int { 1 + r.f(r) } }\nprint! r.f(r)\n".into(),
+            "recursion is too deep",
+        ),
     ];
     for (name, text, message) in cases {
         std::fs::write(dir.join(name), text).unwrap();
