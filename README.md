@@ -50,7 +50,7 @@ irm https://raw.githubusercontent.com/BackTape-Language/backtape/main/install.ps
 Anything else with Rust (Raspberry Pi and friends):
 
 ```sh
-cargo install --git https://github.com/BackTape-Language/backtape --locked
+cargo install backtape --locked
 ```
 
 ## Sixty seconds
