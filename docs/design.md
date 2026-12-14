@@ -96,7 +96,7 @@ measured.
 
 ## Not in v1
 
-Maps, closures, generics for user functions, a package manager, GPU outside macOS, Windows arm64. (Python modules, then modules, maps and generic functions came in v2; see below.)
+Maps, closures, generics for user functions, a package manager, GPU outside macOS, Windows arm64. (Python modules, then modules, maps and generic functions, then generic types and closures came later; see below.)
 
 ## Modules, maps and generic functions (v2)
 
@@ -118,6 +118,28 @@ types is refused at 16 lists or maps deep.
 and an open-addressing table of places, all in the map's arena. Values put into a map are copied to
 its arena first, as for lists. A fixed hash, so order and timing do not change from run to run.
 `remove` is O(n).
+
+## Constants, generic types and closures (1.4)
+
+Again front end and runtime only.
+
+**`$` constants.** `main` builds each one once, before anything else, and keeps it in a word of zeroed
+memory that functions read. (Up to 1.3.0 every function rebuilt the constants it named: the copies
+were never freed at the top level, and building one inside a parallel `each` crashed.) Because the
+value is now shared, writing through the constant's name is refused. A module may declare constants;
+they are ordered by what they are made from, since files may import each other.
+
+**Generic types.** `type Pair<A, B>`. One record type per set of types, made when first mentioned, so
+nothing after the checker knows about generics. A literal takes its types from the place it goes to,
+or else from its values. At most 16 levels deep and 1000 copies.
+
+**Closures.** `fn(x: int) -> int { ... }`, type `fn(int) -> int`. A closure is
+`[depth, code, copier, captured...]`. Captures are by value (a heap value is the same object).
+The type says nothing about what was captured, so each closure carries the routine that copies it out
+of a rewind block, made where the closure is written. Calls go through a pointer, which the
+recursion analysis does not follow, so closure bodies always check the stack. A closure cannot call
+`!` functions: the type would otherwise have to record it, and the rule "no `!`, no I/O" would break.
+`each` treats a closure call as something that may write, and runs on one thread.
 
 ## Python modules (v2)
 
