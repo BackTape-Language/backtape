@@ -1,0 +1,11 @@
+import "shapes"
+import "lib/tally"
+
+fn area() -> str { "my own area" }
+
+r := shapes.Rect { w: 2.0, h: 3.0 }
+print! shapes.area(r), area()
+print! shapes.largest([r, shapes.square(4.0)])
+tally.say! "hello"
+print! tally.count(["a", "b", "a"])
+print! tally.first([7, 8]), $ shapes.square(1.0)

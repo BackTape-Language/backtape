@@ -1,1 +1,3 @@
+import "extra"
 export fn one() -> int { 1 }
+export fn distinct(all: [str]) -> int { len(extra.tally(all)) }

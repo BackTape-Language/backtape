@@ -13,6 +13,7 @@ mod lex;
 mod lift;
 mod lower;
 mod macho;
+mod modules;
 mod msl;
 mod native;
 mod opt;
@@ -48,7 +49,13 @@ impl Error {
 
     /// `file:line:col`, the message, and the line with a caret under the spot.
     fn show(&self, path: &str, source: &str) -> String {
-        let mut out = format!("{path}:{}:{}: error: {}", self.line, self.col, self.msg);
+        let (path, line) = match modules::locate(source, self.line) {
+            (Some(spec), line) => {
+                (Path::new(path).with_file_name("").join(format!("{spec}.bt")).display().to_string(), line)
+            }
+            (None, line) => (path.to_string(), line),
+        };
+        let mut out = format!("{path}:{line}:{}: error: {}", self.col, self.msg);
         if let Some(text) = source.lines().nth((self.line as usize).wrapping_sub(1)) {
             let pad: String = text
                 .chars()
@@ -82,8 +89,14 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
+fn text(path: &Path, bytes: Vec<u8>) -> Result<String, String> {
+    let source = String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))?;
+    modules::bundle(path, source)
+}
+
+/// The program at `path` with everything it imports.
 fn read_source(path: &Path) -> Result<String, String> {
-    String::from_utf8(read(path)?).map_err(|_| format!("{} is not a text file", path.display()))
+    text(path, read(path)?)
 }
 
 fn build_module(source: &str, path: &Path, target: Target) -> Result<ir::Module, String> {
@@ -201,7 +214,7 @@ fn run(path: &str, args: &[String], interpreted: bool) -> Result<i32, String> {
             _ => return interpret(&file.module, &argv, Path::new("")),
         }
     } else {
-        String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))?
+        text(path, bytes)?
     };
     match host {
         Some(target) => run_native(&executable(&source, path, target, false)?, &name, args),
@@ -279,6 +292,10 @@ fn shader(path: &str) -> Result<i32, String> {
         return Err(format!("{path} has no 'gpu each' loops"));
     }
     for (line, code) in shaders {
+        let (path, line) = match modules::locate(&source, line) {
+            (Some(spec), line) => (format!("{spec}.bt"), line),
+            (None, line) => (path.to_string(), line),
+        };
         match code {
             Some(code) => println!("// {path}:{line}\n{code}"),
             None => println!("// {path}:{line}: this loop only runs on the CPU\n"),

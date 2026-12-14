@@ -41,7 +41,7 @@ pub fn lex(src: &str, line: u32, col: u32) -> Result<Vec<Token>, Error> {
     let mut lx = Lexer { chars, pos: 0, line, col };
     let mut out = Vec::new();
     // A script may start with '#!/usr/bin/env bt'.
-    if line == 1 && col == 1 && src.starts_with("#!") {
+    if col == 1 && src.starts_with("#!") {
         while lx.peek().is_some_and(|c| c != '\n') {
             lx.bump();
         }

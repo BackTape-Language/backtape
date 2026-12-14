@@ -1,0 +1,5 @@
+fn tally(all: [str]) -> {str: int} {
+    seen: {str: int} := {}
+    for x in all { seen[x] = get(seen, x, 0) + 1 }
+    seen
+}

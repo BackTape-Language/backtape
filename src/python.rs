@@ -116,7 +116,8 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
         .params
         .iter()
         .enumerate()
-        .filter(|(_, (_, t))| matches!(t, TyExpr::List(_)))
+        // A type parameter may stand for a list, so only plain values are left out.
+        .filter(|(_, (_, t))| !matches!(t, TyExpr::Name(n, _) if matches!(n.as_str(), "int" | "float" | "bool" | "str")))
         .map(|(i, (n, _))| (i, n.as_str()))
         .collect();
     if lists.is_empty() {

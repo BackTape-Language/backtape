@@ -3,6 +3,8 @@
 use crate::Error;
 use crate::ast::*;
 use crate::lex::{Part, Tok, Token, lex};
+use crate::modules;
+use std::collections::HashSet;
 
 const KEYWORDS: &[&str] = &[
     "and", "or", "not", "if", "else", "while", "for", "in", "break", "continue", "return", "fn",
@@ -12,10 +14,44 @@ const KEYWORDS: &[&str] = &[
 /// Deeper nesting than this is refused instead of overflowing the stack.
 const MAX_NEST: u32 = 200;
 
-/// Parses `src` into `prog`. `os` selects `os "..." { }` blocks (prelude only).
+/// Parses `src` into `prog`. `os` selects `os "..." { }` blocks (prelude only). A program's
+/// imported modules follow it in `src` (see `modules`).
 pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Result<(), Error> {
-    let mut p = Parser { toks: lex(src, 1, 1)?, pos: 0, prelude, nest: 0 };
-    p.items(prog, os, false)
+    if prelude {
+        let mut p = Parser { toks: lex(src, 1, 1)?, pos: 0, prelude, nest: 0, names: Names::default() };
+        return p.items(prog, os, false);
+    }
+    for section in modules::split(src) {
+        let toks = lex(section.text, section.line, 1)?;
+        let mut names = Names::default();
+        names.imports = modules::imports(&toks).iter().map(|i| modules::name_of(&i.1).to_string()).collect();
+        if let Some(spec) = section.spec {
+            names.module = modules::name_of(spec).to_string();
+            names.own = toks
+                .windows(2)
+                .filter_map(|w| match (&w[0].tok, &w[1].tok) {
+                    (Tok::Ident(k), Tok::Ident(n)) if k == "fn" || k == "type" => Some(n.clone()),
+                    _ => None,
+                })
+                .collect();
+            prog.sections.push((section.line, spec.to_string()));
+        }
+        Parser { toks, pos: 0, prelude, nest: 0, names }.items(prog, os, false)?;
+    }
+    Ok(())
+}
+
+/// What the names in one file refer to.
+#[derive(Default, Clone)]
+struct Names {
+    /// The module being parsed; empty for the main file.
+    module: String,
+    /// Modules this file imports.
+    imports: HashSet<String>,
+    /// Functions and types a module defines itself.
+    own: HashSet<String>,
+    /// Type parameters of the function being parsed.
+    generics: Vec<String>,
 }
 
 struct Parser {
@@ -23,6 +59,7 @@ struct Parser {
     pos: usize,
     prelude: bool,
     nest: u32,
+    names: Names,
 }
 
 type R<T> = Result<T, Error>;
@@ -118,13 +155,54 @@ impl Parser {
         }
     }
 
+    /// The whole-program name of something this file defines: `name`, or `module.name`.
+    fn full(&self, name: String) -> String {
+        if self.names.own.contains(&name) { format!("{}.{name}", self.names.module) } else { name }
+    }
+
+    /// After `word`: if it is an imported module, reads `.name` and gives `word.name`.
+    fn qualified(&mut self, word: String) -> R<String> {
+        if !self.names.imports.contains(&word) || !self.is(".") || self.spaced() {
+            return Ok(word);
+        }
+        self.bump();
+        Ok(format!("{word}.{}", self.name("a name")?))
+    }
+
+    /// A type named in a module must be its own, or say which module it is from.
+    fn type_name(&self, name: String) -> R<String> {
+        if self.names.generics.contains(&name) {
+            return Ok(name);
+        }
+        let built_in = matches!(name.as_str(), "int" | "float" | "bool" | "str");
+        if self.names.module.is_empty() || built_in || name.contains('.') || self.names.own.contains(&name) {
+            Ok(self.full(name))
+        } else {
+            self.err(format!("unknown type '{name}'"))
+        }
+    }
+
+    /// The name of a new variable.
+    fn variable(&mut self, what: &str) -> R<String> {
+        if let Tok::Ident(s) = self.peek()
+            && self.names.imports.contains(s)
+        {
+            return self.err(format!("'{s}' is a module here; use another name"));
+        }
+        self.name(what)
+    }
+
     fn items(&mut self, prog: &mut Program, os: &[&str], inside_os: bool) -> R<()> {
         loop {
             self.skip_newlines();
             if *self.peek() == Tok::Eof || (inside_os && self.is("}")) {
                 return Ok(());
             }
-            if self.is_kw("fn") {
+            if !self.prelude && self.is_kw("import") && matches!(self.peek_at(1), Tok::Str(_)) {
+                self.bump();
+                self.bump();
+                self.end_of_stmt()?;
+            } else if self.is_kw("fn") {
                 prog.funcs.push(self.func()?);
             } else if self.is_kw("export") {
                 self.bump();
@@ -132,7 +210,8 @@ impl Parser {
                     return self.err("'export' goes before 'fn'");
                 }
                 let mut f = self.func()?;
-                f.exported = true;
+                // Only the file being built offers things to Python.
+                f.exported = self.names.module.is_empty();
                 prog.funcs.push(f);
             } else if self.is_kw("type") {
                 prog.records.push(self.record()?);
@@ -163,6 +242,8 @@ impl Parser {
                         }
                     }
                 }
+            } else if !self.names.module.is_empty() {
+                return self.err("a module only defines things; top-level code runs in the main file");
             } else {
                 let s = self.stmt()?;
                 prog.main.push(s);
@@ -182,11 +263,27 @@ impl Parser {
         let line = self.here().0;
         self.bump();
         let name = self.name("a function name")?;
+        let name = self.full(name);
+        let mut generics = Vec::new();
+        if self.eat("<") {
+            loop {
+                let t = self.name("a type parameter")?;
+                if !t.starts_with(|c: char| c.is_uppercase()) {
+                    return self.err(format!("type parameters start with a capital letter: '{t}'"));
+                }
+                generics.push(t);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.expect(">")?;
+        }
+        self.names.generics = generics.clone();
         self.expect("(")?;
         let mut params = Vec::new();
         while !self.eat(")") {
             self.skip_newlines();
-            let p = self.name("a parameter name")?;
+            let p = self.variable("a parameter name")?;
             self.expect(":")?;
             params.push((p, self.type_expr()?));
             self.skip_newlines();
@@ -197,7 +294,9 @@ impl Parser {
         }
         let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
         let body = self.braces()?;
-        Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false })
+        self.names.generics.clear();
+        let module = self.names.module.clone();
+        Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false, module, generics })
     }
 
     fn record(&mut self) -> R<Record> {
@@ -219,6 +318,7 @@ impl Parser {
             fields.push((f, self.type_expr()?));
             self.eat(",");
         }
+        let name = self.full(name);
         Ok(Record { name, fields, line })
     }
 
@@ -240,6 +340,7 @@ impl Parser {
             return self.err("expected 'fn'");
         }
         let name = self.name("a function name")?;
+        let name = self.full(name);
         self.expect("(")?;
         let is_float = |t: &TyExpr| matches!(t, TyExpr::Name(n, _) if n == "float");
         let (mut params, mut float_params) = (0, 0u32);
@@ -266,8 +367,17 @@ impl Parser {
             self.expect("]")?;
             return Ok(TyExpr::List(Box::new(inner)));
         }
+        if self.eat("{") {
+            let key = self.type_expr()?;
+            self.expect(":")?;
+            let value = self.type_expr()?;
+            self.expect("}")?;
+            return Ok(TyExpr::Map(Box::new(key), Box::new(value)));
+        }
         let line = self.here().0;
-        Ok(TyExpr::Name(self.name("a type")?, line))
+        let name = self.name("a type")?;
+        let name = self.qualified(name)?;
+        Ok(TyExpr::Name(self.type_name(name)?, line))
     }
 
     fn braces(&mut self) -> R<Vec<Stmt>> {
@@ -298,7 +408,7 @@ impl Parser {
             return Ok(Stmt::While { cond, body: self.braces()? });
         }
         if self.eat_kw("for") {
-            let var = self.name("a loop variable")?;
+            let var = self.variable("a loop variable")?;
             if !self.eat_kw("in") {
                 return self.err("expected 'in'");
             }
@@ -320,7 +430,7 @@ impl Parser {
         }
         // `name := value` and `name: Type := value`
         if matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Punct(":=" | ":")) {
-            let name = self.name("a variable name")?;
+            let name = self.variable("a variable name")?;
             if name.ends_with('!') {
                 return self.err("variable names cannot end with '!'");
             }
@@ -456,7 +566,7 @@ impl Parser {
                 if self.is("(") && !self.spaced() {
                     let mut args = vec![e];
                     args.extend(self.call_args()?);
-                    e = Expr::new(ExprKind::Call(name, args), line, col);
+                    e = Expr::new(ExprKind::Call(self.full(name), args), line, col);
                 } else {
                     e = Expr::new(ExprKind::Field(Box::new(e), name), line, col);
                 }
@@ -523,7 +633,8 @@ impl Parser {
                     out.push(match part {
                         Part::Lit(s) => StrPart::Lit(s),
                         Part::Code(code, l, c) => {
-                            let mut sub = Parser { toks: lex(&code, l, c)?, pos: 0, prelude: self.prelude, nest: self.nest };
+                            let names = self.names.clone();
+                            let mut sub = Parser { toks: lex(&code, l, c)?, pos: 0, prelude: self.prelude, nest: self.nest, names };
                             let e = sub.expr()?;
                             if !matches!(sub.peek(), Tok::Newline | Tok::Eof) {
                                 return sub.err(format!("unexpected {} inside {{...}}", sub.found()));
@@ -564,6 +675,27 @@ impl Parser {
                 }
                 at(ExprKind::List(items))
             }
+            // Blocks are read by `braces`, so a `{` where a value belongs is a map.
+            Tok::Punct("{") => {
+                self.bump();
+                let mut entries = Vec::new();
+                loop {
+                    self.skip_newlines();
+                    if self.eat("}") {
+                        break;
+                    }
+                    let key = self.expr()?;
+                    self.expect(":")?;
+                    self.skip_newlines();
+                    entries.push((key, self.expr()?));
+                    self.skip_newlines();
+                    if !self.eat(",") {
+                        self.expect("}")?;
+                        break;
+                    }
+                }
+                at(ExprKind::Map(entries))
+            }
             Tok::Ident(word) => match word.as_str() {
                 "true" | "false" => {
                     self.bump();
@@ -582,12 +714,15 @@ impl Parser {
                 k if KEYWORDS.contains(&k) => self.err(format!("unexpected '{k}'")),
                 _ => {
                     self.bump();
+                    let word = self.qualified(word)?;
                     let effect = word.ends_with('!');
                     if self.is("(") && !self.spaced() {
                         let args = self.call_args()?;
-                        return at(ExprKind::Call(word, args));
+                        return at(ExprKind::Call(self.full(word), args));
                     }
-                    if word.starts_with(|c: char| c.is_uppercase()) && self.is("{") {
+                    let last = word.rsplit('.').next().unwrap_or_default();
+                    if last.starts_with(|c: char| c.is_uppercase()) && self.is("{") {
+                        let word = self.type_name(word)?;
                         return self.record_literal(word, line, col);
                     }
                     if self.starts_argument(effect) {
@@ -601,10 +736,10 @@ impl Parser {
                         } else {
                             args.push(self.postfix()?);
                         }
-                        return at(ExprKind::Call(word, args));
+                        return at(ExprKind::Call(self.full(word), args));
                     }
                     if effect {
-                        return at(ExprKind::Call(word, Vec::new()));
+                        return at(ExprKind::Call(self.full(word), Vec::new()));
                     }
                     at(ExprKind::Var(word))
                 }
@@ -665,7 +800,7 @@ impl Parser {
     fn each(&mut self, gpu: bool) -> R<Expr> {
         let (line, col) = self.here();
         self.bump();
-        let var = self.name("a variable name")?;
+        let var = self.variable("a variable name")?;
         if !self.eat_kw("in") {
             return self.err("expected 'in'");
         }

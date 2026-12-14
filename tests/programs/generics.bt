@@ -1,0 +1,47 @@
+// one function, any type it makes sense for
+fn first<T>(xs: [T]) -> T { xs[0] }
+
+fn biggest<T>(a: T, b: T) -> T { if a > b { a } else { b } }
+
+fn reversed<T>(xs: [T]) -> [T] {
+    out: [T] := []
+    for i in 0..len(xs) { out.push(xs[len(xs) - 1 - i]) }
+    out
+}
+
+fn repeated<T>(x: T, n: int) -> [T] {
+    if n == 0 {
+        empty: [T] := []
+        return empty
+    }
+    out := repeated(x, n - 1)
+    out.push(x)
+    out
+}
+
+fn pair<K, V>(k: K, v: V) -> str { "{k}={v}" }
+
+fn group<K, V>(keys: [K], values: [V]) -> {K: [V]} {
+    out: {K: [V]} := {}
+    for i in 0..len(keys) {
+        if not contains(out, keys[i]) { out[keys[i]] = [] }
+        out[keys[i]].push(values[i])
+    }
+    out
+}
+
+fn say!<T>(x: T) { print! x }
+
+type Point { x: int, y: int }
+
+print! first([3, 1]), first(["b", "a"]), first([[2.5]])
+print! biggest(2, 9), biggest(1.5, 0.5), biggest("ape", "bee")
+print! reversed([1, 2, 3]), reversed(["x", "y"])
+print! repeated(Point { x: 1, y: 2 }, 2)
+print! repeated(true, 3), len(repeated("", 0))
+print! pair(1, "one"), pair("pi", 3.5)
+print! group(["a", "b", "a"], [1, 2, 3])
+say! Point { x: 3, y: 4 }
+say! "done"
+print! each i in 0..5 -> biggest(i, 2)
+print! $ reversed([1, 2, 3])
