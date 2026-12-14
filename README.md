@@ -118,6 +118,7 @@ plays["Hum"] += 1
 empty: {str: [int]} := {}                // an empty map needs its type
 for title in plays { print! "{title}: {plays[title]}" }
 print! get(plays, "Wow", 0), contains(plays, "Wow")   // no crash for a missing key
+print!({"a": 1})                         // a map written in place needs the brackets
 
 // generic functions: the types come from what you pass
 fn biggest<T>(a: T, b: T) -> T { if a > b { a } else { b } }

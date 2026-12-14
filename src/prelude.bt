@@ -241,14 +241,18 @@ fn __range(a: int, b: int) -> int {
 // A slot holds 0, or 1 + the place of its key, so keys keep the order they arrived in.
 // `text` is 1 when the keys are strings.
 
-fn __map_table(size: int, d: int) -> int {
-    table := __list_new_at(size, d)
+fn __map_clear(table: int, size: int) {
     data := peek64(table + 24)
     i := 0
     while i < size {
         poke64(data + i * 8, 0)
         i += 1
     }
+}
+
+fn __map_table(size: int, d: int) -> int {
+    table := __list_new_at(size, d)
+    __map_clear(table, size)
     poke64(table + 8, size)
     table
 }
@@ -306,8 +310,11 @@ fn __map_has(m: int, key: int, text: int) -> int {
     1
 }
 
+// Fills the slots again, in the table there is when it is already `size`: a removal must not
+// take memory.
 fn __map_index(m: int, size: int, text: int) {
-    poke64(m + 32, __map_table(size, peek64(m)))
+    table := peek64(m + 32)
+    if peek64(table + 8) == size { __map_clear(table, size) } else { poke64(m + 32, __map_table(size, peek64(m))) }
     keys := peek64(peek64(m + 16) + 24)
     i := 0
     while i < peek64(m + 8) {
