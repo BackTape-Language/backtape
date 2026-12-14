@@ -96,7 +96,28 @@ measured.
 
 ## Not in v1
 
-Maps, closures, generics for user functions, a package manager, GPU outside macOS, Windows arm64. (Python modules came in v2; see below.)
+Maps, closures, generics for user functions, a package manager, GPU outside macOS, Windows arm64. (Python modules, then modules, maps and generic functions came in v2; see below.)
+
+## Modules, maps and generic functions (v2)
+
+All three live in the front end and the runtime; the IR and the code generators did not change.
+
+**Modules.** `import "path"` (a contextual word, so `import` is still a legal name). `bt` appends every
+imported file to the source behind a `//bt:module path` line, and that one text is what is parsed,
+embedded and decompiled. Line numbers are those of the whole text and are turned back into file and
+line for messages. A module holds only definitions, so importing runs nothing. Its names get the
+prefix `module.`; calls can never collide with `x.f(y)` method style because a module name cannot be
+a variable. `export` in an imported module is ignored.
+
+**Generic functions.** `fn f<T>(...)`. Types are inferred from the arguments; there is no
+`f<int>(x)`. The checker makes one ordinary function per set of types, so nothing after it knows
+about generics. Bodies are checked per copy (no trait bounds). Recursion that asks for ever deeper
+types is refused at 16 lists or maps deep.
+
+**Maps.** `{K: V}`, keys `int` or `str`. In `prelude.bt`: two lists (keys, values) in insertion order
+and an open-addressing table of places, all in the map's arena. Values put into a map are copied to
+its arena first, as for lists. A fixed hash, so order and timing do not change from run to run.
+`remove` is O(n).
 
 ## Python modules (v2)
 
