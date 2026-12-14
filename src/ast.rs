@@ -170,6 +170,8 @@ pub struct Program {
     pub funcs: Vec<Func>,
     pub externs: Vec<Extern>,
     pub main: Vec<Stmt>,
+    /// Modules' `name := $ value` lines, named `module.name`; the checker puts them first in `main`.
+    pub module_consts: Vec<Stmt>,
     /// Where each imported module starts in the source: first line and path.
     pub sections: Vec<(u32, String)>,
 }

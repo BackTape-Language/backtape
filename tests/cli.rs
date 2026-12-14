@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
@@ -130,6 +130,15 @@ fn modules_say_what_is_wrong_and_where() {
     stops("import \"nothing\"\n", "cannot read");
     write("lib/m.bt", "fn g() -> int { 2 }\n");
     stops("import \"m\"\nimport \"lib/m\"\n", "two different modules are called 'm'");
+    write("m.bt", "x := 1\n");
+    stops("import \"m\"\n", "a module only defines things");
+    write("m.bt", "x := $ [1]\n");
+    stops("import \"m\"\nm.x[0] = 2\n", "'m.x' is a $ constant");
+    // `$ read!` in a module starts beside the module.
+    write("lib/data.bt", "words := $ read! \"w.txt\"\n");
+    write("lib/w.txt", "beside me");
+    write("main.bt", "import \"lib/data\"\nprint! data.words\n");
+    assert_eq!(ok(run(&dir, BT, &["run", "--interpret", "main.bt"])), "beside me\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -150,6 +159,9 @@ fn new_mistakes_are_explained() {
         ),
         ("fn f<T>(x: T) -> int { f([x]) }\nprint! f(1)\n", "keeps making new types"),
         ("m := {1: 1}\nprint! each i in 0..3 -> remove(m, i)\n", "cannot change"),
+        ("xs := $ [1]\nxs[0] = 2\n", "'xs' is a $ constant"),
+        ("xs := $ [1]\nfn f() { push(xs, 2) }\n", "'xs' is a $ constant"),
+        ("fn f() -> int { k }\na := $ f()\nk := $ 1\n", "'k' has no value yet"),
     ];
     for (text, message) in cases {
         std::fs::write(dir.join("x.bt"), text).unwrap();

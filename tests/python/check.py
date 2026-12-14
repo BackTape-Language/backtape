@@ -47,6 +47,8 @@ def basics():
     for bad in (lambda: fast.add(1.5, 1), lambda: fast.add(1), lambda: fast.flip(1), lambda: fast.half("x")):
         raises(TypeError, bad)
     raises(OverflowError, lambda: fast.add(2**64, 1))
+    # a constant is built when the module loads and is still there after other calls
+    assert [fast.nth(3), fast.add(1, 1), fast.nth(9)] == [13, 2, 19]
 
 
 def errors():

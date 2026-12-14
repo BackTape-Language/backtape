@@ -20,8 +20,8 @@ pub struct Checked {
     /// Functions that allocate or write shared memory (directly or through calls),
     /// so `each` cannot run them on several threads.
     pub unshareable: HashSet<String>,
-    /// Top-level `x := $ ...` names, in order.
-    pub consts: Vec<String>,
+    /// Top-level `x := $ ...` names and their types, in order. Each is built once.
+    pub consts: Vec<(String, Ty)>,
 }
 
 #[derive(Clone)]
@@ -29,6 +29,8 @@ struct Var {
     name: String,
     ty: Ty,
     constant: bool,
+    /// A top-level `$` constant: every function reads the same value, so nothing may change it.
+    shared: bool,
 }
 
 struct Checker<'a> {
@@ -48,8 +50,8 @@ struct Checker<'a> {
     effects: bool,
     prelude: bool,
     loops: u32,
-    /// The function being checked is from an imported module, which sees only its own names.
-    in_module: bool,
+    /// The imported module being checked, which sees only its own names; empty for the main file.
+    module: String,
     /// Scope index where the innermost `each` body starts; assignments cannot reach outside it.
     each_floor: usize,
     comptime: bool,
@@ -179,6 +181,9 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         records.push(RecInfo { name: r.name.clone(), fields });
     }
 
+    let ordered = order_consts(std::mem::take(&mut prog.module_consts), &prog.funcs);
+    prog.main.splice(0..0, ordered);
+
     let (generic, plain): (Vec<Func>, Vec<Func>) =
         std::mem::take(&mut prog.funcs).into_iter().partition(|f| !f.generics.is_empty());
     prog.funcs = plain;
@@ -230,7 +235,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         effects: true,
         prelude: false,
         loops: 0,
-        in_module: false,
+        module: String::new(),
         each_floor: 0,
         comptime: false,
     };
@@ -239,14 +244,20 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     let mut consts = Vec::new();
     ck.scopes.push(Vec::new());
     for s in &mut prog.main {
-        if let Stmt::Let { name, value, .. } = s
+        if let Stmt::Let { name, ann, value, .. } = s
             && is_const_expr(value)
         {
             let (name, mut value) = (name.clone(), value.clone());
-            let ty = ck.expr(&mut value, None)?;
-            ck.scopes[0].push(Var { name: name.clone(), ty: ty.clone(), constant: true });
-            ck.globals.push(Var { name: name.clone(), ty, constant: true });
-            consts.push(name);
+            ck.module = module_of(&name).to_string();
+            let want = match ann {
+                Some(t) => Some(resolve(t, &ck.record_names(), &ck.bindings)?),
+                None => None,
+            };
+            let ty = ck.expr(&mut value, want.as_ref())?;
+            let var = Var { name: name.clone(), ty: ty.clone(), constant: true, shared: true };
+            ck.scopes[0].push(var.clone());
+            ck.globals.push(var);
+            consts.push((name, ty));
         }
     }
     ck.scopes.clear();
@@ -256,7 +267,6 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     }
 
     ck.ret = Ty::Unit;
-    ck.in_module = false;
     ck.prelude = false;
     ck.effects = true;
     ck.globals.clear();
@@ -265,13 +275,17 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         if let Stmt::Return(_, line) = s {
             return err_at(*line, "'return' only works inside a function; use exit! to stop");
         }
+        ck.module = match s {
+            Stmt::Let { name, .. } => module_of(name).to_string(),
+            _ => String::new(),
+        };
         ck.stmt(s)?;
     }
 
     // The copies of generic functions, which may ask for more copies.
     ck.globals = consts
         .iter()
-        .filter_map(|n| ck.scopes[0].iter().find(|v| v.name == *n).cloned())
+        .filter_map(|(n, _)| ck.scopes[0].iter().find(|v| v.name == *n).cloned())
         .collect();
     let mut made = Vec::new();
     while let Some((mut f, bindings)) = ck.pending.pop() {
@@ -336,11 +350,11 @@ impl Checker<'_> {
         let (params, ret) = (sig.params.clone(), sig.ret.clone());
         self.ret = ret.clone();
         self.prelude = f.prelude;
-        self.in_module = !f.module.is_empty();
+        self.module = f.module.clone();
         self.effects = f.prelude || f.name.split('<').next().unwrap_or_default().ends_with('!');
         self.scopes = vec![Vec::new()];
         for ((name, _), ty) in f.params.iter().zip(&params) {
-            self.scopes[0].push(Var { name: name.clone(), ty: ty.clone(), constant: false });
+            self.scopes[0].push(Var { name: name.clone(), ty: ty.clone(), constant: false, shared: false });
         }
         let want = (ret != Ty::Unit).then_some(ret);
         let got = self.block(&mut f.body, want.as_ref());
@@ -420,8 +434,28 @@ impl Checker<'_> {
                 return Some((i, v));
             }
         }
-        let constants = if self.in_module { &[][..] } else { &self.globals[..] };
-        constants.iter().rev().find(|v| v.name == name).map(|v| (0, v))
+        // A module sees its own constants and imported ones, which all have dots in their names.
+        let hidden = !self.module.is_empty() && !name.contains('.');
+        self.globals.iter().rev().find(|v| !hidden && v.name == name).map(|v| (0, v))
+    }
+
+    /// In a module, a bare name that is not a local is one of its own constants.
+    fn qualify(&self, name: &mut String) {
+        if !self.module.is_empty() && self.lookup(name).is_none() {
+            let full = format!("{}.{name}", self.module);
+            if self.lookup(&full).is_some() {
+                *name = full;
+            }
+        }
+    }
+
+    /// The shared constant that writing to `e` would change.
+    fn shared_root<'e>(&self, e: &'e Expr) -> Option<&'e str> {
+        match &e.kind {
+            ExprKind::Var(n) => self.lookup(n).filter(|v| v.1.shared).map(|_| n.as_str()),
+            ExprKind::Index(base, _) | ExprKind::Field(base, _) => self.shared_root(base),
+            _ => None,
+        }
     }
 
     /// Checks a block and returns the type of its value.
@@ -481,10 +515,15 @@ impl Checker<'_> {
                     return err_at(*line, format!("'{name}' already exists here; use '=' to change it"));
                 }
                 let constant = is_const_expr(value);
+                // Only the main file's own top level has one scope.
+                let shared = constant && self.scopes.len() == 1;
                 let ty = want.unwrap_or(ty);
-                self.scopes.last_mut().unwrap().push(Var { name: name.clone(), ty, constant });
+                self.scopes.last_mut().unwrap().push(Var { name: name.clone(), ty, constant, shared });
             }
             Stmt::Assign { target, op, value, line } => {
+                if let ExprKind::Var(name) = &mut target.kind {
+                    self.qualify(name);
+                }
                 let ty = if let ExprKind::Var(name) = &target.kind {
                     let Some((depth, var)) = self.lookup(name) else {
                         return err(target, format!("'{name}' does not exist; use ':=' to create it"));
@@ -507,6 +546,9 @@ impl Checker<'_> {
                         && base.ty == Ty::Str
                     {
                         return err(target, "text cannot be changed in place");
+                    }
+                    if let Some(n) = self.shared_root(target) {
+                        return err(target, constant_message(n));
                     }
                     ty
                 };
@@ -533,7 +575,7 @@ impl Checker<'_> {
             }
             Stmt::For { var, iter, body, .. } => {
                 let ty = self.iter(iter)?;
-                self.scopes.push(vec![Var { name: var.clone(), ty, constant: false }]);
+                self.scopes.push(vec![Var { name: var.clone(), ty, constant: false, shared: false }]);
                 self.loops += 1;
                 self.block(body, None)?;
                 self.loops -= 1;
@@ -612,15 +654,18 @@ impl Checker<'_> {
                 }
                 Ty::Str
             }
-            ExprKind::Var(name) => match self.lookup(name) {
-                Some((_, v)) => {
-                    if self.comptime && !v.constant {
-                        return fail(format!("'$' runs while compiling, so it cannot see '{name}'"));
+            ExprKind::Var(name) => {
+                self.qualify(name);
+                match self.lookup(name) {
+                    Some((_, v)) => {
+                        if self.comptime && !v.constant {
+                            return fail(format!("'$' runs while compiling, so it cannot see '{name}'"));
+                        }
+                        v.ty.clone()
                     }
-                    v.ty.clone()
+                    None => return fail(format!("'{name}' does not exist")),
                 }
-                None => return fail(format!("'{name}' does not exist")),
-            },
+            }
             ExprKind::Unary(op, x) => match op {
                 UnOp::Not => {
                     self.expect(x, &Ty::Bool)?;
@@ -783,7 +828,7 @@ impl Checker<'_> {
             }
             ExprKind::Each { var, source, filter, body, .. } => {
                 let elem = self.iter(source)?;
-                self.scopes.push(vec![Var { name: var.clone(), ty: elem, constant: self.comptime }]);
+                self.scopes.push(vec![Var { name: var.clone(), ty: elem, constant: self.comptime, shared: false }]);
                 let saved = (self.effects, self.each_floor, self.loops);
                 self.effects = false;
                 self.each_floor = self.scopes.len() - 1;
@@ -826,7 +871,7 @@ impl Checker<'_> {
 
     /// A module's own functions were given their full names; a bare one in it is the main file's.
     fn visible(&self, name: &str) -> bool {
-        !self.in_module || name.contains('.') || name.starts_with("__")
+        self.module.is_empty() || name.contains('.') || name.starts_with("__")
     }
 
     /// `!` functions only from `!` functions and the top level.
@@ -971,8 +1016,13 @@ impl Checker<'_> {
                 return fail(format!("unknown function '{name}'"));
             }
         };
-        if matches!(name, "push" | "pop" | "sort" | "remove") && self.each_floor > 0 && !self.prelude {
-            return fail("an 'each' body cannot change lists or maps".into());
+        if matches!(name, "push" | "pop" | "sort" | "remove") && !self.prelude {
+            if self.each_floor > 0 {
+                return fail("an 'each' body cannot change lists or maps".into());
+            }
+            if let Some(n) = args.first().and_then(|a| self.shared_root(a)) {
+                return fail(constant_message(n));
+            }
         }
         Ok(ty)
     }
@@ -1070,6 +1120,81 @@ fn walk(body: &[Stmt], f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
             Stmt::Return(None, _) | Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
+}
+
+fn constant_message(name: &str) -> String {
+    format!("'{name}' is a $ constant and cannot change; change a copy of it")
+}
+
+/// The module in a full name: `shapes` for `shapes.unit`, nothing for `unit`.
+fn module_of(name: &str) -> &str {
+    name.rsplit_once('.').map_or("", |s| s.0)
+}
+
+/// The constants among `known` that running `e`, written in `module`, can read: directly or
+/// through the functions it calls.
+pub fn const_reads(e: &Expr, module: &str, funcs: &[Func], known: &HashSet<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut called = HashSet::new();
+    // Code still to look at, its module, and the names that are its own variables.
+    let mut work = vec![(e.clone(), module.to_string(), HashSet::<String>::new())];
+    while let Some((e, module, locals)) = work.pop() {
+        let mut calls = Vec::new();
+        walk_expr(
+            &e,
+            &mut |x| match &x.kind {
+                ExprKind::Var(n) if !locals.contains(n) => {
+                    let own = format!("{module}.{n}");
+                    if !module.is_empty() && known.contains(own.as_str()) {
+                        out.push(own);
+                    } else if known.contains(n.as_str()) {
+                        out.push(n.clone());
+                    }
+                }
+                ExprKind::Call(n, _) => calls.push(n.clone()),
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        for f in funcs.iter().filter(|f| !f.prelude && calls.contains(&f.name)) {
+            if !called.insert(f.name.clone()) {
+                continue;
+            }
+            let body = Expr::new(ExprKind::Rewind(f.body.clone()), 1, 1);
+            let mut locals: HashSet<String> = f.params.iter().map(|p| p.0.clone()).collect();
+            walk_expr(&body, &mut |_| {}, &mut |s| {
+                if let Stmt::Let { name, .. } | Stmt::For { var: name, .. } = s {
+                    locals.insert(name.clone());
+                }
+            });
+            work.push((body, f.module.clone(), locals));
+        }
+    }
+    out
+}
+
+/// Module constants in an order where each comes after the ones it is made from. Files may
+/// import each other, so the order of the files says nothing.
+fn order_consts(consts: Vec<Stmt>, funcs: &[Func]) -> Vec<Stmt> {
+    fn visit(i: usize, consts: &[Stmt], funcs: &[Func], known: &HashSet<&str>, seen: &mut [bool], out: &mut Vec<Stmt>) {
+        let Stmt::Let { name, value, .. } = &consts[i] else { return };
+        if std::mem::replace(&mut seen[i], true) {
+            return;
+        }
+        for read in const_reads(value, module_of(name), funcs, known) {
+            if let Some(j) = consts.iter().position(|c| matches!(c, Stmt::Let { name, .. } if *name == read)) {
+                visit(j, consts, funcs, known, seen, out);
+            }
+        }
+        out.push(consts[i].clone());
+    }
+    let known: HashSet<&str> = consts.iter().filter_map(|c| if let Stmt::Let { name, .. } = c { Some(name.as_str()) } else { None }).collect();
+    let mut seen = vec![false; consts.len()];
+    let mut out = Vec::new();
+    for i in 0..consts.len() {
+        visit(i, &consts, funcs, &known, &mut seen, &mut out);
+    }
+    out
 }
 
 /// Builtins that only read: everything else that makes or changes data is listed by exclusion.

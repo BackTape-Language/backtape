@@ -3,6 +3,8 @@ export fn half(x: float) -> float { x / 2.0 }
 export fn flip(x: bool) -> bool { not x }
 export fn quiet!() { print! "from BackTape" }
 fn hidden() -> int { 1 }
+table := $ range(10, 20)
+export fn nth(i: int) -> int { table[i] }
 export fn at(i: int) -> int {
     v := [1, 2, 3]
     v[i]

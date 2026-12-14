@@ -243,12 +243,29 @@ impl Parser {
                     }
                 }
             } else if !self.names.module.is_empty() {
-                return self.err("a module only defines things; top-level code runs in the main file");
+                prog.module_consts.push(self.module_const()?);
+                self.end_of_stmt()?;
             } else {
                 let s = self.stmt()?;
                 prog.main.push(s);
                 self.end_of_stmt()?;
             }
+        }
+    }
+
+    /// The one thing a module may say at top level: `name := $ value`.
+    fn module_const(&mut self) -> R<Stmt> {
+        let (line, col) = self.here();
+        let only = "a module only defines things; its constants are written 'name := $ value'";
+        let fail = || Error::new(line, col, only.into());
+        if !matches!(self.peek(), Tok::Ident(_)) || !matches!(self.peek_at(1), Tok::Punct(":=" | ":")) {
+            return Err(fail());
+        }
+        match self.stmt()? {
+            Stmt::Let { name, ann, value, line } if matches!(value.kind, ExprKind::Comptime(_)) => {
+                Ok(Stmt::Let { name: format!("{}.{name}", self.names.module), ann, value, line })
+            }
+            _ => Err(fail()),
         }
     }
 

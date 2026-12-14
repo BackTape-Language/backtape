@@ -174,7 +174,8 @@ impl<'a> Lowerer<'a> {
         let mut lw = Lowerer {
             prog,
             checked,
-            module: Module { bss: BSS_SIZE, ..Module::default() },
+            // Each `$` constant has a word after the runtime's own memory.
+            module: Module { bss: BSS_SIZE + 8 * checked.consts.len() as u32, ..Module::default() },
             ids: HashMap::new(),
             sources: prog.funcs.iter().map(|f| (f.name.clone(), f)).collect(),
             queue: Vec::new(),
@@ -203,7 +204,18 @@ impl<'a> Lowerer<'a> {
         if !comptime && library.is_none() {
             lw.call(&mut cx, "__rt_init", vec![], false)?;
         }
-        lw.stmts(&mut cx, main)?;
+        // Constants first, so that code that runs before their line can already call readers.
+        let is_const = |s: &&Stmt| matches!(s, Stmt::Let { name, .. } if checked.consts.iter().any(|c| c.0 == *name));
+        for s in main.iter().filter(is_const) {
+            lw.stmt(&mut cx, s)?;
+            let Stmt::Let { name, .. } = s else { continue };
+            let value = Op::V(cx.find(name).expect("just declared").v);
+            let at = lw.const_slot(&mut cx, name);
+            cx.emit(Inst::Store(at, 0, value, 8));
+        }
+        for s in main.iter().filter(|s| !is_const(s)) {
+            lw.stmt(&mut cx, s)?;
+        }
         if let Some(name) = library {
             cx.leave_flow(Term::Ret(Op::C(0)));
             let init = lw.func_id("__py_init")?;
@@ -266,21 +278,16 @@ impl<'a> Lowerer<'a> {
         // Generated helpers have no signature; their last expression is their value.
         let returns = sig.is_none_or(|s| s.ret != Ty::Unit);
 
-        // `$` constants are visible in every function.
-        if !f.prelude && f.module.is_empty() {
-            let consts: Vec<&Stmt> = self
-                .prog
-                .main
-                .iter()
-                .filter(|s| matches!(s, Stmt::Let { name, .. } if self.checked.consts.contains(name)))
-                .collect();
+        // `$` constants are visible in every function: it reads the one `main` built.
+        if !f.prelude {
             let used = used_names(&f.body);
-            for s in consts {
-                if let Stmt::Let { name, .. } = s
-                    && used.contains(name)
-                    && cx.find(name).is_none()
-                {
-                    self.stmt(&mut cx, s)?;
+            let consts = &self.checked.consts;
+            for (name, ty) in consts.iter().filter(|c| used.contains(&c.0)) {
+                if cx.find(name).is_none() {
+                    let at = self.const_slot(&mut cx, name);
+                    let v = cx.load(at, 0, 8);
+                    let v = cx.copy(v);
+                    cx.declare(name, v, ty.clone());
                 }
             }
         }
@@ -292,11 +299,11 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    fn stmts(&mut self, cx: &mut Cx, body: &[Stmt]) -> R<()> {
-        for s in body {
-            self.stmt(cx, s)?;
-        }
-        Ok(())
+    fn const_slot(&mut self, cx: &mut Cx, name: &str) -> Op {
+        let i = self.checked.consts.iter().position(|c| c.0 == name).expect("a constant");
+        let d = cx.reg();
+        cx.emit(Inst::Bss(d, BSS_SIZE + 8 * i as u32));
+        Op::V(d)
     }
 
     /// Runs a block in its own scope and returns the value of its last expression.
