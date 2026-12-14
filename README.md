@@ -73,6 +73,8 @@ bt decompile hello           # the source, back again
 | Compile-time code is a separate macro language | `$ expr` is ordinary BackTape, run while compiling |
 | Readable or fast, pick one | Plain syntax, native code, no garbage collector |
 | Any function might touch the disk or network | Names ending in `!` do I/O. Nothing else can |
+| Importing a library can run its code | `import` brings in functions and types only. Nothing runs |
+| Map order is random, or depends on the runtime | Maps keep the order keys arrived in, on every system |
 | Memory is a GC or a borrow checker | `[< ... >]`: everything made inside is freed at the end |
 | Release crashes say `Segmentation fault` | `crash.bt:4: index 3 is out of bounds (length 3)` |
 | Making Python fast means a C extension and a build chain | `bt build --python` makes the extension module directly |
@@ -110,6 +112,18 @@ side[0].plays += 1
 big := each x in xs where x % 2 == 0 -> x * 3
 hot := gpu each x in xs -> x * x         // GPU on macOS, CPU elsewhere
 
+// maps: keys are int or str, and stay in the order they arrived
+plays := {"Hiss": 3, "Hum": 0}
+plays["Hum"] += 1
+empty: {str: [int]} := {}                // an empty map needs its type
+for title in plays { print! "{title}: {plays[title]}" }
+print! get(plays, "Wow", 0), contains(plays, "Wow")   // no crash for a missing key
+print!({"a": 1})                         // a map written in place needs the brackets
+
+// generic functions: the types come from what you pass
+fn biggest<T>(a: T, b: T) -> T { if a > b { a } else { b } }
+print! biggest(2, 9), biggest("ape", "bee")
+
 // memory
 report := [<
     lines := lines(read! "log.txt")      // everything built in here...
@@ -118,7 +132,7 @@ report := [<
 ```
 
 **Built in:** `len push pop sum min max abs sqrt floor sort split lines words join trim upper lower find
-contains slice repeat chr ord range copy str int float assert`
+contains slice repeat chr ord range copy str int float assert get remove keys values`
 
 **Outside world:** `print! show! read! write! input! eof! args! exit! clock! sleep! random!`
 
@@ -127,6 +141,33 @@ into the program.
 
 The logical operators are `and`, `or`, `not`. Raw memory (`peek64`, `poke8`, `bytes`), unsigned
 arithmetic, `syscall!` and `extern` exist for low-level work, and are what decompiled code is made of.
+
+## Modules
+
+```
+// shapes.bt
+type Rect { w: float, h: float }
+fn area(r: Rect) -> float { r.w * r.h }
+```
+
+```
+// main.bt
+import "shapes"                      // or "lib/shapes": the path starts beside this file
+
+r := shapes.Rect { w: 2.0, h: 3.0 }
+print! shapes.area(r)
+```
+
+- A module holds functions, types, `extern` and `import`. Top-level code is refused, so importing
+  never runs anything.
+- Everything a module defines is used as `module.name`. The module sees its own names and the ones it
+  imports, never the main file's.
+- A program and all its modules compile into one output. `bt decompile` gives back one `.bt` file:
+  your main file, then each module behind a `//bt:module path` line. It builds and runs as it is.
+
+A generic function is checked once for each set of types it is used with, so a mistake in one that
+is never called goes unreported, and `biggest` above fails for records with a message saying which
+type it was given.
 
 ## Commands
 
@@ -227,7 +268,9 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   WGSL; there is no built-in WebGPU runtime.
 - Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
   until its block ends: 100 million pushes use about 1.8 GB.
-- No maps, closures or generic functions yet. Windows is x86-64 only.
+- No closures and no generic types (`type Box<T>`) yet. Windows is x86-64 only.
+- No module-level `$` constants, and no package manager: `import` reads files you have.
+- `remove` from a map moves every later entry, so removing many keys from a big map is slow.
 - On systems with no code generator (32-bit, BSD, RISC-V) `bt run` interprets. Untested there.
 - A `--polyglot` script unpacks a program into a cache folder and runs it. Some antivirus tools
   object to that.

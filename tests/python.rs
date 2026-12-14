@@ -43,7 +43,7 @@ fn ok(output: Output) -> String {
 /// `launcher` in front of the Python command.
 fn check_modules(name: &str, python: &str, target: Option<&str>, launcher: &[&str]) {
     let dir = scratch(name);
-    for file in ["fast.bt", "boom.bt", "other.bt", "check.py"] {
+    for file in ["fast.bt", "boom.bt", "other.bt", "extra.bt", "check.py"] {
         std::fs::copy(fixtures().join(file), dir.join(file)).unwrap();
     }
     let mut build = vec!["build", "", "--python"];

@@ -142,6 +142,7 @@ fn mangle(t: &Ty) -> String {
         Ty::Str => "s".into(),
         Ty::List(t) => format!("L{}", mangle(t)),
         Ty::Rec(i) => format!("R{i}_"),
+        Ty::Map(k, v) => format!("M{}{}", mangle(k), mangle(v)),
         _ => "x".into(),
     }
 }
@@ -266,7 +267,7 @@ impl<'a> Lowerer<'a> {
         let returns = sig.is_none_or(|s| s.ret != Ty::Unit);
 
         // `$` constants are visible in every function.
-        if !f.prelude {
+        if !f.prelude && f.module.is_empty() {
             let consts: Vec<&Stmt> = self
                 .prog
                 .main
@@ -345,7 +346,7 @@ impl<'a> Lowerer<'a> {
             return Ok(name);
         }
         // Reserve the name first: a record may contain a list of itself.
-        self.generated.insert(name.clone(), Func { name: String::new(), params: Vec::new(), ret: None, body: Vec::new(), line: 1, prelude: true, exported: false });
+        self.generated.insert(name.clone(), Func { name: String::new(), params: Vec::new(), ret: None, body: Vec::new(), line: 1, prelude: true, exported: false, module: String::new(), generics: Vec::new() });
         let src = match kind {
             Helper::Promote => self.promote_source(&name, ty)?,
             Helper::Show => self.show_source(&name, ty)?,
@@ -368,7 +369,7 @@ impl<'a> Lowerer<'a> {
             }
             Ty::Rec(r) => {
                 let fields = self.checked.records[*r].fields.clone();
-                let mut src = format!("{head} out := __alloc_at(d, {})\n", 8 * (fields.len() + 1));
+                let mut src = format!("{head} out := __alloc_at(d, {})\n poke64(out, d)\n", 8 * (fields.len() + 1));
                 for (i, (_, t)) in fields.iter().enumerate() {
                     let off = 8 * (i + 1);
                     if t.is_heap() {
@@ -379,6 +380,14 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 src + " out\n}"
+            }
+            Ty::Map(key, value) => {
+                // The table of slots holds places, not pointers, so it is copied as it is.
+                let keys = self.helper(Helper::Promote, &Ty::List(key.clone()))?;
+                let values = self.helper(Helper::Promote, &Ty::List(value.clone()))?;
+                format!(
+                    "{head} out := __alloc_at(d, 40)\n poke64(out, d)\n poke64(out + 8, peek64(v + 8))\n poke64(out + 16, {keys}(peek64(v + 16), d))\n poke64(out + 24, {values}(peek64(v + 24), d))\n poke64(out + 32, __promote_flat(peek64(v + 32), d))\n out\n}}"
+                )
             }
             _ => return internal(1, "internal: nothing to copy".into()),
         })
@@ -409,7 +418,9 @@ impl<'a> Lowerer<'a> {
             }
             Ty::Rec(r) => {
                 let rec = &self.checked.records[*r];
-                let (rname, fields) = (rec.name.clone(), rec.fields.clone());
+                // Printed without the module's name, as it is written inside the module.
+                let rname = rec.name.rsplit('.').next().unwrap_or_default().to_string();
+                let fields = rec.fields.clone();
                 let mut src = format!("{head} out := \"{rname} \\{{ \"\n");
                 for (i, (f, t)) in fields.iter().enumerate() {
                     let item = self.show_expr(t, &format!("peek64(v + {})", 8 * (i + 1)))?;
@@ -417,6 +428,13 @@ impl<'a> Lowerer<'a> {
                     src += &format!(" out = __str_concat(__str_concat(out, \"{comma}{f}: \"), {item})\n");
                 }
                 src + " __str_concat(out, \" \\}\")\n}"
+            }
+            Ty::Map(key, value) => {
+                let k = self.show_expr(key, "peek64(keys + i * 8)")?;
+                let x = self.show_expr(value, "peek64(values + i * 8)")?;
+                format!(
+                    "{head} n := peek64(v + 8)\n keys := peek64(peek64(v + 16) + 24)\n values := peek64(peek64(v + 24) + 24)\n parts := __list_new(n)\n i := 0\n while i < n {{\n __list_push(parts, __str_concat(__str_concat({k}, \": \"), {x}))\n i += 1\n }}\n __str_concat(__str_concat(\"\\{{\", __join(parts, \", \")), \"\\}}\")\n}}"
+                )
             }
             _ => return internal(1, "internal: nothing to show".into()),
         })
@@ -455,7 +473,11 @@ impl<'a> Lowerer<'a> {
     }
 
     fn place(&mut self, cx: &mut Cx, line: u32) -> Op {
-        let text = format!("{}:{line}: ", self.file);
+        let section = self.prog.sections.iter().rev().find(|s| s.0 <= line);
+        let text = match section {
+            Some((start, spec)) => format!("{spec}.bt:{}: ", line - start + 1),
+            None => format!("{}:{line}: ", self.file),
+        };
         self.data(cx, text.as_bytes())
     }
 
@@ -658,6 +680,27 @@ impl<'a> Lowerer<'a> {
                 }
                 cx.emit(Inst::Mov(local.v, v));
             }
+            ExprKind::Index(base, index) if matches!(base.ty, Ty::Map(..)) => {
+                let Ty::Map(key, _) = &base.ty else { unreachable!() };
+                let map = self.expr(cx, base)?;
+                let map = Op::V(cx.copy(map));
+                let k = self.expr(cx, index)?;
+                let mut k = Op::V(cx.copy(k));
+                let mut v = self.expr(cx, value)?;
+                let text = Op::C((**key == Ty::Str) as i64);
+                if let Some(op) = op {
+                    let place = self.place(cx, line);
+                    let old = self.call(cx, "__map_get", vec![map, k, text, place], true)?;
+                    v = self.binary(cx, op, &target.ty, old, v, line)?;
+                }
+                // What the map keeps must live as long as the map does.
+                if key.is_heap() || target.ty.is_heap() {
+                    let d = cx.load(map, 0, 8);
+                    k = self.promote(cx, k, key, d)?;
+                    v = self.promote(cx, v, &target.ty, d)?;
+                }
+                self.call(cx, "__map_set", vec![map, k, v, text], false)?;
+            }
             ExprKind::Index(base, index) => {
                 let list = self.expr(cx, base)?;
                 let list = Op::V(cx.copy(list));
@@ -785,6 +828,13 @@ impl<'a> Lowerer<'a> {
                 let y = self.expr(cx, b)?;
                 self.binary(cx, *op, &ty, x, y, e.line)?
             }
+            ExprKind::Index(base, index) if matches!(base.ty, Ty::Map(..)) => {
+                let b = self.expr(cx, base)?;
+                let k = self.expr(cx, index)?;
+                let text = Op::C((index.ty == Ty::Str) as i64);
+                let place = self.place(cx, e.line);
+                self.call(cx, "__map_get", vec![b, k, text, place], true)?
+            }
             ExprKind::Index(base, index) => {
                 let b = self.expr(cx, base)?;
                 let i = self.expr(cx, index)?;
@@ -812,6 +862,17 @@ impl<'a> Lowerer<'a> {
                     self.call(cx, "__list_push", vec![list, v], false)?;
                 }
                 list
+            }
+            ExprKind::Map(entries) => {
+                let Ty::Map(key, _) = &e.ty else { return internal(e.line, "internal: map without type".into()) };
+                let text = Op::C((**key == Ty::Str) as i64);
+                let map = self.call(cx, "__map_new", vec![Op::C(entries.len() as i64)], true)?;
+                for (k, v) in entries {
+                    let k = self.expr(cx, k)?;
+                    let v = self.expr(cx, v)?;
+                    self.call(cx, "__map_set", vec![map, k, v, text], false)?;
+                }
+                map
             }
             ExprKind::Record(_, fields) => {
                 let Ty::Rec(r) = e.ty else { return internal(e.line, "internal: record without type".into()) };
@@ -943,6 +1004,18 @@ impl<'a> Lowerer<'a> {
             _ => Ty::Int,
         };
         let float = |t: &Ty| *t == Ty::Float;
+        if let Ty::Map(key, _) = &ty {
+            let text = Op::C((**key == Ty::Str) as i64);
+            match name {
+                "contains" => return self.call(cx, "__map_has", vec![a[0], a[1], text], true),
+                "get" => return self.call(cx, "__map_get_or", vec![a[0], a[1], a[2], text], true),
+                "remove" => return self.call(cx, "__map_remove", vec![a[0], a[1], text], true),
+                "keys" | "__keys" => return self.call(cx, "__map_keys", vec![a[0]], true),
+                "values" => return self.call(cx, "__map_values", vec![a[0]], true),
+                "copy" => return self.call(cx, "__map_copy", vec![a[0], text], true),
+                _ => {}
+            }
+        }
         let size = |n: &str| (n[4..].parse::<u8>().unwrap_or(64) / 8).max(1);
         let simple = |f: &str| -> Option<(&'static str, bool)> {
             Some(match f {
@@ -1145,7 +1218,7 @@ impl<'a> Lowerer<'a> {
     fn print(&mut self, cx: &mut Cx, newline: bool, args: &[Expr]) -> R<Op> {
         let allocates = args
             .iter()
-            .any(|a| a.ty.is_heap() && expr_unshareable(a, &self.users, &self.checked.unshareable) || matches!(a.ty, Ty::List(_) | Ty::Rec(_)));
+            .any(|a| a.ty.is_heap() && expr_unshareable(a, &self.users, &self.checked.unshareable) || matches!(a.ty, Ty::List(_) | Ty::Map(..) | Ty::Rec(_)));
         let emit = |lw: &mut Self, cx: &mut Cx| -> R<Option<Op>> {
             for (i, x) in args.iter().enumerate() {
                 if i > 0 {

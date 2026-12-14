@@ -1,0 +1,5 @@
+6.0 my own area
+Rect { w: 4.0, h: 4.0 }
+HELLO!
+{"a": 2, "b": 1}
+7 Rect { w: 1.0, h: 1.0 }

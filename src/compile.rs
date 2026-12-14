@@ -222,6 +222,25 @@ fn literal(vm: &Vm, checked: &Checked, ty: &Ty, v: i64, at: (u32, u32), depth: u
             }
             ExprKind::List(items)
         }
+        Ty::Map(key, value) => {
+            let len = vm.load(v + 8, 8).map_err(stop)?;
+            if len > 100_000 {
+                return Err(format!("a map of {len} items is too big to build into the program"));
+            }
+            let data = |list: i64| vm.load(list + 24, 8);
+            let keys = data(vm.load(v + 16, 8).map_err(stop)?).map_err(stop)?;
+            let values = data(vm.load(v + 24, 8).map_err(stop)?).map_err(stop)?;
+            let mut entries = Vec::new();
+            for i in 0..len {
+                let k = vm.load(keys + i * 8, 8).map_err(stop)?;
+                let x = vm.load(values + i * 8, 8).map_err(stop)?;
+                entries.push((
+                    literal(vm, checked, key, k, at, depth + 1)?,
+                    literal(vm, checked, value, x, at, depth + 1)?,
+                ));
+            }
+            ExprKind::Map(entries)
+        }
         Ty::Rec(r) => {
             if depth > 100 {
                 return Err("the value is nested too deeply".into());
@@ -310,6 +329,12 @@ fn for_each_in_expr(e: &mut Expr, f: &mut Visit) -> Result<(), Error> {
         ExprKind::Record(_, fields) => {
             for (_, a) in fields {
                 for_each_in_expr(a, f)?;
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                for_each_in_expr(k, f)?;
+                for_each_in_expr(v, f)?;
             }
         }
         ExprKind::Rewind(b) => block(b, f)?,

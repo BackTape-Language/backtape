@@ -9,6 +9,8 @@ pub enum Ty {
     Bool,
     Str,
     List(Box<Ty>),
+    /// Key and value.
+    Map(Box<Ty>, Box<Ty>),
     Rec(usize),
     /// `return`, `break` and `exit!` never produce a value.
     Never,
@@ -16,7 +18,7 @@ pub enum Ty {
 
 impl Ty {
     pub fn is_heap(&self) -> bool {
-        matches!(self, Ty::Str | Ty::List(_) | Ty::Rec(_))
+        matches!(self, Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Rec(_))
     }
 }
 
@@ -24,6 +26,7 @@ impl Ty {
 pub enum TyExpr {
     Name(String, u32),
     List(Box<TyExpr>),
+    Map(Box<TyExpr>, Box<TyExpr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +83,8 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     Field(Box<Expr>, String),
     List(Vec<Expr>),
+    /// `{key: value, ...}`
+    Map(Vec<(Expr, Expr)>),
     Record(String, Vec<(String, Expr)>),
     /// `[< ... >]`
     Rewind(Vec<Stmt>),
@@ -133,6 +138,10 @@ pub struct Func {
     pub prelude: bool,
     /// `export fn`: what a Python module offers.
     pub exported: bool,
+    /// The imported module it comes from; empty for the main file and the runtime.
+    pub module: String,
+    /// `fn f<T, U>`: the checker makes one copy for each set of types it is used with.
+    pub generics: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -161,4 +170,6 @@ pub struct Program {
     pub funcs: Vec<Func>,
     pub externs: Vec<Extern>,
     pub main: Vec<Stmt>,
+    /// Where each imported module starts in the source: first line and path.
+    pub sections: Vec<(u32, String)>,
 }

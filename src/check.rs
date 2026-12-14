@@ -33,7 +33,13 @@ struct Var {
 
 struct Checker<'a> {
     records: &'a [RecInfo],
-    sigs: &'a HashMap<String, Sig>,
+    sigs: HashMap<String, Sig>,
+    /// Generic functions, never checked themselves: only the copies made for real types are.
+    templates: &'a HashMap<String, Func>,
+    /// Copies still to be checked, with what their type parameters stand for.
+    pending: Vec<(Func, HashMap<String, Ty>)>,
+    /// The type parameters of the function being checked.
+    bindings: HashMap<String, Ty>,
     externs: &'a [Extern],
     scopes: Vec<Vec<Var>>,
     globals: Vec<Var>,
@@ -42,6 +48,8 @@ struct Checker<'a> {
     effects: bool,
     prelude: bool,
     loops: u32,
+    /// The function being checked is from an imported module, which sees only its own names.
+    in_module: bool,
     /// Scope index where the innermost `each` body starts; assignments cannot reach outside it.
     each_floor: usize,
     comptime: bool,
@@ -64,6 +72,7 @@ pub fn type_name(t: &Ty, records: &[RecInfo]) -> String {
         Ty::Bool => "bool".into(),
         Ty::Str => "str".into(),
         Ty::List(t) => format!("[{}]", type_name(t, records)),
+        Ty::Map(k, v) => format!("{{{}: {}}}", type_name(k, records), type_name(v, records)),
         Ty::Rec(i) => records[*i].name.clone(),
         Ty::Unit => "nothing".into(),
         Ty::Never => "never".into(),
@@ -71,9 +80,17 @@ pub fn type_name(t: &Ty, records: &[RecInfo]) -> String {
     }
 }
 
-fn resolve(t: &TyExpr, names: &HashMap<String, usize>) -> R<Ty> {
+fn resolve(t: &TyExpr, names: &HashMap<String, usize>, bound: &HashMap<String, Ty>) -> R<Ty> {
     Ok(match t {
-        TyExpr::List(t) => Ty::List(Box::new(resolve(t, names)?)),
+        TyExpr::List(t) => Ty::List(Box::new(resolve(t, names, bound)?)),
+        TyExpr::Map(k, v) => {
+            let key = resolve(k, names, bound)?;
+            if !matches!(key, Ty::Int | Ty::Str) {
+                return err_at(line_of(k), "a map key is int or str");
+            }
+            Ty::Map(Box::new(key), Box::new(resolve(v, names, bound)?))
+        }
+        TyExpr::Name(n, _) if bound.contains_key(n) => bound[n].clone(),
         TyExpr::Name(n, line) => match n.as_str() {
             "int" => Ty::Int,
             "float" => Ty::Float,
@@ -84,6 +101,58 @@ fn resolve(t: &TyExpr, names: &HashMap<String, usize>) -> R<Ty> {
                 None => return err_at(*line, format!("unknown type '{n}'")),
             },
         },
+    })
+}
+
+fn line_of(t: &TyExpr) -> u32 {
+    match t {
+        TyExpr::Name(_, line) => *line,
+        TyExpr::List(t) | TyExpr::Map(t, _) => line_of(t),
+    }
+}
+
+/// The type as written, for messages.
+fn written(t: &TyExpr) -> String {
+    match t {
+        TyExpr::List(t) => format!("[{}]", written(t)),
+        TyExpr::Map(k, v) => format!("{{{}: {}}}", written(k), written(v)),
+        TyExpr::Name(n, _) => n.clone(),
+    }
+}
+
+fn mentions(t: &TyExpr, name: &str) -> bool {
+    match t {
+        TyExpr::List(t) => mentions(t, name),
+        TyExpr::Map(k, v) => mentions(k, name) || mentions(v, name),
+        TyExpr::Name(n, _) => n == name,
+    }
+}
+
+/// How many lists deep a type goes.
+fn nesting(t: &Ty) -> u32 {
+    match t {
+        Ty::List(t) => 1 + nesting(t),
+        Ty::Map(_, v) => 1 + nesting(v),
+        _ => 0,
+    }
+}
+
+/// Matches a parameter's written type against a value's type, binding type parameters.
+fn unify(
+    want: &TyExpr,
+    got: &Ty,
+    generics: &[String],
+    names: &HashMap<String, usize>,
+    bound: &mut HashMap<String, Ty>,
+) -> R<bool> {
+    Ok(match (want, got) {
+        (TyExpr::Name(n, _), _) if generics.contains(n) => *bound.entry(n.clone()).or_insert_with(|| got.clone()) == *got,
+        (TyExpr::Name(..), _) => resolve(want, names, bound)? == *got,
+        (TyExpr::List(w), Ty::List(g)) => unify(w, g, generics, names, bound)?,
+        (TyExpr::Map(k, v), Ty::Map(gk, gv)) => {
+            unify(k, gk, generics, names, bound)? && unify(v, gv, generics, names, bound)?
+        }
+        _ => false,
     })
 }
 
@@ -105,29 +174,55 @@ pub fn check(prog: &mut Program) -> R<Checked> {
             if fields.iter().any(|(n, _)| n == f) {
                 return err_at(r.line, format!("field '{f}' appears twice in '{}'", r.name));
             }
-            fields.push((f.clone(), resolve(t, &names)?));
+            fields.push((f.clone(), resolve(t, &names, &HashMap::new())?));
         }
         records.push(RecInfo { name: r.name.clone(), fields });
     }
 
+    let (generic, plain): (Vec<Func>, Vec<Func>) =
+        std::mem::take(&mut prog.funcs).into_iter().partition(|f| !f.generics.is_empty());
+    prog.funcs = plain;
+    let mut templates = HashMap::new();
+    for f in generic {
+        if f.exported {
+            return err_at(f.line, "a generic function cannot be exported: Python needs one set of types");
+        }
+        for (i, t) in f.generics.iter().enumerate() {
+            if f.generics[..i].contains(t) || names.contains_key(t) {
+                return err_at(f.line, format!("'{t}' is already a type here"));
+            }
+            if !f.params.iter().any(|p| mentions(&p.1, t)) {
+                return err_at(f.line, format!("cannot tell what '{t}' is: no parameter uses it"));
+            }
+        }
+        let (line, name) = (f.line, f.name.clone());
+        if templates.insert(name.clone(), f).is_some() {
+            return err_at(line, format!("function '{name}' is defined twice"));
+        }
+    }
+
     let mut sigs = HashMap::new();
     for f in &prog.funcs {
-        let params = f.params.iter().map(|(_, t)| resolve(t, &names)).collect::<R<Vec<_>>>()?;
+        let none = HashMap::new();
+        let params = f.params.iter().map(|(_, t)| resolve(t, &names, &none)).collect::<R<Vec<_>>>()?;
         let ret = match &f.ret {
-            Some(t) => resolve(t, &names)?,
+            Some(t) => resolve(t, &names, &none)?,
             None => Ty::Unit,
         };
         if !f.prelude && f.name.starts_with("__") {
             return err_at(f.line, "names starting with '__' belong to the runtime");
         }
-        if sigs.insert(f.name.clone(), Sig { params, ret }).is_some() {
+        if templates.contains_key(&f.name) || sigs.insert(f.name.clone(), Sig { params, ret }).is_some() {
             return err_at(f.line, format!("function '{}' is defined twice", f.name));
         }
     }
 
     let mut ck = Checker {
         records: &records,
-        sigs: &sigs,
+        sigs,
+        templates: &templates,
+        pending: Vec::new(),
+        bindings: HashMap::new(),
         externs: &prog.externs,
         scopes: Vec::new(),
         globals: Vec::new(),
@@ -135,6 +230,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         effects: true,
         prelude: false,
         loops: 0,
+        in_module: false,
         each_floor: 0,
         comptime: false,
     };
@@ -156,37 +252,11 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     ck.scopes.clear();
 
     for f in &mut prog.funcs {
-        let sig = &sigs[&f.name];
-        ck.ret = sig.ret.clone();
-        ck.prelude = f.prelude;
-        ck.effects = f.prelude || f.name.ends_with('!');
-        ck.scopes = vec![Vec::new()];
-        for ((name, _), ty) in f.params.iter().zip(&sig.params) {
-            ck.scopes[0].push(Var { name: name.clone(), ty: ty.clone(), constant: false });
-        }
-        let want = (sig.ret != Ty::Unit).then(|| sig.ret.clone());
-        let got = ck.block(&mut f.body, want.as_ref());
-        let got = match got {
-            Err(e) if f.prelude => return Err(e.within("runtime")),
-            got => got?,
-        };
-        if let Some(want) = want
-            && got != want
-            && !diverges(&f.body)
-        {
-            return err_at(
-                f.line,
-                format!(
-                    "function '{}' should give {} but its last line gives {}",
-                    f.name,
-                    type_name(&want, &records),
-                    type_name(&got, &records)
-                ),
-            );
-        }
+        ck.func(f)?;
     }
 
     ck.ret = Ty::Unit;
+    ck.in_module = false;
     ck.prelude = false;
     ck.effects = true;
     ck.globals.clear();
@@ -197,6 +267,31 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         }
         ck.stmt(s)?;
     }
+
+    // The copies of generic functions, which may ask for more copies.
+    ck.globals = consts
+        .iter()
+        .filter_map(|n| ck.scopes[0].iter().find(|v| v.name == *n).cloned())
+        .collect();
+    let mut made = Vec::new();
+    while let Some((mut f, bindings)) = ck.pending.pop() {
+        let template = f.name.split('<').next().unwrap_or_default().to_string();
+        let types: Vec<String> = templates[&template]
+            .generics
+            .iter()
+            .map(|g| format!("{g} = {}", type_name(&bindings[g], &records)))
+            .collect();
+        ck.bindings = bindings;
+        ck.func(&mut f).map_err(|mut e| {
+            if !e.msg.contains(" (in '") {
+                e.msg = format!("{} (in '{template}' with {})", e.msg, types.join(", "));
+            }
+            e
+        })?;
+        made.push(f);
+    }
+    let sigs = std::mem::take(&mut ck.sigs);
+    prog.funcs.extend(made);
 
     let unshareable = unshareable(prog);
     Ok(Checked { records, sigs, unshareable, consts })
@@ -236,6 +331,85 @@ fn has_break(body: &[Stmt]) -> bool {
 }
 
 impl Checker<'_> {
+    fn func(&mut self, f: &mut Func) -> R<()> {
+        let sig = &self.sigs[&f.name];
+        let (params, ret) = (sig.params.clone(), sig.ret.clone());
+        self.ret = ret.clone();
+        self.prelude = f.prelude;
+        self.in_module = !f.module.is_empty();
+        self.effects = f.prelude || f.name.split('<').next().unwrap_or_default().ends_with('!');
+        self.scopes = vec![Vec::new()];
+        for ((name, _), ty) in f.params.iter().zip(&params) {
+            self.scopes[0].push(Var { name: name.clone(), ty: ty.clone(), constant: false });
+        }
+        let want = (ret != Ty::Unit).then_some(ret);
+        let got = self.block(&mut f.body, want.as_ref());
+        let got = match got {
+            Err(e) if f.prelude => return Err(e.within("runtime")),
+            got => got?,
+        };
+        if let Some(want) = want
+            && got != want
+            && !diverges(&f.body)
+        {
+            return err_at(
+                f.line,
+                format!(
+                    "function '{}' should give {} but its last line gives {}",
+                    f.name.split('<').next().unwrap_or_default(),
+                    self.name_of(&want),
+                    self.name_of(&got)
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// Picks the types of a generic call, makes that copy of the function if it is new, and
+    /// gives its name and result type.
+    fn instantiate(&mut self, t: &Func, args: &mut [Expr], line: u32, col: u32) -> R<(String, Ty)> {
+        let fail = |msg: String| Err::<(String, Ty), _>(Error::new(line, col, msg));
+        if t.params.len() != args.len() {
+            return fail(format!("'{}' takes {} values, given {}", t.name, t.params.len(), args.len()));
+        }
+        let names = self.record_names();
+        let mut bound = HashMap::new();
+        for (a, (_, want)) in args.iter_mut().zip(&t.params) {
+            match resolve(want, &names, &bound) {
+                Ok(want) => self.expect(a, &want)?,
+                // It still has a type parameter nothing has decided: take it from this value.
+                Err(_) => {
+                    let got = self.value(a, None)?;
+                    if got != Ty::Never && !unify(want, &got, &t.generics, &names, &mut bound)? {
+                        return err(a, format!("expected {}, found {}", written(want), self.name_of(&got)));
+                    }
+                }
+            }
+        }
+        if let Some(g) = t.generics.iter().find(|g| !bound.contains_key(*g)) {
+            return fail(format!("cannot tell what '{g}' is here"));
+        }
+        if bound.values().any(|b| nesting(b) > 16) {
+            return fail(format!("'{}' keeps making new types: each call asks for a deeper one", t.name));
+        }
+        let types: Vec<String> = t.generics.iter().map(|g| self.name_of(&bound[g])).collect();
+        let instance = format!("{}<{}>", t.name, types.join(", "));
+        if !self.sigs.contains_key(&instance) {
+            let params = t.params.iter().map(|p| resolve(&p.1, &names, &bound)).collect::<R<Vec<_>>>()?;
+            let ret = match &t.ret {
+                Some(r) => resolve(r, &names, &bound)?,
+                None => Ty::Unit,
+            };
+            self.sigs.insert(instance.clone(), Sig { params, ret });
+            let mut copy = t.clone();
+            copy.name = instance.clone();
+            copy.generics.clear();
+            self.pending.push((copy, bound));
+        }
+        let ret = self.sigs[&instance].ret.clone();
+        Ok((instance, ret))
+    }
+
     fn name_of(&self, t: &Ty) -> String {
         type_name(t, self.records)
     }
@@ -246,7 +420,8 @@ impl Checker<'_> {
                 return Some((i, v));
             }
         }
-        self.globals.iter().rev().find(|v| v.name == name).map(|v| (0, v))
+        let constants = if self.in_module { &[][..] } else { &self.globals[..] };
+        constants.iter().rev().find(|v| v.name == name).map(|v| (0, v))
     }
 
     /// Checks a block and returns the type of its value.
@@ -292,7 +467,7 @@ impl Checker<'_> {
         match s {
             Stmt::Let { name, ann, value, line } => {
                 let want = match ann {
-                    Some(t) => Some(resolve(t, &self.record_names())?),
+                    Some(t) => Some(resolve(t, &self.record_names(), &self.bindings)?),
                     None => None,
                 };
                 let ty = self.value(value, want.as_ref())?;
@@ -403,6 +578,14 @@ impl Checker<'_> {
             }
             Iter::List(e) => match self.expr(e, None)? {
                 Ty::List(t) => Ok(*t),
+                // Walking a map walks a copy of its keys, so the loop may change the map.
+                Ty::Map(k, _) => {
+                    let (line, col) = (e.line, e.col);
+                    let map = std::mem::replace(&mut **e, Expr::new(ExprKind::Bool(false), line, col));
+                    **e = Expr::new(ExprKind::Call("__keys".into(), vec![map]), line, col);
+                    e.ty = Ty::List(k.clone());
+                    Ok(*k)
+                }
                 t => err(e, format!("can only loop over a list or a range, not {}", self.name_of(&t))),
             },
         }
@@ -485,6 +668,10 @@ impl Checker<'_> {
             }
             ExprKind::Index(base, i) => {
                 let bt = self.expr(base, None)?;
+                if let Ty::Map(k, v) = bt {
+                    self.expect(i, &k)?;
+                    return Ok(*v);
+                }
                 self.expect(i, &Ty::Int)?;
                 match bt {
                     Ty::List(t) => *t,
@@ -513,6 +700,31 @@ impl Checker<'_> {
                 match elem {
                     Some(t) => Ty::List(Box::new(t)),
                     None => return fail("what goes in this empty list? write it as 'xs: [int] := []'".into()),
+                }
+            }
+            ExprKind::Map(entries) => {
+                let mut types = match want {
+                    Some(Ty::Map(k, v)) => Some(((**k).clone(), (**v).clone())),
+                    _ => None,
+                };
+                for (k, v) in entries {
+                    match &types {
+                        Some((kt, vt)) => {
+                            self.expect(k, kt)?;
+                            self.expect(v, vt)?;
+                        }
+                        None => {
+                            let kt = self.value(k, None)?;
+                            if !matches!(kt, Ty::Int | Ty::Str) {
+                                return err(k, "a map key is int or str");
+                            }
+                            types = Some((kt, self.value(v, None)?));
+                        }
+                    }
+                }
+                match types {
+                    Some((k, v)) => Ty::Map(Box::new(k), Box::new(v)),
+                    None => return fail("what goes in this empty map? write it as 'm: {str: int} := {}'".into()),
                 }
             }
             ExprKind::Record(name, fields) => {
@@ -597,33 +809,54 @@ impl Checker<'_> {
                 t
             }
             ExprKind::Call(name, args) => {
+                let templates = self.templates;
+                if let Some(t) = templates.get(name)
+                    && self.visible(name)
+                {
+                    self.may_call(name, line, col)?;
+                    let (instance, ret) = self.instantiate(t, args, line, col)?;
+                    *name = instance;
+                    return Ok(ret);
+                }
                 let name = name.clone();
                 return self.call(&name, args, want, line, col);
             }
         })
     }
 
-    fn call(&mut self, name: &str, args: &mut [Expr], want: Option<&Ty>, line: u32, col: u32) -> R<Ty> {
-        let fail = |msg: String| Err::<Ty, _>(Error::new(line, col, msg));
-        let user = self.sigs.get(name);
-        let external = self.externs.iter().find(|x| x.name == name);
+    /// A module's own functions were given their full names; a bare one in it is the main file's.
+    fn visible(&self, name: &str) -> bool {
+        !self.in_module || name.contains('.') || name.starts_with("__")
+    }
+
+    /// `!` functions only from `!` functions and the top level.
+    fn may_call(&self, name: &str, line: u32, col: u32) -> R<()> {
         if name.ends_with('!') && !self.effects && !(self.comptime && name == "read!") {
-            return fail(if self.comptime {
+            return Err(Error::new(line, col, if self.comptime {
                 format!("'$' runs while compiling and cannot call '{name}'")
             } else if self.each_floor > 0 {
                 format!("an 'each' body runs in parallel and cannot call '{name}'")
             } else {
                 format!("'{name}' touches the outside world, so the function calling it needs '!' in its name")
-            });
+            }));
         }
-        if let Some(sig) = user {
-            if sig.params.len() != args.len() {
-                return fail(format!("'{name}' takes {} values, given {}", sig.params.len(), args.len()));
+        Ok(())
+    }
+
+    fn call(&mut self, name: &str, args: &mut [Expr], want: Option<&Ty>, line: u32, col: u32) -> R<Ty> {
+        let fail = |msg: String| Err::<Ty, _>(Error::new(line, col, msg));
+        let visible = self.visible(name);
+        let user = self.sigs.get(name).filter(|_| visible).map(|s| (s.params.clone(), s.ret.clone()));
+        let external = self.externs.iter().find(|x| visible && x.name == name);
+        self.may_call(name, line, col)?;
+        if let Some((params, ret)) = user {
+            if params.len() != args.len() {
+                return fail(format!("'{name}' takes {} values, given {}", params.len(), args.len()));
             }
-            for (a, t) in args.iter_mut().zip(&sig.params) {
+            for (a, t) in args.iter_mut().zip(&params) {
                 self.expect(a, t)?;
             }
-            return Ok(sig.ret.clone());
+            return Ok(ret);
         }
         if let Some(x) = external {
             if x.params != args.len() {
@@ -649,6 +882,8 @@ impl Checker<'_> {
             // `push(xs, [])` needs the list type as a hint for its second value.
             let hint = match (name, i, types.first()) {
                 ("push" | "contains", 1, Some(Ty::List(t))) => Some((**t).clone()),
+                ("contains" | "get" | "remove", 1, Some(Ty::Map(k, _))) => Some((**k).clone()),
+                ("get", 2, Some(Ty::Map(_, v))) => Some((**v).clone()),
                 ("join" | "sort" | "copy" | "sum" | "len", 0, _) => want_list.clone(),
                 _ => None,
             };
@@ -669,7 +904,13 @@ impl Checker<'_> {
             ("sleep!", [Int]) => Unit,
             ("random!", [Int]) => Int,
             ("syscall!", [Int, rest @ ..]) if rest.len() <= 6 && rest.iter().all(|t| *t == Int) => Int,
-            ("len", [Str | List(_)]) => Int,
+            ("len", [Str | List(_) | Map(..)]) => Int,
+            ("contains", [Map(k, _), key]) if **k == *key => Bool,
+            ("get", [Map(k, v), key, other]) if **k == *key && **v == *other => (**v).clone(),
+            ("remove", [Map(k, _), key]) if **k == *key => Bool,
+            ("keys", [Map(k, _)]) => list((**k).clone()),
+            ("values", [Map(_, v)]) => list((**v).clone()),
+            ("copy", [t @ Map(..)]) => t.clone(),
             ("push", [List(a), b]) if **a == *b => Unit,
             ("pop", [List(a)]) => (**a).clone(),
             ("sum", [List(a)]) if matches!(**a, Int | Float) => (**a).clone(),
@@ -719,7 +960,7 @@ impl Checker<'_> {
                 if self.lookup(name).is_some() {
                     return fail(format!("'{name}' is a variable, not a function"));
                 }
-                let known = ["print!", "show!", "read!", "write!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert"];
+                let known = ["print!", "show!", "read!", "write!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values"];
                 if known.contains(&name) {
                     return fail(format!("'{name}' does not work with ({})", given.join(", ")));
                 }
@@ -730,8 +971,8 @@ impl Checker<'_> {
                 return fail(format!("unknown function '{name}'"));
             }
         };
-        if matches!(name, "push" | "pop" | "sort") && self.each_floor > 0 && !self.prelude {
-            return fail("an 'each' body cannot change lists".into());
+        if matches!(name, "push" | "pop" | "sort" | "remove") && self.each_floor > 0 && !self.prelude {
+            return fail("an 'each' body cannot change lists or maps".into());
         }
         Ok(ty)
     }
@@ -761,6 +1002,12 @@ pub fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt))
         ExprKind::Record(_, fields) => {
             for (_, a) in fields {
                 walk_expr(a, f, g);
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                walk_expr(k, f, g);
+                walk_expr(v, f, g);
             }
         }
         ExprKind::Rewind(b) => body(b, f, g),
@@ -827,7 +1074,7 @@ fn walk(body: &[Stmt], f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
 
 /// Builtins that only read: everything else that makes or changes data is listed by exclusion.
 const SHAREABLE: &[&str] = &[
-    "len", "sum", "min", "max", "abs", "sqrt", "floor", "int", "float", "find", "contains", "ord",
+    "len", "get", "sum", "min", "max", "abs", "sqrt", "floor", "int", "float", "find", "contains", "ord",
     "assert", "ushr", "udiv", "urem", "umulh", "mulh", "ult", "ule", "bits", "frombits", "addr",
     "peek8", "peek16", "peek32", "peek64",
 ];
@@ -840,7 +1087,7 @@ pub fn expr_unshareable(e: &Expr, user: &HashSet<String>, bad: &HashSet<String>)
         e,
         &mut |x| match &x.kind {
             ExprKind::Str(parts) if parts.iter().any(|p| matches!(p, StrPart::Expr(_))) => found = true,
-            ExprKind::List(_) | ExprKind::Record(..) | ExprKind::Rewind(_) | ExprKind::Each { .. } => found = true,
+            ExprKind::List(_) | ExprKind::Map(_) | ExprKind::Record(..) | ExprKind::Rewind(_) | ExprKind::Each { .. } => found = true,
             ExprKind::Binary(BinOp::Add, ..) if x.ty.is_heap() => found = true,
             ExprKind::Call(n, _) if user.contains(n) => found |= bad.contains(n),
             ExprKind::Call(n, _) if !SHAREABLE.contains(&n.as_str()) => found = true,

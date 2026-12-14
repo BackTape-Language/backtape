@@ -86,6 +86,10 @@ def data():
     plain = [0]
     fast.doubled([1], plain)
     assert plain == [0]  # a list is a copy
+    z = array.array("q", [5, 6])
+    fast.cleared(z)
+    assert list(z) == [0, 6]
+    raises(TypeError, lambda: fast.cleared(memoryview(z).toreadonly()))  # through a generic
     assert fast.shout("é\0a") == "é\0A"
     assert fast.grown(a) == 4 and len(a) == 3
     assert fast.squares(list(range(100_000))) == [i * i for i in range(100_000)]
@@ -111,6 +115,7 @@ def two_modules():
     import other
 
     assert other.one() == 1
+    assert other.distinct(["a", "b", "a"]) == 2  # an imported module and a map inside
     keep = [str(i) for i in range(50)]
     total = 0
     for i in range(10_000):

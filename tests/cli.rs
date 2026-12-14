@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
@@ -70,6 +70,92 @@ fn every_target_builds_and_translates() {
         ok(run(&dir, BT, &["build", &file, "--target", target, "--strip", "-o", target]));
         ok(run(&dir, BT, &["decompile", target, "-o", "back.bt"]));
         ok(run(&dir, BT, &["build", "back.bt", "--target", target, "-o", "again"]));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Imported files travel with the program: what decompiles is one file that does the same.
+#[test]
+fn modules_work_by_every_route() {
+    let dir = scratch("modules");
+    let file = source("modules/main.bt");
+    let expected = std::fs::read_to_string(programs().join("modules/main.out")).unwrap();
+    let exe = dir.join(if cfg!(windows) { "p.exe" } else { "p" }).display().to_string();
+
+    assert_eq!(ok(run(&dir, BT, &["run", "--interpret", &file])), expected, "interpreted");
+    assert_eq!(ok(run(&dir, BT, &["run", &file])), expected, "run");
+
+    ok(run(&dir, BT, &["build", &file, "-o", &exe]));
+    assert_eq!(ok(run(&dir, &exe, &[])), expected, "compiled");
+    let whole = ok(run(&dir, BT, &["decompile", &exe]));
+    assert!(whole.starts_with(&std::fs::read_to_string(&file).unwrap()), "{whole}");
+    std::fs::write(dir.join("whole.bt"), &whole).unwrap();
+    assert_eq!(ok(run(&dir, BT, &["run", "whole.bt"])), expected, "decompiled, with no module files");
+
+    ok(run(&dir, BT, &["build", &file, "--strip", "-o", &exe]));
+    ok(run(&dir, BT, &["decompile", &exe, "-o", "back.bt"]));
+    assert_eq!(ok(run(&dir, BT, &["run", "back.bt"])), expected, "translated back");
+    ok(run(&dir, BT, &["build", &file, "-o", "p.btb"]));
+    assert_eq!(ok(run(&dir, BT, &["p.btb"])), expected, "btb");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn modules_say_what_is_wrong_and_where() {
+    let dir = scratch("module-mistakes");
+    std::fs::create_dir(dir.join("lib")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    let stops = |main: &str, message: &str| {
+        write("main.bt", main);
+        let out = run(&dir, BT, &["run", "--interpret", "main.bt"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(message), "{main}: {err}");
+    };
+
+    write("m.bt", "fn at(i: int) -> int {\n    [1][i]\n}\n");
+    stops("import \"m\"\nprint! m.at(5)\n", "m.bt:2: index 5 is out of bounds");
+    write("m.bt", "// one\nfn f() -> int { \"two\" }\n");
+    stops("import \"m\"\n", "m.bt:2:");
+    write("m.bt", "print! 1\n");
+    stops("import \"m\"\n", "a module only defines things");
+    write("m.bt", "fn f() -> int { helper() }\n");
+    stops("import \"m\"\nfn helper() -> int { 1 }\nprint! m.f()\n", "unknown function 'helper'");
+    write("m.bt", "fn f() -> int { limit }\n");
+    stops("import \"m\"\nlimit := $ 3\nprint! m.f()\n", "'limit' does not exist");
+    write("m.bt", "fn f(p: Point) -> int { p.x }\n");
+    stops("import \"m\"\ntype Point { x: int }\n", "unknown type 'Point'");
+    write("m.bt", "fn f() -> int { 1 }\n");
+    stops("import \"m\"\nm := 3\n", "'m' is a module");
+    stops("import \"m\"\nprint! m.g()\n", "unknown function 'm.g'");
+    stops("import \"nothing\"\n", "cannot read");
+    write("lib/m.bt", "fn g() -> int { 2 }\n");
+    stops("import \"m\"\nimport \"lib/m\"\n", "two different modules are called 'm'");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn new_mistakes_are_explained() {
+    let dir = scratch("new-mistakes");
+    let cases = [
+        ("m := {\"a\": 1}\nprint! m[\"b\"]\n", "x.bt:2: key \"b\" is not in the map"),
+        ("m := {1: 1}\nm[2] += 1\n", "x.bt:2: key 2 is not in the map"),
+        ("m := {}\n", "what goes in this empty map"),
+        ("m := {1.5: 1}\n", "a map key is int or str"),
+        ("m := {\"a\": 1}\nprint! m[0]\n", "expected str, found int"),
+        ("fn f<T>(x: int) -> int { x }\n", "cannot tell what 'T' is"),
+        ("fn f<T>(a: T, b: T) -> T { a }\nprint! f(1, \"a\")\n", "expected int, found str"),
+        (
+            "type P { x: int }\nfn f<T>(a: T) -> bool { a > a }\nprint! f(P { x: 1 })\n",
+            "(in 'f' with T = P)",
+        ),
+        ("fn f<T>(x: T) -> int { f([x]) }\nprint! f(1)\n", "keeps making new types"),
+        ("m := {1: 1}\nprint! each i in 0..3 -> remove(m, i)\n", "cannot change"),
+    ];
+    for (text, message) in cases {
+        std::fs::write(dir.join("x.bt"), text).unwrap();
+        let out = run(&dir, BT, &["run", "--interpret", "x.bt"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(message), "{text}: {err}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

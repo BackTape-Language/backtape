@@ -1,0 +1,14 @@
+// a module only defines things
+type Rect { w: float, h: float }
+
+fn area(r: Rect) -> float { r.w * r.h }
+
+fn square(side: float) -> Rect { Rect { w: side, h: side } }
+
+fn largest(all: [Rect]) -> Rect {
+    best := all[0]
+    for r in all {
+        if r.area() > best.area() { best = r }
+    }
+    best
+}

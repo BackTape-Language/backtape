@@ -1,0 +1,26 @@
+// a record copied out of a rewind block must outlive the block it is stored past
+type P { name: str }
+kept := [P { name: "old" }]
+[<
+    held := [<
+        p := [< P { name: "rec{1}" } >]
+        p
+    >]
+    kept[0] = held
+    0
+>]
+[<
+    [<
+        for i in 0..9 { junk := "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ{i}" }
+        0
+    >]
+    0
+>]
+[<
+    [<
+        for i in 0..9 { junk := "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ{i}" }
+        0
+    >]
+    0
+>]
+print! kept

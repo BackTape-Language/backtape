@@ -1,0 +1,54 @@
+// maps: keys keep the order they arrived in
+ages := {"ann": 31, "bo": 7}
+ages["cy"] = 50
+ages["bo"] += 1
+print! ages
+print! len(ages), ages["ann"], contains(ages, "bo"), contains(ages, "zed")
+print! get(ages, "cy", 0), get(ages, "zed", -1)
+print! keys(ages)
+print! values(ages), sum values(ages)
+print! remove(ages, "ann"), remove(ages, "ann")
+print! ages, len(ages)
+for name in ages { show! "{name}={ages[name]} " }
+print! ""
+
+squares: {int: int} := {}
+for i in 0..1000 { squares[i] = i * i }
+print! len(squares), squares[31], sum values(squares)
+for i in 0..500 { remove(squares, i * 2) }
+print! len(squares), contains(squares, 31), contains(squares, 30), squares[999]
+doubled := each k in squares -> squares[k] * 2
+print! len(doubled), sum doubled
+
+fn count(text: str) -> {str: int} {
+    seen: {str: int} := {}
+    [< for w in words(text) { seen[lower(w)] = get(seen, lower(w), 0) + 1 } >]
+    seen
+}
+print! count("the cat The dog the end")
+
+// what is made inside a rewind block is copied out with the map
+index := [<
+    made: {str: [int]} := {}
+    for i in 0..20 {
+        key := "k{i % 3}"
+        if not contains(made, key) { made[key] = [] }
+        made[key].push(i)
+    }
+    made
+>]
+for i in 0..200 { junk := "x{i}" }
+print! index
+nested := {1: {"a": 1.5}, 2: {}}
+nested[2]["b"] = 2.5
+other := copy(nested[1])
+other["a"] = 9.0
+print! nested, other, "as text: {other}"
+
+type Tally { word: str, hits: {str: int} }
+t := Tally { word: "w", hits: {} }
+[< t.hits["fresh {1 + 1}"] = 3 >]
+for i in 0..100 { junk := "y{i}" }
+print! t
+table := $ {"one": 1, "two": 2}
+print! table

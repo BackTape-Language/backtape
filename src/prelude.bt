@@ -3,6 +3,7 @@
 // str    [depth, length, bytes..., 0]
 // list   [depth, length, capacity, data]   every element is 8 bytes
 // record [depth, field, field, ...]
+// map    [depth, length, keys, values, slots]
 //
 // Zeroed memory (__global): slot 0 depth, 1 argc, 2 argv, 3 stdout is a terminal, 4 output used,
 // 5 input length, 6 input position, 7 end of input, 8 processors, 9 random state, 10 cached output
@@ -230,6 +231,164 @@ fn __range(a: int, b: int) -> int {
     i := 0
     while i < n {
         poke64(data + i * 8, a + i)
+        i += 1
+    }
+    out
+}
+
+// ---- maps ------------------------------------------------------------------------------------
+// map [depth, length, keys (list), values (list), slots (list)]
+// A slot holds 0, or 1 + the place of its key, so keys keep the order they arrived in.
+// `text` is 1 when the keys are strings.
+
+fn __map_clear(table: int, size: int) {
+    data := peek64(table + 24)
+    i := 0
+    while i < size {
+        poke64(data + i * 8, 0)
+        i += 1
+    }
+}
+
+fn __map_table(size: int, d: int) -> int {
+    table := __list_new_at(size, d)
+    __map_clear(table, size)
+    poke64(table + 8, size)
+    table
+}
+
+fn __map_new_at(cap: int, d: int) -> int {
+    m := __alloc_at(d, 40)
+    poke64(m, d)
+    poke64(m + 8, 0)
+    poke64(m + 16, __list_new_at(cap, d))
+    poke64(m + 24, __list_new_at(cap, d))
+    size := 8
+    while size < cap * 2 { size *= 2 }
+    poke64(m + 32, __map_table(size, d))
+    m
+}
+
+fn __map_new(cap: int) -> int { __map_new_at(cap, __depth()) }
+
+fn __map_hash(key: int, text: int) -> int {
+    h := key * 0x9E3779B97F4A7C15
+    if text != 0 {
+        h = 0xCBF29CE484222325
+        i := 0
+        while i < peek64(key + 8) {
+            h = (h ^ peek8(key + 16 + i)) * 0x100000001B3
+            i += 1
+        }
+    }
+    h ^ ushr(h, 32)
+}
+
+// Where `key` is, or the empty slot where it would go.
+fn __map_slot(m: int, key: int, text: int) -> int {
+    table := peek64(m + 32)
+    mask := peek64(table + 8) - 1
+    slots := peek64(table + 24)
+    keys := peek64(peek64(m + 16) + 24)
+    i := __map_hash(key, text) & mask
+    while true {
+        n := peek64(slots + i * 8)
+        if n == 0 { break }
+        other := peek64(keys + (n - 1) * 8)
+        if other == key { break }
+        if text != 0 and __str_eq(other, key) != 0 { break }
+        i = (i + 1) & mask
+    }
+    slots + i * 8
+}
+
+// The place of `key` among the keys, or -1.
+fn __map_find(m: int, key: int, text: int) -> int { peek64(__map_slot(m, key, text)) - 1 }
+
+fn __map_has(m: int, key: int, text: int) -> int {
+    if __map_find(m, key, text) < 0 { return 0 }
+    1
+}
+
+// Fills the slots again, in the table there is when it is already `size`: a removal must not
+// take memory.
+fn __map_index(m: int, size: int, text: int) {
+    table := peek64(m + 32)
+    if peek64(table + 8) == size { __map_clear(table, size) } else { poke64(m + 32, __map_table(size, peek64(m))) }
+    keys := peek64(peek64(m + 16) + 24)
+    i := 0
+    while i < peek64(m + 8) {
+        poke64(__map_slot(m, peek64(keys + i * 8), text), i + 1)
+        i += 1
+    }
+}
+
+// The caller has already put `key` and `value` where they live long enough.
+fn __map_set(m: int, key: int, value: int, text: int) {
+    slot := __map_slot(m, key, text)
+    n := peek64(slot)
+    if n != 0 {
+        poke64(peek64(peek64(m + 24) + 24) + (n - 1) * 8, value)
+        return
+    }
+    __list_push(peek64(m + 16), key)
+    __list_push(peek64(m + 24), value)
+    len := peek64(m + 8) + 1
+    poke64(m + 8, len)
+    poke64(slot, len)
+    size := peek64(peek64(m + 32) + 8)
+    if len * 2 > size { __map_index(m, size * 2, text) }
+}
+
+fn __map_get(m: int, key: int, text: int, place: int) -> int {
+    at := __map_find(m, key, text)
+    if at < 0 {
+        shown := 0
+        if text != 0 { shown = __str_quote(key) } else { shown = __str_int(key) }
+        __fail(place, __str_concat(__str_concat("key ", shown), " is not in the map"))
+    }
+    peek64(peek64(peek64(m + 24) + 24) + at * 8)
+}
+
+fn __map_get_or(m: int, key: int, other: int, text: int) -> int {
+    at := __map_find(m, key, text)
+    if at < 0 { return other }
+    peek64(peek64(peek64(m + 24) + 24) + at * 8)
+}
+
+// Takes `key` out, closing the gap so that the others keep their order.
+// shortcut: moves everything after it, O(n); leave a gap and compact later if removal gets hot.
+fn __map_remove(m: int, key: int, text: int) -> int {
+    at := __map_find(m, key, text)
+    if at < 0 { return 0 }
+    len := peek64(m + 8) - 1
+    keys := peek64(peek64(m + 16) + 24)
+    values := peek64(peek64(m + 24) + 24)
+    i := at
+    while i < len {
+        poke64(keys + i * 8, peek64(keys + i * 8 + 8))
+        poke64(values + i * 8, peek64(values + i * 8 + 8))
+        i += 1
+    }
+    poke64(m + 8, len)
+    poke64(peek64(m + 16) + 8, len)
+    poke64(peek64(m + 24) + 8, len)
+    __map_index(m, peek64(peek64(m + 32) + 8), text)
+    1
+}
+
+fn __map_keys(m: int) -> int { __list_copy(peek64(m + 16)) }
+
+fn __map_values(m: int) -> int { __list_copy(peek64(m + 24)) }
+
+fn __map_copy(m: int, text: int) -> int {
+    len := peek64(m + 8)
+    out := __map_new(len)
+    keys := peek64(peek64(m + 16) + 24)
+    values := peek64(peek64(m + 24) + 24)
+    i := 0
+    while i < len {
+        __map_set(out, peek64(keys + i * 8), peek64(values + i * 8), text)
         i += 1
     }
     out
