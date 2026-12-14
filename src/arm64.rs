@@ -48,6 +48,8 @@ struct Asm {
     jumps: Vec<(usize, usize)>,
     /// (position of adr, function index)
     addresses: Vec<(usize, usize)>,
+    /// For each import: which arguments are floats, and whether the result is.
+    floats: Vec<(u32, bool)>,
 }
 
 /// How a pending branch inside a function is encoded.
@@ -357,6 +359,74 @@ impl Asm {
         }
     }
 
+    /// Saves or restores the registers a function must keep, in the 32-word area at `x3`.
+    /// Offsets: 0 stack pointer, 8 where to resume, 16..112 x19..x30, 112..176 d8..d15.
+    fn area_registers(&mut self, load: bool) {
+        let (gp, fp) = if load { (0xA9400000u32, 0x6D400000u32) } else { (0xA9000000, 0x6D000000) };
+        for (i, pair) in (19u32..31).step_by(2).enumerate() {
+            self.put(gp | ((16 + 16 * i as u32) / 8) << 15 | (pair + 1) << 10 | 3 << 5 | pair);
+        }
+        for (i, pair) in (8u32..16).step_by(2).enumerate() {
+            self.put(fp | ((112 + 16 * i as u32) / 8) << 15 | (pair + 1) << 10 | 3 << 5 | pair);
+        }
+    }
+
+    /// `Protect`: x0 argument, x1 function, x2 stack top (0 for this stack), x3 area.
+    fn protect(&mut self) {
+        self.put(0xB5000042); // cbnz x2, past the next
+        self.put(0x910003E2); // mov x2, sp
+        self.put(0x927CEC42); // and x2, x2, #-16
+        self.put(0xD1004042); // sub x2, x2, #16
+        self.put(0x910003F0); // mov x16, sp
+        self.mem(false, 8, T0, 2, 0); // the old stack pointer waits on the new stack
+        self.mem(false, 8, T0, 3, 0);
+        let adr = self.text.len();
+        self.put(0); // adr x17, resume
+        self.mem(false, 8, T1, 3, 8);
+        self.area_registers(false);
+        self.put(0x9100005F); // mov sp, x2
+        self.put(0xD63F0020); // blr x1
+        self.mem(true, 8, T0, 31, 0);
+        self.put(0x9100021F); // mov sp, x16
+        self.put(0xD2800000); // mov x0, #0
+        self.put(0x14000002); // b past resume
+        let resume = self.text.len();
+        self.put(0xD2800020); // resume: mov x0, #1
+        let delta = (resume - adr) as u32;
+        self.patch(adr, 0x10000000 | (delta & 3) << 29 | (delta >> 2) << 5 | T1 as u32);
+    }
+
+    /// `Escape`: x3 holds the area.
+    fn escape(&mut self) {
+        self.mem(true, 8, T1, 3, 8);
+        self.mem(true, 8, T0, 3, 0);
+        self.area_registers(true);
+        self.put(0x9100021F); // mov sp, x16
+        self.put(0xD61F0220); // br x17
+    }
+
+    /// Arguments for a C function, where floats travel in d0..d7. No value is ever kept in x0..x7 or
+    /// d0..d7, so nothing is overwritten before it is read.
+    fn c_arguments(&mut self, f: &Frame, args: &[Op], floats: u32) {
+        let plan = places(args.len(), floats, 8, 8, false);
+        for (a, place) in args.iter().zip(&plan) {
+            if let Place::Stack(s) = *place {
+                let r = self.get(f, *a, T0);
+                self.mem(false, 8, r, 31, s as i64 * 8);
+            }
+        }
+        for (a, place) in args.iter().zip(&plan) {
+            match *place {
+                Place::Int(k) => self.into(f, *a, k as u8),
+                Place::Float(k) => {
+                    let r = self.get(f, *a, T0);
+                    self.fmov_to(k as u8, r);
+                }
+                Place::Stack(_) => {}
+            }
+        }
+    }
+
     /// `adrp reg, sym` plus a second instruction the layout step completes.
     fn symbol(&mut self, sym: Sym, reg: u8) {
         self.relocs.push(Reloc { at: self.text.len(), sym });
@@ -423,10 +493,14 @@ impl Asm {
                 }
             }
             Inst::CallExt(d, x, args) => {
-                self.arguments(f, args);
+                let (floats, float_ret) = self.floats[*x];
+                self.c_arguments(f, args, floats);
                 self.symbol(Sym::Import(*x), T0);
                 self.put(0xD63F0000 | (T0 as u32) << 5);
                 if let Some(d) = d {
+                    if float_ret {
+                        self.fmov_from(0, 0);
+                    }
                     self.done(f, *d, 0);
                 }
             }
@@ -453,6 +527,18 @@ impl Asm {
                 let rd = Self::dest(f, *d);
                 self.symbol(Sym::Bss(*off), rd);
                 self.done(f, *d, rd);
+            }
+            Inst::Protect(d, func, arg, top, area) => {
+                self.into(f, *arg, 0);
+                self.into(f, *func, 1);
+                self.into(f, *top, 2);
+                self.into(f, *area, 3);
+                self.protect();
+                self.done(f, *d, 0);
+            }
+            Inst::Escape(area) => {
+                self.into(f, *area, 3);
+                self.escape();
             }
             Inst::Clone(d, func, arg, stack, ctid) => {
                 // The child finds its function and argument on its own stack.
@@ -677,22 +763,24 @@ impl Asm {
 }
 
 pub fn generate(module: &Module, target: Target) -> Code {
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new() };
-    // Entry: record the arguments, then run main, which never returns.
-    if target == Target::LinuxArm {
-        asm.mem(true, 8, 0, 31, 0); // argc
-        asm.put(0x910023E1); // add x1, sp, #8
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module) };
+    // Entry: record the arguments, then run main, which never returns. A library has none.
+    if module.exports.is_empty() {
+        if target == Target::LinuxArm {
+            asm.mem(true, 8, 0, 31, 0); // argc
+            asm.put(0x910023E1); // add x1, sp, #8
+        }
+        asm.symbol(Sym::Bss(8), T0);
+        asm.mem(false, 8, 0, T0, 0);
+        asm.mem(false, 8, 1, T0, 8);
+        asm.put(0x910003F1); // mov x17, sp
+        asm.imm(1, stack_budget(target));
+        asm.rrr(0xCB000000, T1, T1, 1);
+        asm.mem(false, 8, T1, T0, (STACK_FLOOR - 8) as i64);
+        asm.calls.push((asm.text.len(), module.main));
+        asm.put(0x94000000);
+        asm.put(0xD4200000);
     }
-    asm.symbol(Sym::Bss(8), T0);
-    asm.mem(false, 8, 0, T0, 0);
-    asm.mem(false, 8, 1, T0, 8);
-    asm.put(0x910003F1); // mov x17, sp
-    asm.imm(1, stack_budget(target));
-    asm.rrr(0xCB000000, T1, T1, 1);
-    asm.mem(false, 8, T1, T0, (STACK_FLOOR - 8) as i64);
-    asm.calls.push((asm.text.len(), module.main));
-    asm.put(0x94000000);
-    asm.put(0xD4200000);
 
     let mut starts = Vec::with_capacity(module.funcs.len());
     for f in &module.funcs {
@@ -719,7 +807,7 @@ pub fn generate(module: &Module, target: Target) -> Code {
         let word = 0x10000000 | (delta as u32 & 3) << 29 | ((delta >> 2) as u32 & 0x7FFFF) << 5 | d;
         asm.patch(at, word);
     }
-    Code { text: asm.text, relocs: asm.relocs }
+    Code { text: asm.text, relocs: asm.relocs, starts }
 }
 
 /// Fills in the `adrp` pairs once addresses are known.

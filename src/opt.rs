@@ -294,7 +294,7 @@ fn coalesce(f: &mut Func) {
 /// Removes functions nothing refers to, and the imports only they used.
 pub fn prune(m: &mut Module) {
     let mut live = vec![false; m.funcs.len()];
-    let mut work: Vec<usize> = std::iter::once(m.main).chain(m.overflow).collect();
+    let mut work: Vec<usize> = std::iter::once(m.main).chain(m.overflow).chain(m.exports.iter().map(|e| e.1)).collect();
     for &f in &work {
         live[f] = true;
     }
@@ -342,6 +342,7 @@ pub fn prune(m: &mut Module) {
         }
     }
     m.main = func_at[m.main];
+    m.exports.iter_mut().for_each(|e| e.1 = func_at[e.1]);
     m.overflow = m.overflow.map(|f| func_at[f]);
     m.funcs = funcs;
     m.imports = imports;

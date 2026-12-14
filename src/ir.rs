@@ -175,6 +175,12 @@ pub enum Inst {
     /// Linux `clone`: the new thread calls `func(arg)` on `stack`, and the kernel clears `ctid` when
     /// it ends. Operands: func, arg, stack top, ctid address.
     Clone(V, Op, Op, Op, Op),
+    /// Calls `func(arg)` on the stack that ends at `top` (or this one if `top` is 0), after saving
+    /// the stack pointer and callee-saved registers in the 32-word `area`. Gives 0 when the call
+    /// returns and 1 if `Escape(area)` ran in the meantime. Operands: func, arg, top, area.
+    Protect(V, Op, Op, Op, Op),
+    /// Goes back to the `Protect` that filled `area`. Does not return.
+    Escape(Op),
 }
 
 #[derive(Clone, Debug)]
@@ -206,10 +212,15 @@ pub struct Func {
 pub struct Import {
     pub lib: String,
     pub symbol: String,
+    /// Which arguments, and whether the result, travel in floating-point registers.
+    pub float_params: u32,
+    pub float_ret: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Module {
+    /// C symbols a shared library offers, with the function behind each.
+    pub exports: Vec<(String, usize)>,
     pub funcs: Vec<Func>,
     pub imports: Vec<Import>,
     pub data: Vec<u8>,
@@ -226,9 +237,9 @@ impl Inst {
         use Inst::*;
         match self {
             Mov(d, _) | Bin(_, d, ..) | Un(_, d, _) | Load(d, ..) | Syscall(d, _) | FuncAddr(d, _)
-            | Data(d, _) | Bss(d, _) | Clone(d, ..) => Some(*d),
+            | Data(d, _) | Bss(d, _) | Clone(d, ..) | Protect(d, ..) => Some(*d),
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d,
-            Store(..) => None,
+            Store(..) | Escape(..) => None,
         }
     }
 
@@ -236,9 +247,9 @@ impl Inst {
         use Inst::*;
         match self {
             Mov(d, _) | Bin(_, d, ..) | Un(_, d, _) | Load(d, ..) | Syscall(d, _) | FuncAddr(d, _)
-            | Data(d, _) | Bss(d, _) | Clone(d, ..) => *d = v,
+            | Data(d, _) | Bss(d, _) | Clone(d, ..) | Protect(d, ..) => *d = v,
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d = Some(v),
-            Store(..) => {}
+            Store(..) | Escape(..) => {}
         }
     }
 
@@ -255,12 +266,13 @@ impl Inst {
                 f(p);
                 args.iter_mut().for_each(f);
             }
-            Clone(_, a, b, c, d) => {
+            Clone(_, a, b, c, d) | Protect(_, a, b, c, d) => {
                 f(a);
                 f(b);
                 f(c);
                 f(d);
             }
+            Escape(a) => f(a),
             FuncAddr(..) | Data(..) | Bss(..) => {}
         }
     }
@@ -268,7 +280,13 @@ impl Inst {
     pub fn is_call(&self) -> bool {
         matches!(
             self,
-            Inst::Call(..) | Inst::CallPtr(..) | Inst::CallExt(..) | Inst::Syscall(..) | Inst::Clone(..)
+            Inst::Call(..)
+                | Inst::CallPtr(..)
+                | Inst::CallExt(..)
+                | Inst::Syscall(..)
+                | Inst::Clone(..)
+                | Inst::Protect(..)
+                | Inst::Escape(..)
         )
     }
 

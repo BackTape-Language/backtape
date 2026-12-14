@@ -629,10 +629,15 @@ impl Checker<'_> {
             if x.params != args.len() {
                 return fail(format!("'{name}' takes {} values", x.params));
             }
-            for a in args {
-                self.expect(a, &Ty::Int)?;
+            for (i, a) in args.iter_mut().enumerate() {
+                let float = i < 32 && x.float_params >> i & 1 != 0;
+                self.expect(a, if float { &Ty::Float } else { &Ty::Int })?;
             }
-            return Ok(if x.returns { Ty::Int } else { Ty::Unit });
+            return Ok(match x.returns {
+                false => Ty::Unit,
+                true if x.float_ret => Ty::Float,
+                true => Ty::Int,
+            });
         }
 
         let want_list = match want {
@@ -697,7 +702,14 @@ impl Checker<'_> {
             // Runtime internals, only reachable from the prelude.
             ("__global" | "__alloc_raw" | "__argc" | "__argv", _) if self.prelude => Int,
             ("__funcptr", [Str]) if self.prelude => Int,
-            ("__callptr3" | "__clone", _) if self.prelude => Int,
+            ("__top_level", []) if self.prelude => Int,
+            ("__cast_str", [Int]) if self.prelude => Str,
+            ("__cast_ints", [Int]) if self.prelude => List(Box::new(Int)),
+            ("__cast_floats", [Int]) if self.prelude => List(Box::new(Float)),
+            ("__cast_bools", [Int]) if self.prelude => List(Box::new(Bool)),
+            ("__cast_strs", [Int]) if self.prelude => List(Box::new(Str)),
+            ("__callptr3" | "__clone" | "__protect", _) if self.prelude => Int,
+            ("__escape", [Int]) if self.prelude => Unit,
             ("ushr" | "udiv" | "urem" | "umulh" | "mulh", [Int, Int]) => Int,
             ("ult" | "ule", [Int, Int]) => Bool,
             ("bits", [Float]) => Int,

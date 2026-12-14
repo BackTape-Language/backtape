@@ -59,11 +59,17 @@ const WIN: Abi = Abi {
     shadow: 32,
 };
 
+/// Thread block fields describing the stack: where it starts, where it ends, and where it was
+/// allocated from.
+const TEB_STACK: [u32; 3] = [0x08, 0x10, 0x1478];
+
 struct Asm {
     text: Vec<u8>,
     relocs: Vec<Reloc>,
     calls: Vec<(usize, usize)>,
     addresses: Vec<(usize, usize)>,
+    /// For each import: which arguments are floats, and whether the result is.
+    floats: Vec<(u32, bool)>,
     abi: &'static Abi,
 }
 
@@ -526,6 +532,38 @@ impl Asm {
         }
     }
 
+    /// Arguments for a C function. Gives the number of floating-point registers used.
+    fn c_arguments(&mut self, f: &Frame, args: &[Op], floats: u32) -> i64 {
+        let abi = self.abi;
+        let windows = abi.shadow != 0;
+        let plan = places(args.len(), floats, abi.args.len(), if windows { 4 } else { 8 }, windows);
+        for (a, place) in args.iter().zip(&plan) {
+            if let Place::Stack(s) = *place {
+                let r = self.get(f, *a, RAX);
+                self.rm(true, &[0x89], r, RSP, (abi.shadow + s as u32 * 8) as i32);
+            }
+        }
+        // Push then pop, so that no argument is overwritten before it is read.
+        let in_registers: Vec<(Op, Place)> =
+            args.iter().copied().zip(plan).filter(|(_, p)| !matches!(p, Place::Stack(_))).collect();
+        for &(a, _) in &in_registers {
+            self.push_op(f, a);
+        }
+        let mut vectors = 0;
+        for &(_, place) in in_registers.iter().rev() {
+            match place {
+                Place::Int(k) => self.pop(abi.args[k]),
+                Place::Float(k) => {
+                    self.pop(RAX);
+                    self.movq_to(k as u8, RAX);
+                    vectors += 1;
+                }
+                Place::Stack(_) => {}
+            }
+        }
+        vectors
+    }
+
     fn rel32(&mut self, sym: Sym) {
         self.relocs.push(Reloc { at: self.text.len(), sym });
         self.word(0);
@@ -623,11 +661,15 @@ impl Asm {
                 }
             }
             Inst::CallExt(d, x, args) => {
-                self.call(f, args, None);
-                self.imm(RAX, 0); // no vector registers, for variadic callees
+                let (floats, float_ret) = self.floats[*x];
+                let vectors = self.c_arguments(f, args, floats);
+                self.imm(RAX, vectors); // vector registers used, for variadic callees
                 self.bytes(&[0xFF, 0x15]);
                 self.rel32(Sym::Import(*x));
                 if let Some(d) = d {
+                    if float_ret {
+                        self.movq_from(RAX, 0);
+                    }
                     self.done(f, *d, RAX);
                 }
             }
@@ -660,6 +702,22 @@ impl Asm {
                 self.lea_sym(Sym::Bss(*off), rd);
                 self.done(f, *d, rd);
             }
+            Inst::Protect(d, func, arg, top, area) => {
+                // Pushed and popped so that no operand is overwritten before it is read.
+                for op in [*func, *arg, *top, *area] {
+                    self.push_op(f, op);
+                }
+                self.pop(R11);
+                self.pop(RDX);
+                self.pop(self.abi.args[0]);
+                self.pop(RAX);
+                self.protect();
+                self.done(f, *d, RAX);
+            }
+            Inst::Escape(area) => {
+                self.into(f, *area, R11);
+                self.escape();
+            }
             Inst::Clone(d, func, arg, stack, ctid) => {
                 // The child finds its function and argument on its own stack.
                 self.into(f, *stack, RAX);
@@ -689,6 +747,84 @@ impl Asm {
                 self.done(f, *d, RAX);
             }
         }
+    }
+
+    /// The registers a function must keep, in the 32-word area at `r11`: 0 stack pointer, 1 where to
+    /// resume, then rbx rbp r12 r13 r14 r15, then rsi and rdi (kept across calls on Windows only).
+    fn area_registers(&mut self, load: bool) {
+        let mut regs = vec![RBX, RBP, 12, 13, 14, 15];
+        if self.abi.shadow != 0 {
+            regs.extend([RSI, RDI]);
+        }
+        for (i, r) in regs.into_iter().enumerate() {
+            self.rm(true, &[if load { 0x8B } else { 0x89 }], r, R11, 16 + 8 * i as i32);
+        }
+    }
+
+    /// `Protect`: rax the function, the first argument register its argument, rdx the stack top (0 for
+    /// this stack), r11 the area.
+    /// Gives 0 in rax when the function returns and 1 when `escape` ran.
+    fn protect(&mut self) {
+        let windows = self.abi.shadow != 0;
+        if windows {
+            // Windows checks the stack pointer against the thread block's idea of the stack, in its
+            // own functions and in exception handling: keep that idea, to put it back afterwards.
+            for field in TEB_STACK {
+                self.bytes(&[0x65, 0x4C, 0x8B, 0x04, 0x25]); // mov r8, gs:[field]
+                self.bytes(&field.to_le_bytes());
+                self.bytes(&[0x41, 0x50]); // push r8
+            }
+            self.mov(R8, RDX); // not 0 when about to switch stacks
+        }
+        self.bytes(&[0x48, 0x85, 0xD2]); // test rdx, rdx
+        self.bytes(&[0x75, 3]); // jnz past the next
+        self.mov(RDX, RSP);
+        self.bytes(&[0x48, 0x83, 0xE2, 0xF0]); // and rdx, -16
+        self.arith(0x2B, 5, RDX, Src::Imm(16 + self.abi.shadow as i32));
+        self.rm(true, &[0x89], RSP, RDX, self.abi.shadow as i32); // the old stack pointer, on the new stack
+        self.rm(true, &[0x89], RSP, R11, 0);
+        self.rex(true, R10, 0, false);
+        self.bytes(&[0x8D, 0x05 | (R10 & 7) << 3]); // lea r10, [rip + resume]
+        let resume = self.text.len();
+        self.word(0);
+        self.rm(true, &[0x89], R10, R11, 8);
+        self.area_registers(false);
+        self.mov(RSP, RDX);
+        if windows {
+            self.bytes(&[0x4D, 0x85, 0xC0]); // test r8, r8
+            self.bytes(&[0x74, 0]); // jz past the new stack's description
+            let skip = self.text.len();
+            self.bytes(&[0x65, 0x4C, 0x89, 0x04, 0x25]); // mov gs:[top], r8
+            self.bytes(&TEB_STACK[0].to_le_bytes());
+            self.lea_sym(Sym::Bss(MODULE_STACK_LOW), R9);
+            self.rm(true, &[0x8B], R9, R9, 0);
+            for field in &TEB_STACK[1..] {
+                self.bytes(&[0x65, 0x4C, 0x89, 0x0C, 0x25]); // mov gs:[low], r9
+                self.bytes(&field.to_le_bytes());
+            }
+            self.text[skip - 1] = (self.text.len() - skip) as u8;
+        }
+        self.bytes(&[0xFF, 0xD0]); // call rax
+        self.rm(true, &[0x8B], RSP, RSP, self.abi.shadow as i32);
+        self.imm(RAX, 0);
+        self.bytes(&[0xEB, 5]); // jmp past resume
+        self.land(resume);
+        self.imm(RAX, 1);
+        if windows {
+            for field in TEB_STACK.iter().rev() {
+                self.bytes(&[0x41, 0x58]); // pop r8
+                self.bytes(&[0x65, 0x4C, 0x89, 0x04, 0x25]); // mov gs:[field], r8
+                self.bytes(&field.to_le_bytes());
+            }
+        }
+    }
+
+    /// `Escape`: r11 holds the area.
+    fn escape(&mut self) {
+        self.rm(true, &[0x8B], RCX, R11, 8);
+        self.area_registers(true);
+        self.rm(true, &[0x8B], RSP, R11, 0);
+        self.bytes(&[0xFF, 0xE1]); // jmp rcx
     }
 
     /// Points the rel32 at `at` to the current position.
@@ -876,34 +1012,36 @@ impl Asm {
 
 pub fn generate(module: &Module, target: Target) -> Code {
     let abi = if target == Target::WindowsX64 { &WIN } else { &SYSV };
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), abi };
-    // Entry: record the arguments, then run main, which never returns.
-    match target {
-        Target::LinuxX64 => {
-            asm.rm(true, &[0x8B], RDI, RSP, 0); // argc
-            asm.rm(true, &[0x8D], RSI, RSP, 8); // argv
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), abi };
+    // Entry: record the arguments, then run main, which never returns. A library has none.
+    if module.exports.is_empty() {
+        match target {
+            Target::LinuxX64 => {
+                asm.rm(true, &[0x8B], RDI, RSP, 0); // argc
+                asm.rm(true, &[0x8D], RSI, RSP, 8); // argv
+            }
+            // Windows has no such arguments; the runtime asks for the command line.
+            Target::WindowsX64 => {
+                asm.imm(RDI, 0);
+                asm.imm(RSI, 0);
+            }
+            _ => {}
         }
-        // Windows has no such arguments; the runtime asks for the command line.
-        Target::WindowsX64 => {
-            asm.imm(RDI, 0);
-            asm.imm(RSI, 0);
+        asm.arith(0x23, 4, RSP, Src::Imm(-16));
+        if abi.shadow != 0 {
+            asm.arith(0x2B, 5, RSP, Src::Imm(abi.shadow as i32));
         }
-        _ => {}
+        asm.lea_sym(Sym::Bss(8), RAX);
+        asm.rm(true, &[0x89], RDI, RAX, 0);
+        asm.rm(true, &[0x89], RSI, RAX, 8);
+        asm.mov(RCX, RSP);
+        asm.arith(0x2B, 5, RCX, Src::Imm(stack_budget(target) as i32));
+        asm.rm(true, &[0x89], RCX, RAX, (STACK_FLOOR - 8) as i32);
+        asm.byte(0xE8);
+        asm.calls.push((asm.text.len(), module.main));
+        asm.word(0);
+        asm.bytes(&[0x0F, 0x0B]);
     }
-    asm.arith(0x23, 4, RSP, Src::Imm(-16));
-    if abi.shadow != 0 {
-        asm.arith(0x2B, 5, RSP, Src::Imm(abi.shadow as i32));
-    }
-    asm.lea_sym(Sym::Bss(8), RAX);
-    asm.rm(true, &[0x89], RDI, RAX, 0);
-    asm.rm(true, &[0x89], RSI, RAX, 8);
-    asm.mov(RCX, RSP);
-    asm.arith(0x2B, 5, RCX, Src::Imm(stack_budget(target) as i32));
-    asm.rm(true, &[0x89], RCX, RAX, (STACK_FLOOR - 8) as i32);
-    asm.byte(0xE8);
-    asm.calls.push((asm.text.len(), module.main));
-    asm.word(0);
-    asm.bytes(&[0x0F, 0x0B]);
 
     let mut starts = Vec::with_capacity(module.funcs.len());
     for f in &module.funcs {
@@ -921,7 +1059,7 @@ pub fn generate(module: &Module, target: Target) -> Code {
         let delta = starts[func] as i64 - (at as i64 + 4);
         asm.patch(at, delta as i32);
     }
-    Code { text: asm.text, relocs: asm.relocs }
+    Code { text: asm.text, relocs: asm.relocs, starts }
 }
 
 /// Fills in the rip-relative displacements once addresses are known.

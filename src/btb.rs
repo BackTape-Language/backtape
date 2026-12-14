@@ -216,6 +216,14 @@ impl Writer {
                 tag(self, 12, *d);
                 [f, a, s, c].into_iter().for_each(|o| self.op(*o));
             }
+            Inst::Protect(d, f, a, s, c) => {
+                tag(self, 13, *d);
+                [f, a, s, c].into_iter().for_each(|o| self.op(*o));
+            }
+            Inst::Escape(a) => {
+                self.0.push(14);
+                self.op(*a);
+            }
         }
     }
 
@@ -265,7 +273,12 @@ pub fn encode(m: &Module, source: Option<&str>) -> Vec<u8> {
     w.num(m.imports.len() as u64);
     for i in &m.imports {
         w.bytes(i.lib.as_bytes());
-        w.bytes(i.symbol.as_bytes());
+        // Only float imports say so, which keeps older files readable.
+        if i.float_params == 0 && !i.float_ret {
+            w.bytes(i.symbol.as_bytes());
+        } else {
+            w.bytes(format!("{}\t{}:{}", i.symbol, i.float_params, u8::from(i.float_ret)).as_bytes());
+        }
     }
     w.num(m.funcs.len() as u64);
     for f in &m.funcs {
@@ -389,6 +402,8 @@ impl FuncLimits {
             10 => Inst::Data(self.reg(r)?, u32::try_from(r.num()?).ok()?),
             11 => Inst::Bss(self.reg(r)?, u32::try_from(r.num()?).ok()?),
             12 => Inst::Clone(self.reg(r)?, self.op(r)?, self.op(r)?, self.op(r)?, self.op(r)?),
+            13 => Inst::Protect(self.reg(r)?, self.op(r)?, self.op(r)?, self.op(r)?, self.op(r)?),
+            14 => Inst::Escape(self.op(r)?),
             _ => return None,
         })
     }
@@ -424,7 +439,14 @@ pub fn decode(file: &[u8]) -> Option<Btb> {
     let data = r.bytes()?;
     let mut imports = Vec::new();
     for _ in 0..r.count()? {
-        imports.push(Import { lib: r.text()?, symbol: r.text()? });
+        let (lib, mut symbol) = (r.text()?, r.text()?);
+        let (mut float_params, mut float_ret) = (0, false);
+        if let Some((name, kinds)) = symbol.split_once('\t') {
+            let (mask, ret) = kinds.split_once(':')?;
+            (float_params, float_ret) = (mask.parse().ok()?, ret == "1");
+            symbol = name.to_string();
+        }
+        imports.push(Import { lib, symbol, float_params, float_ret });
     }
     let nfuncs = r.count()?;
     let mut funcs = Vec::new();
@@ -456,7 +478,7 @@ pub fn decode(file: &[u8]) -> Option<Btb> {
         return None;
     }
     let guard = vec![false; funcs.len()];
-    Some(Btb { module: Module { funcs, imports, data, bss, main, guard, overflow: None }, source })
+    Some(Btb { module: Module { exports: Vec::new(), funcs, imports, data, bss, main, guard, overflow: None }, source })
 }
 
 #[cfg(test)]

@@ -131,6 +131,8 @@ pub struct Func {
     pub line: u32,
     /// Runtime code: lives in the prelude, may do anything.
     pub prelude: bool,
+    /// `export fn`: what a Python module offers.
+    pub exported: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +142,10 @@ pub struct Extern {
     pub lib: String,
     pub symbol: String,
     pub params: usize,
+    /// Bit `i`: parameter `i` is a `float`.
+    pub float_params: u32,
     pub returns: bool,
+    pub float_ret: bool,
 }
 
 #[derive(Debug, Clone)]

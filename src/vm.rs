@@ -267,6 +267,9 @@ impl<'a> Vm<'a> {
                                 set!(d, r);
                             }
                         }
+                        Inst::Protect(..) | Inst::Escape(..) => {
+                            return fault("Python modules cannot be interpreted");
+                        }
                         Inst::Syscall(..) | Inst::Clone(..) => {
                             return fault("syscall! only works in compiled Linux programs");
                         }

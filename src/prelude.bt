@@ -766,25 +766,54 @@ fn __rt_init() {
     poke64(__global(3), __os_isatty(1))
 }
 
-fn __rt_exit(code: int) {
-    __flush()
-    __os_exit(code)
-}
-
 fn __err(s: int) { __write_all(2, s + 16, peek64(s + 8)) }
 
-fn __fail(place: int, message: int) {
-    __flush()
-    __err(place)
-    __err(message)
-    __err("\n")
-    __os_exit(1)
+// A program ends the process; a Python module hands the error to Python (see pyglue.bt).
+os "exe" {
+    fn __rt_exit(code: int) {
+        __flush()
+        __os_exit(code)
+    }
+
+    fn __fail(place: int, message: int) {
+        __flush()
+        __err(place)
+        __err(message)
+        __err("\n")
+        __os_exit(1)
+    }
+}
+
+os "python" {
+    fn __rt_exit(code: int) {
+        poke64(__global(24576 + 4), 2)
+        poke64(__global(24576 + 5), code)
+        __escape(peek64(__global(24576 + 6)))
+    }
+
+    // The text goes into a fixed buffer, not new memory: allocating can fail, and failing calls
+    // this, which would make the allocator recursive and put a stack guard on all of it.
+    fn __fail(place: int, message: int) {
+        __worker_bail()
+        text := __global(24576 + 200)
+        at := peek64(place + 8)
+        if at > 1000 { at = 1000 }
+        left := peek64(message + 8)
+        if left > 3000 { left = 3000 }
+        __copy1(text, place + 16, at)
+        __copy1(text + at, message + 16, left)
+        poke8(text + at + left, 0)
+        poke64(__global(24576 + 4), 1)
+        poke64(__global(24576 + 5), text)
+        __escape(peek64(__global(24576 + 6)))
+    }
 }
 
 fn __die(message: int) { __fail(addr("bt: "), message) }
 fn __stack_overflow() { __die("recursion is too deep") }
 
 fn __fail_index(place: int, i: int, len: int) {
+    __worker_bail()
     m := __str_concat(__str_concat("index ", __str_int(i)), " is out of bounds (length ")
     __fail(place, __str_concat(__str_concat(m, __str_int(len)), ")"))
 }
@@ -909,7 +938,7 @@ fn __random(n: int) -> int {
 
 // A job is [function, context, items, first slice, stride, slice size]. Threads take slices in turn,
 // which spreads uneven work well enough without a shared counter.
-fn __thread_entry(job: int) -> int {
+fn __slices(job: int) -> int {
     f := peek64(job)
     context := peek64(job + 8)
     n := peek64(job + 16)
@@ -937,10 +966,12 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
     }
     size := n / (threads * 8)
     if size < 1 { size = 1 }
-    jobs := __alloc(threads * 56)
+    size_of_job := __job_size()
+    jobs := __alloc(threads * size_of_job)
+    __par_begin(jobs, threads)
     t := 0
     while t < threads {
-        job := jobs + t * 56
+        job := jobs + t * size_of_job
         poke64(job, f)
         poke64(job + 8, context)
         poke64(job + 16, n)
@@ -955,12 +986,23 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
     __thread_entry(jobs)
     t = 1
     while t < threads {
-        job := jobs + t * 56
+        job := jobs + t * size_of_job
         handle := peek64(job + 48)
         // A thread that could not start leaves its share to us.
         if handle == 0 { __thread_entry(job) } else { __os_join(handle) }
         t += 1
     }
+    __par_end(jobs, threads)
+}
+
+// What a job record holds beyond the six words above and the thread handle at +48: a Python
+// module (pyglue.bt) adds the thread's identity, a done flag and an area to escape to.
+os "exe" {
+    fn __job_size() -> int { 56 }
+    fn __par_begin(jobs: int, threads: int) { }
+    fn __par_end(jobs: int, threads: int) { }
+    fn __worker_bail() { }
+    fn __thread_entry(job: int) -> int { __slices(job) }
 }
 
 // ---- operating systems -----------------------------------------------------------------------
@@ -998,7 +1040,7 @@ os "vm" "macos" "linux-x64" "linux-arm64" {
     }
 }
 
-os "vm" "linux-x64" "linux-arm64" "windows" "macos-x64" {
+os "vm" "linux-x64" "linux-arm64" "windows" "macos-x64" "python" {
     fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int) -> int { 0 }
 }
 
@@ -1213,7 +1255,10 @@ os "linux-x64" "linux-arm64" {
         poke64(__global(8), n)
         n
     }
-    // The handle is a word the kernel clears when the thread ends.
+}
+
+// Programs start threads themselves. The handle is a word the kernel clears when the thread ends.
+os "linux-exe" {
     fn __os_spawn(f: int, arg: int, slot: int) -> int {
         stack := peek64(__global(64 + slot))
         if stack == 0 {
@@ -1233,6 +1278,24 @@ os "linux-x64" "linux-arm64" {
             syscall!(__nr_futex(), handle, 0, v, 0, 0, 0)
         }
     }
+}
+
+// A module's threads must be known to the C library Python runs on, so they come from it.
+os "linux-python" {
+    extern "python" "pthread_create" fn __c_thread(out: int, attr: int, f: int, arg: int) -> int
+    extern "python" "pthread_join" fn __c_join(thread: int, out: int) -> int
+    extern "python" "pthread_attr_init" fn __c_attr_init(attributes: int) -> int
+    extern "python" "pthread_attr_setstacksize" fn __c_attr_stack(attributes: int, size: int) -> int
+
+    fn __os_spawn(f: int, arg: int, slot: int) -> int {
+        out := __alloc(8)
+        attributes := __alloc(64)
+        __c_attr_init(attributes)
+        __c_attr_stack(attributes, 16777216)
+        if (__c_thread(out, attributes, f, arg) & 4294967295) != 0 { return 0 }
+        peek64(out)
+    }
+    fn __os_join(handle: int) { __c_join(handle, 0) }
 }
 
 os "windows" {
@@ -1290,11 +1353,14 @@ os "windows" {
         poke64(__global(8), n)
         n
     }
-    fn __os_spawn(f: int, arg: int, slot: int) -> int { __w_thread(0, 0, f, arg, 0, 0) }
     fn __os_join(handle: int) {
         __w_wait(handle, 4294967295)
         __w_close(handle)
     }
+}
+
+os "windows-exe" {
+    fn __os_spawn(f: int, arg: int, slot: int) -> int { __w_thread(0, 0, f, arg, 0, 0) }
     // Splits the command line on spaces, keeping quoted parts together; the program name is dropped.
     fn __args() -> int {
         s := __w_command()
@@ -1338,4 +1404,11 @@ os "windows" {
         }
         out
     }
+}
+
+// A module is not a program: it has no command line of its own, and its threads get 16 MB stacks
+// as on the other systems rather than whatever the Python executable asks for.
+os "windows-python" {
+    fn __os_spawn(f: int, arg: int, slot: int) -> int { __w_thread(0, 16777216, f, arg, 0, 0) }
+    fn __args() -> int { __list_new(4) }
 }

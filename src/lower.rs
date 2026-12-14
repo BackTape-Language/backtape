@@ -128,6 +128,10 @@ pub struct Lowerer<'a> {
     strings: HashMap<Vec<u8>, u32>,
     users: HashSet<String>,
     file: String,
+    /// In a Python module: functions that can reach recursion. An `each` whose body calls one runs
+    /// on the calling thread, where the module's stack guard watches it.
+    serial: HashSet<String>,
+    library: bool,
 }
 
 fn mangle(t: &Ty) -> String {
@@ -149,6 +153,23 @@ fn internal<T>(line: u32, msg: String) -> R<T> {
 impl<'a> Lowerer<'a> {
     /// Lowers `main` and everything reachable from it.
     pub fn run(prog: &'a Program, checked: &'a Checked, main: &[Stmt], file: &str, comptime: bool) -> R<Module> {
+        Self::build(prog, checked, main, file, comptime, None)
+    }
+
+    /// A shared library: no entry point, and `PyInit_<name>` (from the runtime's `__py_init`) is
+    /// offered to the loader. The program's own top-level code is reached with `__top_level()`.
+    pub fn library(prog: &'a Program, checked: &'a Checked, main: &[Stmt], file: &str, name: &str) -> R<Module> {
+        Self::build(prog, checked, main, file, false, Some(name))
+    }
+
+    fn build(
+        prog: &'a Program,
+        checked: &'a Checked,
+        main: &[Stmt],
+        file: &str,
+        comptime: bool,
+        library: Option<&str>,
+    ) -> R<Module> {
         let mut lw = Lowerer {
             prog,
             checked,
@@ -160,17 +181,34 @@ impl<'a> Lowerer<'a> {
             strings: HashMap::new(),
             users: prog.funcs.iter().map(|f| f.name.clone()).collect(),
             file: file.to_string(),
+            serial: if library.is_some() { recursive(prog) } else { HashSet::new() },
+            library: library.is_some(),
         };
         lw.module.imports =
-            prog.externs.iter().map(|x| Import { lib: x.lib.clone(), symbol: x.symbol.clone() }).collect();
+            prog
+            .externs
+            .iter()
+            .map(|x| Import {
+                lib: x.lib.clone(),
+                symbol: x.symbol.clone(),
+                float_params: x.float_params,
+                float_ret: x.float_ret,
+            })
+            .collect();
 
         let main_id = lw.add_func("main");
+        lw.module.main = main_id;
         let mut cx = Cx::new(0);
-        if !comptime {
+        if !comptime && library.is_none() {
             lw.call(&mut cx, "__rt_init", vec![], false)?;
         }
         lw.stmts(&mut cx, main)?;
-        if !comptime {
+        if let Some(name) = library {
+            cx.leave_flow(Term::Ret(Op::C(0)));
+            let init = lw.func_id("__py_init")?;
+            lw.module.exports.push((format!("PyInit_{name}"), init));
+            lw.module.overflow = Some(lw.func_id("__stack_overflow")?);
+        } else if !comptime {
             lw.call(&mut cx, "__rt_exit", vec![Op::C(0)], false)?;
             lw.module.overflow = Some(lw.func_id("__stack_overflow")?);
         }
@@ -307,7 +345,7 @@ impl<'a> Lowerer<'a> {
             return Ok(name);
         }
         // Reserve the name first: a record may contain a list of itself.
-        self.generated.insert(name.clone(), Func { name: String::new(), params: Vec::new(), ret: None, body: Vec::new(), line: 1, prelude: true });
+        self.generated.insert(name.clone(), Func { name: String::new(), params: Vec::new(), ret: None, body: Vec::new(), line: 1, prelude: true, exported: false });
         let src = match kind {
             Helper::Promote => self.promote_source(&name, ty)?,
             Helper::Show => self.show_source(&name, ty)?,
@@ -1046,8 +1084,17 @@ impl<'a> Lowerer<'a> {
                 cx.emit(Inst::Store(a[0], 0, a[1], size(name)));
                 Op::C(0)
             }
+            "bytes" if self.library => {
+                return Err(Error::new(e.line, e.col, "an exported function cannot use bytes(): nothing would free it".into()));
+            }
             "bytes" => self.call(cx, "__bytes", a, true)?,
-            "addr" | "bits" | "frombits" => a[0],
+            "addr" | "bits" | "frombits" | "__cast_str" | "__cast_ints" | "__cast_floats" | "__cast_bools"
+            | "__cast_strs" => a[0],
+            "__top_level" => {
+                let d = cx.reg();
+                cx.emit(Inst::Call(Some(d), self.module.main, vec![]));
+                Op::V(d)
+            }
             "ushr" => cx.bin(BinK::Shr, a[0], a[1]),
             "udiv" => cx.bin(BinK::UDiv, a[0], a[1]),
             "urem" => cx.bin(BinK::URem, a[0], a[1]),
@@ -1076,6 +1123,15 @@ impl<'a> Lowerer<'a> {
                 let d = cx.reg();
                 cx.emit(Inst::CallPtr(Some(d), a[0], a[1..].to_vec()));
                 Op::V(d)
+            }
+            "__protect" => {
+                let d = cx.reg();
+                cx.emit(Inst::Protect(d, a[0], a[1], a[2], a[3]));
+                Op::V(d)
+            }
+            "__escape" => {
+                cx.emit(Inst::Escape(a[0]));
+                Op::C(0)
             }
             "__clone" => {
                 let d = cx.reg();
@@ -1229,6 +1285,7 @@ impl<'a> Lowerer<'a> {
         // Outer variables the body reads travel in the context block.
         let mut captured: Vec<Local> = Vec::new();
         let mut heavy = false;
+        let mut recursive = false;
         walk_expr(
             body,
             &mut |x| match &x.kind {
@@ -1239,7 +1296,10 @@ impl<'a> Lowerer<'a> {
                         captured.push(l.clone());
                     }
                 }
-                ExprKind::Call(n, _) if self.users.contains(n) => heavy = true,
+                ExprKind::Call(n, _) if self.users.contains(n) => {
+                    heavy = true;
+                    recursive |= self.serial.contains(n);
+                }
                 _ => {}
             },
             &mut |_| {},
@@ -1283,7 +1343,7 @@ impl<'a> Lowerer<'a> {
 
         let worker = cx.reg();
         cx.emit(Inst::FuncAddr(worker, id));
-        let min = Op::C(if heavy { 2 } else { PARALLEL_MIN });
+        let min = Op::C(if recursive { i64::MAX } else if heavy { 2 } else { PARALLEL_MIN });
         let done = cx.block();
         if gpu
             && let Some(shader) = crate::msl::kernel(body, var, elem, list.is_some(), &captured.iter().map(|c| (c.name.clone(), c.ty.clone())).collect::<Vec<_>>())
@@ -1298,6 +1358,55 @@ impl<'a> Lowerer<'a> {
         cx.end(Term::Jmp(done), done);
         Ok(out)
     }
+}
+
+/// The functions that can reach a call cycle: those on one, and those that call something that is.
+fn recursive(prog: &Program) -> HashSet<String> {
+    let calls: HashMap<&str, HashSet<String>> = prog
+        .funcs
+        .iter()
+        .map(|f| {
+            let mut out = HashSet::new();
+            let wrapper = Expr::new(ExprKind::Rewind(f.body.clone()), 1, 1);
+            walk_expr(
+                &wrapper,
+                &mut |e| {
+                    if let ExprKind::Call(n, _) = &e.kind {
+                        out.insert(n.clone());
+                    }
+                },
+                &mut |_| {},
+            );
+            (f.name.as_str(), out)
+        })
+        .collect();
+    // Which functions each one can reach, by repeating until nothing grows.
+    let mut reach: HashMap<&str, HashSet<String>> = calls.clone();
+    loop {
+        let mut changed = false;
+        for (f, direct) in &calls {
+            let mut more: HashSet<String> = HashSet::new();
+            for g in direct {
+                if let Some(r) = reach.get(g.as_str()) {
+                    more.extend(r.iter().cloned());
+                }
+            }
+            let mine = reach.get_mut(f).unwrap();
+            let before = mine.len();
+            mine.extend(more);
+            changed |= mine.len() != before;
+        }
+        if !changed {
+            break;
+        }
+    }
+    // On a cycle, or able to call something on one.
+    let cyclic: HashSet<&str> = reach.iter().filter(|(f, r)| r.contains(**f)).map(|(f, _)| *f).collect();
+    reach
+        .iter()
+        .filter(|(f, r)| cyclic.contains(**f) || r.iter().any(|g| cyclic.contains(g.as_str())))
+        .map(|(f, _)| f.to_string())
+        .collect()
 }
 
 fn used_names(body: &[Stmt]) -> HashSet<String> {

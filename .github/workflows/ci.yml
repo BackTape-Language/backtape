@@ -14,7 +14,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.os == 'ubuntu-latest' && '3.11' || '3.x' }}
+      - name: Which Python, and what its extension modules are called
+        shell: bash
+        run: |
+          "$(command -v python3 || command -v python)" -c "import importlib.machinery as m, sys; print(sys.version); print(m.EXTENSION_SUFFIXES)"
       - run: cargo test --release
+        env:
+          BT_REQUIRE_PYTHON: "1"
       - name: Random programs, interpreter against compiled and translated
         shell: bash
         run: |

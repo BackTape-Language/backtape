@@ -1,0 +1,308 @@
+//! What `export fn` becomes: names, the Python-facing wrappers, and the file to write.
+
+use crate::Error;
+use crate::ast::*;
+use crate::check::{Checked, walk_expr};
+use crate::compile::Target;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+use std::path::Path;
+
+pub struct Export {
+    pub name: String,
+    pub py_name: String,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    /// Bit `i`: list parameter `i` is written to (see `written_params`).
+    pub writes: u32,
+}
+
+/// Modules Python carries inside itself: `import` finds these first, whatever we build.
+const BUILT_IN: &[&str] = &["array", "builtins", "errno", "gc", "itertools", "marshal", "math", "sys", "time"];
+
+const KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+    "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
+    "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
+];
+
+/// The module is named after the file.
+pub fn module_name(input: &Path) -> Result<String, String> {
+    let name = input.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let word = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !word {
+        return Err(format!("'{name}' cannot be a Python module name: use letters, digits and '_'"));
+    }
+    if BUILT_IN.contains(&name.as_str()) || KEYWORDS.contains(&name.as_str()) {
+        return Err(format!("'{name}' is built into Python, so 'import {name}' would never find this file; rename it"));
+    }
+    Ok(name)
+}
+
+pub fn file_name(name: &str, target: Target) -> String {
+    if target == Target::WindowsX64 { format!("{name}.pyd") } else { format!("{name}.abi3.so") }
+}
+
+/// Types that cross into Python: text, numbers, flags, and flat lists of those.
+fn supported(t: &Ty) -> bool {
+    match t {
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Str => true,
+        Ty::List(item) => matches!(**item, Ty::Int | Ty::Float | Ty::Bool | Ty::Str),
+        _ => false,
+    }
+}
+
+pub fn exports(prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> {
+    let mut out: Vec<Export> = Vec::new();
+    for f in prog.funcs.iter().filter(|f| f.exported && !f.prelude) {
+        let py_name = f.name.trim_end_matches('!').to_string();
+        let fail = |msg: String| Err(Error::new(f.line, 1, msg));
+        if KEYWORDS.contains(&py_name.as_str()) {
+            return fail(format!("'{py_name}' is a Python keyword, so Python cannot call it"));
+        }
+        if let Some(other) = out.iter().find(|e| e.py_name == py_name) {
+            return fail(format!("'{}' and '{}' would both be '{py_name}' in Python", other.name, f.name));
+        }
+        let sig = &checked.sigs[&f.name];
+        let shown = |t: &Ty| crate::check::type_name(t, &checked.records);
+        if let Some(t) = sig.params.iter().find(|t| !supported(t)) {
+            return fail(format!("'{}' cannot take {} from Python yet", f.name, shown(t)));
+        }
+        if sig.ret != Ty::Unit && !supported(&sig.ret) {
+            return fail(format!("'{}' cannot give {} to Python yet", f.name, shown(&sig.ret)));
+        }
+        out.push(Export {
+            name: f.name.clone(),
+            py_name,
+            params: sig.params.clone(),
+            ret: sig.ret.clone(),
+            writes: written_params(prog, &f.name),
+        });
+    }
+    if out.is_empty() {
+        return Err(Error::new(1, 1, "no 'export fn' to give Python".into()));
+    }
+    Ok(out)
+}
+
+/// Bit `i` is set unless every use of list parameter `i` of `func` only reads it: an index read, the
+/// source of `for` or `each`, `len sum min max contains join copy`, or an argument to a function
+/// whose own bit for that place is clear. Python then lends read-only arrays without a writable
+/// request. Recursion starts clear and the whole thing repeats until nothing changes.
+pub fn written_params(prog: &Program, func: &str) -> u32 {
+    let funcs: Vec<&Func> = prog.funcs.iter().filter(|f| !f.prelude).collect();
+    let mut bits: HashMap<&str, u32> = funcs.iter().map(|f| (f.name.as_str(), 0)).collect();
+    loop {
+        let mut changed = false;
+        for f in &funcs {
+            let old = bits[f.name.as_str()];
+            let now = old | writes(f, &bits);
+            if now != old {
+                bits.insert(f.name.as_str(), now);
+                changed = true;
+            }
+        }
+        if !changed {
+            return bits.get(func).copied().unwrap_or(0);
+        }
+    }
+}
+
+fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
+    let lists: Vec<(usize, &str)> = f
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, t))| matches!(t, TyExpr::List(_)))
+        .map(|(i, (n, _))| (i, n.as_str()))
+        .collect();
+    if lists.is_empty() {
+        return 0;
+    }
+    // Nodes are told apart by address, so look at one copy of the body throughout.
+    let body = Expr::new(ExprKind::Rewind(f.body.clone()), 1, 1);
+    let safe: RefCell<HashSet<*const Expr>> = RefCell::default();
+    let targets: RefCell<HashSet<*const Expr>> = RefCell::default();
+    let bad = RefCell::new(0u32);
+    let mark = |e: &Expr| {
+        safe.borrow_mut().insert(e as *const Expr);
+    };
+    walk_expr(
+        &body,
+        &mut |e| match &e.kind {
+            ExprKind::Var(n) => {
+                if let Some((i, _)) = lists.iter().find(|(_, p)| p == n)
+                    && !safe.borrow().contains(&(e as *const Expr))
+                {
+                    *bad.borrow_mut() |= 1 << i;
+                }
+            }
+            ExprKind::Index(base, _) if !targets.borrow().contains(&(e as *const Expr)) => mark(base),
+            ExprKind::Each { source: Iter::List(source), .. } => mark(source),
+            ExprKind::Call(name, args) => {
+                if matches!(name.as_str(), "len" | "sum" | "min" | "max" | "contains" | "join" | "copy") {
+                    args.first().map(mark);
+                } else if let Some(callee) = bits.get(name.as_str()) {
+                    for (i, a) in args.iter().enumerate() {
+                        if callee >> i & 1 == 0 {
+                            mark(a);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        },
+        &mut |s| match s {
+            Stmt::Assign { target, .. } => {
+                targets.borrow_mut().insert(target as *const Expr);
+            }
+            Stmt::For { iter: Iter::List(source), .. } => mark(source),
+            _ => {}
+        },
+    );
+    bad.into_inner()
+}
+
+/// Which of these types travel as a pointer to something BackTape allocates.
+fn pointer(t: &Ty) -> bool {
+    matches!(t, Ty::Str | Ty::List(_))
+}
+
+/// How many arrays one call may borrow at once, which is the most any export asks for.
+fn most_views(exports: &[Export]) -> usize {
+    exports.iter().map(|e| e.params.iter().filter(|t| buffer_kind(t).is_some()).count()).max().unwrap_or(0)
+}
+
+/// Lists of ints and floats can come from an array without copying: 0 for ints, 1 for floats.
+fn buffer_kind(t: &Ty) -> Option<u8> {
+    match t {
+        Ty::List(item) if **item == Ty::Int => Some(0),
+        Ty::List(item) if **item == Ty::Float => Some(1),
+        _ => None,
+    }
+}
+
+fn list_kind(item: &Ty) -> u8 {
+    match item {
+        Ty::Float => 1,
+        Ty::Bool => 2,
+        Ty::Str => 3,
+        _ => 0,
+    }
+}
+
+/// BackTape source for the method table and, per export, three functions: the one Python calls
+/// (takes the lock), one that turns arguments into BackTape values and the result into a Python
+/// object, and one that runs the program's function on the module's own stack. They are runtime
+/// code, so they may call anything.
+pub fn glue(name: &str, exports: &[Export], stack: i64) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "fn __py_module_name() -> int {{ addr(\"{name}\") + 16 }}");
+    let _ = writeln!(s, "fn __py_stack_size() -> int {{ {} }}", stack + (2 << 20));
+    let _ = writeln!(s, "fn __py_views() -> int {{ {} }}", most_views(exports));
+    let _ = writeln!(s, "fn __py_methods() -> int {{\n    table := __os_alloc({})", 32 * (exports.len() + 1));
+    for (i, e) in exports.iter().enumerate() {
+        let _ = writeln!(s, "    __py_method(table, {i}, addr(\"{}\") + 16, __funcptr(\"__py_w{i}\"))", e.py_name);
+    }
+    s.push_str("    table\n}\n");
+    for (i, e) in exports.iter().enumerate() {
+        let n = e.params.len();
+        let _ = writeln!(s, "fn __py_w{i}(self: int, argv: int, nargs: int) -> int {{");
+        let _ = writeln!(s, "    if nargs != {n} {{ return __py_count(\"{}\", {n}, nargs) }}", e.py_name);
+        s.push_str("    if not __py_lock() { return 0 }\n");
+        let _ = writeln!(s, "    r := __py_outer(__funcptr(\"__py_c{i}\"), argv, 3)");
+        s.push_str("    __py_unlock()\n    r\n}\n");
+
+        // Arguments in, with the GIL held.
+        let _ = writeln!(s, "fn __py_c{i}(argv: int) -> int {{\n    __enter()");
+        let mut view = 0;
+        for (k, t) in e.params.iter().enumerate() {
+            let o = format!("peek64(argv + {})", 8 * k);
+            let write = e.writes >> k & 1;
+            let convert = match t {
+                Ty::Float => format!("__py_float({o})"),
+                Ty::Bool => format!("__py_bool({o})"),
+                Ty::Str => format!("__py_str({o})"),
+                Ty::List(item) => match buffer_kind(t) {
+                    Some(kind) => {
+                        let f = if kind == 0 { "__py_ints" } else { "__py_floats" };
+                        view += 1;
+                        format!("{f}({o}, __py_view({}), {write})", view - 1)
+                    }
+                    None => format!("__py_{}({o})", if **item == Ty::Bool { "bools" } else { "strs" }),
+                },
+                _ => format!("__py_int({o})"),
+            };
+            let _ = writeln!(s, "    a{k} := {convert}");
+            let failed = if pointer(t) { format!("a{k} == 0") } else { "__Py_occurred() != 0".into() };
+            let _ = writeln!(s, "    if {failed} {{\n        __leave()\n        return 0\n    }}");
+        }
+        let _ = writeln!(s, "    block := __alloc({})", 8 * (n + 1));
+        for (k, t) in e.params.iter().enumerate() {
+            let word = match t {
+                Ty::Float => format!("bits(a{k})"),
+                Ty::Bool => format!("if a{k} {{ 1 }} else {{ 0 }}"),
+                _ => format!("a{k}"),
+            };
+            let _ = writeln!(s, "    poke64(block + {}, {word})", 8 * k);
+        }
+        let _ = writeln!(s, "    if __py_body(__funcptr(\"__py_b{i}\"), block) {{ return 0 }}");
+        let back = format!("peek64(block + {})", 8 * n);
+        let result = match &e.ret {
+            Ty::Unit => "__py_none()".to_string(),
+            Ty::Float => format!("__Py_from_float(frombits({back}))"),
+            Ty::Bool => format!("__py_from_bool({back} != 0)"),
+            Ty::Str => format!("__py_from_str({back})"),
+            Ty::List(item) => format!("__py_list({back}, {})", list_kind(item)),
+            _ => format!("__Py_from_int({back})"),
+        };
+        let _ = writeln!(s, "    __py_set(7, {result})\n    __leave()\n    0\n}}");
+
+        // The program's function, with the GIL released.
+        let _ = writeln!(s, "fn __py_b{i}(block: int) -> int {{");
+        for (k, t) in e.params.iter().enumerate() {
+            let word = format!("peek64(block + {})", 8 * k);
+            let value = match t {
+                Ty::Float => format!("frombits({word})"),
+                Ty::Bool => format!("{word} != 0"),
+                Ty::Str => format!("__cast_str({word})"),
+                Ty::List(item) => format!(
+                    "__cast_{}({word})",
+                    match **item {
+                        Ty::Float => "floats",
+                        Ty::Bool => "bools",
+                        Ty::Str => "strs",
+                        _ => "ints",
+                    }
+                ),
+                _ => word,
+            };
+            let _ = writeln!(s, "    a{k} := {value}");
+        }
+        let args: Vec<String> = (0..n).map(|k| format!("a{k}")).collect();
+        let call = format!("{}({})", e.name, args.join(", "));
+        let at = 8 * n;
+        match &e.ret {
+            Ty::Unit => {
+                let _ = writeln!(s, "    {call}");
+            }
+            Ty::Float => {
+                let _ = writeln!(s, "    poke64(block + {at}, bits({call}))");
+            }
+            Ty::Bool => {
+                let _ = writeln!(s, "    r := {call}\n    poke64(block + {at}, if r {{ 1 }} else {{ 0 }})");
+            }
+            Ty::Str | Ty::List(_) => {
+                let _ = writeln!(s, "    r := {call}\n    poke64(block + {at}, addr(r))");
+            }
+            _ => {
+                let _ = writeln!(s, "    poke64(block + {at}, {call})");
+            }
+        }
+        s.push_str("    0\n}\n");
+    }
+    s
+}

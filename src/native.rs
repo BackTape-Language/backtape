@@ -5,6 +5,9 @@ use crate::ir::*;
 
 /// The BSS slot holding the lowest stack address the main thread may recurse to.
 pub const STACK_FLOOR: u32 = 10 * 8;
+/// Where a Python module keeps the low end of its own stack (word 2 of its state, after the 24576
+/// words the runtime uses). Windows wants it in the thread block while code runs on that stack.
+pub const MODULE_STACK_LOW: u32 = (24576 + 2) * 8;
 
 /// How far below its starting point the main stack may grow.
 pub fn stack_budget(target: Target) -> i64 {
@@ -33,6 +36,8 @@ pub struct Reloc {
 pub struct Code {
     pub text: Vec<u8>,
     pub relocs: Vec<Reloc>,
+    /// Where each function starts in `text`.
+    pub starts: Vec<usize>,
 }
 
 /// Load addresses chosen by an object writer.
@@ -52,6 +57,39 @@ impl Layout {
             Sym::Import(i) => self.imports[i],
         }
     }
+}
+
+/// Where the C calling convention wants one argument.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Int(usize),
+    Float(usize),
+    Stack(usize),
+}
+
+/// What the code generators need to know of each import's floats.
+pub fn floats(module: &Module) -> Vec<(u32, bool)> {
+    module.imports.iter().map(|i| (i.float_params, i.float_ret)).collect()
+}
+
+/// Places `n` arguments. `positional` is Windows, where the position picks the register of either
+/// kind; elsewhere whole numbers and floats are counted separately.
+pub fn places(n: usize, floats: u32, int_regs: usize, float_regs: usize, positional: bool) -> Vec<Place> {
+    let (mut ints, mut fps, mut stack) = (0, 0, 0);
+    (0..n)
+        .map(|i| {
+            let float = i < 32 && floats >> i & 1 != 0;
+            let (next, limit) = if float { (&mut fps, float_regs) } else { (&mut ints, int_regs) };
+            let k = if positional { i } else { *next };
+            if k < limit {
+                *next += 1;
+                if float { Place::Float(k) } else { Place::Int(k) }
+            } else {
+                stack += 1;
+                Place::Stack(stack - 1)
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
