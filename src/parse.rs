@@ -283,6 +283,15 @@ impl Parser {
         let name = self.full(name);
         let generics = self.type_params()?;
         self.names.generics = generics.clone();
+        let (params, ret, body) = self.signature_and_body()?;
+        self.names.generics.clear();
+        let module = self.names.module.clone();
+        Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false, module, generics })
+    }
+
+    /// `(a: int) -> int { ... }`, for functions and closures.
+    #[allow(clippy::type_complexity)]
+    fn signature_and_body(&mut self) -> R<(Vec<(String, TyExpr)>, Option<TyExpr>, Vec<Stmt>)> {
         self.expect("(")?;
         let mut params = Vec::new();
         while !self.eat(")") {
@@ -297,10 +306,7 @@ impl Parser {
             }
         }
         let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
-        let body = self.braces()?;
-        self.names.generics.clear();
-        let module = self.names.module.clone();
-        Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false, module, generics })
+        Ok((params, ret, self.braces()?))
     }
 
     /// `<T, U>` after the name of a function or type, or nothing.
@@ -405,6 +411,25 @@ impl Parser {
             let inner = self.type_expr()?;
             self.expect("]")?;
             return Ok(TyExpr::List(Box::new(inner)));
+        }
+        let at = self.here().0;
+        if self.eat_kw("fn") {
+            self.nest += 1;
+            if self.nest > MAX_NEST {
+                return self.err("code is nested too deeply");
+            }
+            self.expect("(")?;
+            let mut params = Vec::new();
+            while !self.eat(")") {
+                params.push(self.type_expr()?);
+                if !self.eat(",") {
+                    self.expect(")")?;
+                    break;
+                }
+            }
+            let ret = if self.eat("->") { Some(Box::new(self.type_expr()?)) } else { None };
+            self.nest -= 1;
+            return Ok(TyExpr::Fn(params, ret, at));
         }
         if self.eat("{") {
             let key = self.type_expr()?;
@@ -622,10 +647,14 @@ impl Parser {
                 if self.is("(") && !self.spaced() {
                     let mut args = vec![e];
                     args.extend(self.call_args()?);
-                    e = Expr::new(ExprKind::Call(self.full(name), args), line, col);
+                    let full = self.full(name.clone());
+                    e = Expr::new(ExprKind::Method { name, full, args }, line, col);
                 } else {
                     e = Expr::new(ExprKind::Field(Box::new(e), name), line, col);
                 }
+            } else if self.is("(") && !self.spaced() {
+                let args = self.call_args()?;
+                e = Expr::new(ExprKind::Invoke(Box::new(e), args), line, col);
             } else {
                 return Ok(e);
             }
@@ -767,6 +796,11 @@ impl Parser {
                     self.each(true)
                 }
                 "match" => self.match_(),
+                "fn" => {
+                    self.bump();
+                    let (params, ret, body) = self.signature_and_body()?;
+                    at(ExprKind::Lambda { params, ret, body, captures: Vec::new() })
+                }
                 k if KEYWORDS.contains(&k) => self.err(format!("unexpected '{k}'")),
                 _ => {
                     self.bump();

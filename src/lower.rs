@@ -143,6 +143,7 @@ fn mangle(t: &Ty) -> String {
         Ty::List(t) => format!("L{}", mangle(t)),
         Ty::Rec(i) => format!("R{i}_"),
         Ty::Map(k, v) => format!("M{}{}", mangle(k), mangle(v)),
+        Ty::Fn(params, ret) => format!("F{}_{}_", params.iter().map(mangle).collect::<String>(), mangle(ret)),
         _ => "x".into(),
     }
 }
@@ -341,6 +342,7 @@ impl<'a> Lowerer<'a> {
     fn helper(&mut self, kind: Helper, ty: &Ty) -> R<String> {
         match (kind, ty) {
             (Helper::Promote, Ty::Str) => return Ok("__promote_str".into()),
+            (Helper::Promote, Ty::Fn(..)) => return Ok("__promote_closure".into()),
             (Helper::Promote, Ty::List(t)) if !t.is_heap() => return Ok("__promote_flat".into()),
             _ => {}
         }
@@ -407,6 +409,7 @@ impl<'a> Lowerer<'a> {
             Ty::Float => format!("__str_float({v})"),
             Ty::Bool => format!("__str_bool({v})"),
             Ty::Str => format!("__str_quote({v})"),
+            Ty::Fn(..) => "\"fn\"".to_string(),
             _ => {
                 let f = self.helper(Helper::Show, ty)?;
                 format!("{f}({v})")
@@ -451,6 +454,7 @@ impl<'a> Lowerer<'a> {
     fn to_str(&mut self, cx: &mut Cx, v: Op, ty: &Ty) -> R<Op> {
         let f = match ty {
             Ty::Str => return Ok(v),
+            Ty::Fn(..) => return Ok(self.data(cx, b"fn")),
             Ty::Int | Ty::Unknown => "__str_int".to_string(),
             Ty::Float => "__str_float".to_string(),
             Ty::Bool => "__str_bool".to_string(),
@@ -954,6 +958,20 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Comptime(inner) => self.expr(cx, inner)?,
             ExprKind::Call(name, args) => self.invoke(cx, e, name, args)?,
+            ExprKind::Lambda { params, body, captures, .. } => self.lambda(cx, e, params, body, captures)?,
+            ExprKind::Invoke(callee, args) => {
+                let closure = self.expr(cx, callee)?;
+                let closure = Op::V(cx.copy(closure));
+                let mut values = vec![closure];
+                for a in args {
+                    values.push(self.expr(cx, a)?);
+                }
+                let code = cx.load(closure, 8, 8);
+                let d = (e.ty != Ty::Unit).then(|| cx.reg());
+                cx.emit(Inst::CallPtr(d, code, values));
+                d.map_or(Op::C(0), Op::V)
+            }
+            ExprKind::Method { .. } => return internal(e.line, "internal: unresolved method".into()),
         })
     }
 
@@ -1221,6 +1239,63 @@ impl<'a> Lowerer<'a> {
             }
             _ => return internal(e.line, format!("internal: unknown builtin '{name}'")),
         })
+    }
+
+    /// A closure is `[depth, code, copier, captured values...]`. Its body becomes a function whose
+    /// first value is the closure itself.
+    fn lambda(&mut self, cx: &mut Cx, e: &Expr, params: &[(String, TyExpr)], body: &[Stmt], captures: &[(String, Ty)]) -> R<Op> {
+        let Ty::Fn(types, ret) = &e.ty else { return internal(e.line, "internal: closure without type".into()) };
+        let name = format!("lambda${}", self.module.funcs.len());
+        let id = self.add_func(&name);
+        let mut w = Cx::new(1 + params.len() as u32);
+        w.ret = (**ret).clone();
+        for (i, (captured, ty)) in captures.iter().enumerate() {
+            let v = w.load(Op::V(0), 24 + 8 * i as i64, 8);
+            let v = w.copy(v);
+            w.declare(captured, v, ty.clone());
+        }
+        w.scopes.push(Vec::new());
+        for (i, ((param, _), ty)) in params.iter().zip(types).enumerate() {
+            w.declare(param, i as V + 1, ty.clone());
+        }
+        let value = self.body_value(&mut w, body)?;
+        let value = if **ret == Ty::Unit { Op::C(0) } else { value.unwrap_or(Op::C(0)) };
+        w.leave_flow(Term::Ret(value));
+        self.module.funcs[id] = ir::Func { name, params: 1 + params.len() as u32, nvregs: w.nv, blocks: w.blocks };
+
+        // Only here is it known what was captured, so the routine that copies it out is made here.
+        let size = 8 * (3 + captures.len());
+        let copier = format!("__promote_C{id}");
+        let mut source = format!("fn {copier}(v: int, d: int) -> int {{\n out := __alloc_at(d, {size})\n poke64(out, d)\n poke64(out + 8, peek64(v + 8))\n poke64(out + 16, peek64(v + 16))\n");
+        for (i, (_, ty)) in captures.iter().enumerate() {
+            let off = 24 + 8 * i;
+            if ty.is_heap() {
+                let inner = self.helper(Helper::Promote, ty)?;
+                source += &format!(" poke64(out + {off}, {inner}(peek64(v + {off}), d))\n");
+            } else {
+                source += &format!(" poke64(out + {off}, peek64(v + {off}))\n");
+            }
+        }
+        source += " out\n}";
+        let mut helper = Program::default();
+        crate::parse::parse(&source, &mut helper, true, &[])?;
+        self.generated.insert(copier.clone(), helper.funcs.pop().expect("generated helper"));
+        let copier = self.func_id(&copier)?;
+
+        let values: Vec<V> = captures
+            .iter()
+            .map(|c| cx.find(&c.0).map(|l| l.v).ok_or_else(|| Error::new(e.line, e.col, format!("internal: nothing to capture for '{}'", c.0))))
+            .collect::<R<_>>()?;
+        let closure = self.call(cx, "__record", vec![Op::C(size as i64)], true)?;
+        for (offset, f) in [(8, id), (16, copier)] {
+            let d = cx.reg();
+            cx.emit(Inst::FuncAddr(d, f));
+            cx.emit(Inst::Store(closure, offset, Op::V(d), 8));
+        }
+        for (i, v) in values.into_iter().enumerate() {
+            cx.emit(Inst::Store(closure, 24 + 8 * i as i64, Op::V(v), 8));
+        }
+        Ok(closure)
     }
 
     fn print(&mut self, cx: &mut Cx, newline: bool, args: &[Expr]) -> R<Op> {

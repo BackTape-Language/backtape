@@ -262,6 +262,7 @@ fn literal(vm: &Vm, checked: &Checked, ty: &Ty, v: i64, at: (u32, u32), depth: u
             }
             ExprKind::Record(rec.name.clone(), fields)
         }
+        Ty::Fn(..) => return Err("a function cannot be built while compiling".into()),
         _ => return Err("it gives no value".into()),
     };
     let mut e = Expr::new(kind, at.0, at.1);
@@ -346,7 +347,18 @@ fn for_each_in_expr(e: &mut Expr, f: &mut Visit) -> Result<(), Error> {
                 for_each_in_expr(v, f)?;
             }
         }
-        ExprKind::Rewind(b) => block(b, f)?,
+        ExprKind::Invoke(callee, args) => {
+            for_each_in_expr(callee, f)?;
+            for a in args {
+                for_each_in_expr(a, f)?;
+            }
+        }
+        ExprKind::Method { args, .. } => {
+            for a in args {
+                for_each_in_expr(a, f)?;
+            }
+        }
+        ExprKind::Rewind(b) | ExprKind::Lambda { body: b, .. } => block(b, f)?,
         ExprKind::If(c, a, b) => {
             for_each_in_expr(c, f)?;
             block(a, f)?;

@@ -53,11 +53,16 @@ struct Checker<'a> {
     effects: bool,
     prelude: bool,
     loops: u32,
+    /// The closures being checked, innermost last: the scope index their own variables start
+    /// at, and the outer variables they use.
+    lambdas: Vec<(usize, Vec<(String, Ty)>)>,
     /// The imported module being checked, which sees only its own names; empty for the main file.
     module: String,
     /// Scope index where the innermost `each` body starts; assignments cannot reach outside it.
     each_floor: usize,
     comptime: bool,
+    /// The first scope declared inside the current `$`: what it can read besides constants.
+    comptime_floor: usize,
 }
 
 type R<T> = Result<T, Error>;
@@ -79,6 +84,11 @@ pub fn type_name(t: &Ty, records: &[RecInfo]) -> String {
         Ty::List(t) => format!("[{}]", type_name(t, records)),
         Ty::Map(k, v) => format!("{{{}: {}}}", type_name(k, records), type_name(v, records)),
         Ty::Rec(i) => records[*i].name.clone(),
+        Ty::Fn(params, ret) => {
+            let params: Vec<String> = params.iter().map(|t| type_name(t, records)).collect();
+            let ret = if **ret == Ty::Unit { String::new() } else { format!(" -> {}", type_name(ret, records)) };
+            format!("fn({}){ret}", params.join(", "))
+        }
         Ty::Unit => "nothing".into(),
         Ty::Never => "never".into(),
         Ty::Unknown => "?".into(),
@@ -121,6 +131,14 @@ impl Types {
                     None => return err_at(*line, format!("unknown type '{n}'")),
                 },
             },
+            TyExpr::Fn(params, ret, _) => {
+                let params = params.iter().map(|p| self.resolve(p, bound)).collect::<R<Vec<_>>>()?;
+                let ret = match ret {
+                    Some(r) => self.resolve(r, bound)?,
+                    None => Ty::Unit,
+                };
+                Ty::Fn(params, Box::new(ret))
+            }
             TyExpr::Apply(n, args, line) => {
                 if !self.templates.contains_key(n) {
                     let plain = self.names.contains_key(n) || matches!(n.as_str(), "int" | "float" | "bool" | "str");
@@ -185,6 +203,20 @@ impl Types {
                 }
                 true
             }
+            (TyExpr::Fn(params, ret, _), Ty::Fn(got_params, got_ret)) => {
+                if params.len() != got_params.len() {
+                    return Ok(false);
+                }
+                for (w, g) in params.iter().zip(got_params) {
+                    if !self.unify(w, g, generics, bound)? {
+                        return Ok(false);
+                    }
+                }
+                match ret {
+                    Some(w) => **got_ret != Ty::Unit && self.unify(w, got_ret, generics, bound)?,
+                    None => **got_ret == Ty::Unit,
+                }
+            }
             _ => false,
         })
     }
@@ -192,7 +224,7 @@ impl Types {
 
 fn line_of(t: &TyExpr) -> u32 {
     match t {
-        TyExpr::Name(_, line) | TyExpr::Apply(_, _, line) => *line,
+        TyExpr::Name(_, line) | TyExpr::Apply(_, _, line) | TyExpr::Fn(_, _, line) => *line,
         TyExpr::List(t) | TyExpr::Map(t, _) => line_of(t),
     }
 }
@@ -204,6 +236,10 @@ fn written(t: &TyExpr) -> String {
         TyExpr::Map(k, v) => format!("{{{}: {}}}", written(k), written(v)),
         TyExpr::Name(n, _) => n.clone(),
         TyExpr::Apply(n, args, _) => format!("{n}<{}>", args.iter().map(written).collect::<Vec<_>>().join(", ")),
+        TyExpr::Fn(params, ret, _) => {
+            let ret = ret.as_ref().map_or_else(String::new, |r| format!(" -> {}", written(r)));
+            format!("fn({}){ret}", params.iter().map(written).collect::<Vec<_>>().join(", "))
+        }
     }
 }
 
@@ -213,6 +249,7 @@ fn mentions(t: &TyExpr, name: &str) -> bool {
         TyExpr::Map(k, v) => mentions(k, name) || mentions(v, name),
         TyExpr::Name(n, _) => n == name,
         TyExpr::Apply(_, args, _) => args.iter().any(|a| mentions(a, name)),
+        TyExpr::Fn(params, ret, _) => params.iter().any(|p| mentions(p, name)) || ret.as_ref().is_some_and(|r| mentions(r, name)),
     }
 }
 
@@ -221,6 +258,7 @@ fn nesting(t: &Ty, records: &[RecInfo]) -> u32 {
     match t {
         Ty::List(t) => 1 + nesting(t, records),
         Ty::Map(_, v) => 1 + nesting(v, records),
+        Ty::Fn(params, ret) => 1 + params.iter().chain([&**ret]).map(|t| nesting(t, records)).max().unwrap_or(0),
         Ty::Rec(i) if !records[*i].args.is_empty() => {
             1 + records[*i].args.iter().map(|a| nesting(a, records)).max().unwrap_or(0)
         }
@@ -321,9 +359,11 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         effects: true,
         prelude: false,
         loops: 0,
+        lambdas: Vec::new(),
         module: String::new(),
         each_floor: 0,
         comptime: false,
+        comptime_floor: 0,
     };
 
     // Top-level `$` constants are visible inside every function.
@@ -514,6 +554,19 @@ impl Checker<'_> {
         type_name(t, &self.types.records)
     }
 
+    /// A use of the variable at `depth`: every closure it is outside of has to carry it.
+    fn capture(&mut self, name: &str, depth: usize, ty: &Ty) {
+        for (floor, captures) in &mut self.lambdas {
+            if depth < *floor && !captures.iter().any(|c| c.0 == name) {
+                captures.push((name.to_string(), ty.clone()));
+            }
+        }
+    }
+
+    fn is_closure(&self, name: &str) -> bool {
+        self.lookup(name).is_some_and(|v| matches!(v.1.ty, Ty::Fn(..)))
+    }
+
     fn lookup(&self, name: &str) -> Option<(usize, &Var)> {
         for (i, scope) in self.scopes.iter().enumerate().rev() {
             if let Some(v) = scope.iter().rev().find(|v| v.name == name) {
@@ -616,6 +669,9 @@ impl Checker<'_> {
                     };
                     if var.constant {
                         return err(target, format!("'{name}' is a $ constant and cannot change"));
+                    }
+                    if self.lambdas.last().is_some_and(|l| depth < l.0) {
+                        return err(target, format!("a closure has its own copy of '{name}' and cannot change it"));
                     }
                     if depth < self.each_floor {
                         return err(target, "an 'each' body cannot change variables from outside it");
@@ -739,11 +795,16 @@ impl Checker<'_> {
             ExprKind::Var(name) => {
                 self.qualify(name);
                 match self.lookup(name) {
-                    Some((_, v)) => {
-                        if self.comptime && !v.constant {
+                    Some((depth, v)) => {
+                        if self.comptime && !v.constant && depth < self.comptime_floor {
                             return fail(format!("'$' runs while compiling, so it cannot see '{name}'"));
                         }
-                        v.ty.clone()
+                        let ty = v.ty.clone();
+                        self.capture(name, depth, &ty);
+                        ty
+                    }
+                    None if self.sigs.contains_key(name) || self.templates.contains_key(name) => {
+                        return fail(format!("'{name}' is a function; to pass it as a value write 'fn(...) {{ {name}(...) }}'"));
                     }
                     None => return fail(format!("'{name}' does not exist")),
                 }
@@ -892,7 +953,7 @@ impl Checker<'_> {
             }
             ExprKind::Each { var, source, filter, body, .. } => {
                 let elem = self.iter(source)?;
-                self.scopes.push(vec![Var { name: var.clone(), ty: elem, constant: self.comptime, shared: false }]);
+                self.scopes.push(vec![Var { name: var.clone(), ty: elem, constant: false, shared: false }]);
                 let saved = (self.effects, self.each_floor, self.loops);
                 self.effects = false;
                 self.each_floor = self.scopes.len() - 1;
@@ -910,14 +971,82 @@ impl Checker<'_> {
                 Ty::List(Box::new(out))
             }
             ExprKind::Comptime(inner) => {
-                let saved = (self.comptime, self.effects);
+                let saved = (self.comptime, self.effects, self.comptime_floor);
+                if !self.comptime {
+                    self.comptime_floor = self.scopes.len();
+                }
                 self.comptime = true;
                 self.effects = false;
                 let t = self.value(inner, want)?;
-                (self.comptime, self.effects) = saved;
+                (self.comptime, self.effects, self.comptime_floor) = saved;
                 t
             }
+            ExprKind::Invoke(callee, args) => match self.value(callee, None)? {
+                Ty::Fn(params, ret) => {
+                    if params.len() != args.len() {
+                        let s = if params.len() == 1 { "" } else { "s" };
+                        return fail(format!("this closure takes {} value{s}, given {}", params.len(), args.len()));
+                    }
+                    for (a, t) in args.iter_mut().zip(&params) {
+                        self.expect(a, t)?;
+                    }
+                    *ret
+                }
+                t => return fail(format!("cannot call {}: it is not a function", self.name_of(&t))),
+            },
+            ExprKind::Method { name, full, args } => {
+                // Only when some type has a closure in a field of this name is the receiver looked at first.
+                let held = self.types.records.iter().any(|r| r.fields.iter().any(|f| f.0 == *name && matches!(f.1, Ty::Fn(..))));
+                let mut field = false;
+                if (held || !self.types.templates.is_empty())
+                    && let Ty::Rec(i) = self.value(&mut args[0], None)?
+                {
+                    field = self.types.records[i].fields.iter().any(|f| f.0 == *name && matches!(f.1, Ty::Fn(..)));
+                }
+                let mut rest = std::mem::take(args);
+                e.kind = if field {
+                    let receiver = rest.remove(0);
+                    let callee = Expr::new(ExprKind::Field(Box::new(receiver), name.clone()), line, col);
+                    ExprKind::Invoke(Box::new(callee), rest)
+                } else {
+                    ExprKind::Call(full.clone(), rest)
+                };
+                return self.expr_kind(e, want);
+            }
+            ExprKind::Lambda { params, ret, body, captures } => {
+                let params_ty = params.iter().map(|p| self.types.resolve(&p.1, &self.bindings)).collect::<R<Vec<_>>>()?;
+                let ret_ty = match ret {
+                    Some(r) => self.types.resolve(r, &self.bindings)?,
+                    None => Ty::Unit,
+                };
+                let saved = (std::mem::replace(&mut self.ret, ret_ty.clone()), self.effects, self.loops, self.each_floor);
+                (self.effects, self.loops, self.each_floor) = (false, 0, 0);
+                let own = params.iter().zip(&params_ty).map(|(p, ty)| Var { name: p.0.clone(), ty: ty.clone(), constant: false, shared: false });
+                self.scopes.push(own.collect());
+                self.lambdas.push((self.scopes.len() - 1, Vec::new()));
+                let wanted = (ret_ty != Ty::Unit).then(|| ret_ty.clone());
+                let got = self.block(body, wanted.as_ref())?;
+                if let Some(w) = &wanted
+                    && got != *w
+                    && !diverges(body)
+                {
+                    return fail(format!("this closure should give {} but its last line gives {}", self.name_of(w), self.name_of(&got)));
+                }
+                *captures = self.lambdas.pop().expect("pushed above").1;
+                self.scopes.pop();
+                (self.ret, self.effects, self.loops, self.each_floor) = saved;
+                Ty::Fn(params_ty, Box::new(ret_ty))
+            }
             ExprKind::Call(name, args) => {
+                // A variable holding a closure is called before a function of the same name.
+                let own = format!("{}.", self.module);
+                let bare = name.strip_prefix(own.as_str()).unwrap_or(name);
+                if self.is_closure(bare) {
+                    let callee = Expr::new(ExprKind::Var(bare.to_string()), line, col);
+                    let args = std::mem::take(args);
+                    e.kind = ExprKind::Invoke(Box::new(callee), args);
+                    return self.expr_kind(e, want);
+                }
                 let templates = self.templates;
                 if let Some(t) = templates.get(name)
                     && self.visible(name)
@@ -1006,7 +1135,9 @@ impl Checker<'_> {
     /// `!` functions only from `!` functions and the top level.
     fn may_call(&self, name: &str, line: u32, col: u32) -> R<()> {
         if name.ends_with('!') && !self.effects && !(self.comptime && name == "read!") {
-            return Err(Error::new(line, col, if self.comptime {
+            return Err(Error::new(line, col, if !self.lambdas.is_empty() {
+                format!("a closure cannot touch the outside world, so it cannot call '{name}'")
+            } else if self.comptime {
                 format!("'$' runs while compiling and cannot call '{name}'")
             } else if self.each_floor > 0 {
                 format!("an 'each' body runs in parallel and cannot call '{name}'")
@@ -1082,7 +1213,7 @@ impl Checker<'_> {
             ("contains", [Map(k, _), key]) if **k == *key => Bool,
             ("get", [Map(k, v), key, other]) if **k == *key && **v == *other => (**v).clone(),
             ("remove", [Map(k, _), key]) if **k == *key => Bool,
-            ("keys", [Map(k, _)]) => list((**k).clone()),
+            ("keys" | "__keys", [Map(k, _)]) => list((**k).clone()),
             ("values", [Map(_, v)]) => list((**v).clone()),
             ("copy", [t @ Map(..)]) => t.clone(),
             ("push", [List(a), b]) if **a == *b => Unit,
@@ -1189,7 +1320,18 @@ pub fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt))
                 walk_expr(v, f, g);
             }
         }
-        ExprKind::Rewind(b) => body(b, f, g),
+        ExprKind::Invoke(callee, args) => {
+            walk_expr(callee, f, g);
+            for a in args {
+                walk_expr(a, f, g);
+            }
+        }
+        ExprKind::Method { args, .. } => {
+            for a in args {
+                walk_expr(a, f, g);
+            }
+        }
+        ExprKind::Rewind(b) | ExprKind::Lambda { body: b, .. } => body(b, f, g),
         ExprKind::If(c, a, b) => {
             walk_expr(c, f, g);
             body(a, f, g);
@@ -1281,6 +1423,7 @@ pub fn const_reads(e: &Expr, module: &str, funcs: &[Func], known: &HashSet<&str>
                     }
                 }
                 ExprKind::Call(n, _) => calls.push(n.clone()),
+                ExprKind::Method { full, .. } => calls.push(full.clone()),
                 _ => {}
             },
             &mut |_| {},
@@ -1342,6 +1485,8 @@ pub fn expr_unshareable(e: &Expr, user: &HashSet<String>, bad: &HashSet<String>)
         &mut |x| match &x.kind {
             ExprKind::Str(parts) if parts.iter().any(|p| matches!(p, StrPart::Expr(_))) => found = true,
             ExprKind::List(_) | ExprKind::Map(_) | ExprKind::Record(..) | ExprKind::Rewind(_) | ExprKind::Each { .. } => found = true,
+            // What a closure does when called is not known here.
+            ExprKind::Lambda { .. } | ExprKind::Invoke(..) | ExprKind::Method { .. } => found = true,
             ExprKind::Binary(BinOp::Add, ..) if x.ty.is_heap() => found = true,
             ExprKind::Call(n, _) if user.contains(n) => found |= bad.contains(n),
             ExprKind::Call(n, _) if !SHAREABLE.contains(&n.as_str()) => found = true,

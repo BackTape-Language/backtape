@@ -346,7 +346,9 @@ pub fn prune(m: &mut Module) {
     m.overflow = m.overflow.map(|f| func_at[f]);
     m.funcs = funcs;
     m.imports = imports;
-    m.guard = (0..m.funcs.len()).map(|f| recursive(m, f)).collect();
+    // Calls through a pointer are not followed, so what closures can recurse through is always checked.
+    let pointed = |f: &Func| f.name.starts_with("lambda$") || f.name.starts_with("__promote_C");
+    m.guard = (0..m.funcs.len()).map(|f| pointed(&m.funcs[f]) || recursive(m, f)).collect();
 }
 
 fn recursive(m: &Module, start: usize) -> bool {

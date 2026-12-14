@@ -4,6 +4,7 @@
 // list   [depth, length, capacity, data]   every element is 8 bytes
 // record [depth, field, field, ...]
 // map    [depth, length, keys, values, slots]
+// closure [depth, code, copier, captured...]
 //
 // Zeroed memory (__global): slot 0 depth, 1 argc, 2 argv, 3 stdout is a terminal, 4 output used,
 // 5 input length, 6 input position, 7 end of input, 8 processors, 9 random state, 10 cached output
@@ -141,6 +142,12 @@ fn __list_pop(list: int, place: int) -> int {
     if n < 0 { __fail(place, "pop() of an empty list") }
     poke64(list + 8, n)
     peek64(peek64(list + 24) + n * 8)
+}
+
+// Only the routine made with a closure knows what it captured.
+fn __promote_closure(v: int, d: int) -> int {
+    if peek64(v) <= d { return v }
+    __callptr3(peek64(v + 16), v, d)
 }
 
 fn __promote_str(s: int, d: int) -> int {

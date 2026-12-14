@@ -59,6 +59,10 @@ def errors():
     assert run_in_thread(lambda: fast.down(100_000)) == 100_000   # a small thread stack is not ours
     assert "recursion is too deep" in str(raises(RuntimeError, lambda: fast.down(10**9)))
     assert fast.down(10) == 10
+    # recursion through a closure is watched too
+    assert "recursion is too deep" in str(raises(RuntimeError, lambda: fast.steps(10**9)))
+    assert fast.steps(100) == 100
+    assert fast.times([1, 2, 3], 10) == 60
     assert raises(SystemExit, fast.stop).code == 3
     two_threads_call(lambda k: fast.down(1000 + k), 2000)
     # output reaches a pipe, though the program never ends through BackTape
