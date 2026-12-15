@@ -31,6 +31,12 @@ jobs:
       - name: Random C programs, compiled against decompiled
         if: matrix.os == 'macos-latest'
         run: python3 -I tests/fuzz_c.py 0 60
+      - name: Browser playground
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rustup target add wasm32-wasip1
+          web/build.sh
+          node tests/web.mjs
       - name: Installer syntax
         if: runner.os == 'Windows'
         shell: pwsh

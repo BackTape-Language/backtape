@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BackTape: try it</title>
+<link rel="icon" href="logo.png">
+<meta name="description" content="Run BackTape in your browser. A readable esolang that compiles to tiny native programs and decompiles back.">
+<style>
+  :root { color-scheme: light dark; --line: #8884; }
+  body { max-width: 72rem; margin: 0 auto; padding: 1rem; font: 16px/1.5 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; }
+  header img { width: 180px; height: auto; }
+  main { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); }
+  textarea, pre { box-sizing: border-box; width: 100%; height: 60vh; margin: 0; padding: .75rem; overflow: auto;
+    border: 1px solid var(--line); border-radius: 6px; background: Field; color: FieldText;
+    font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  textarea { resize: vertical; white-space: pre; tab-size: 4; }
+  pre { white-space: pre-wrap; }
+  .bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 1rem 0; }
+  button, select { font: inherit; padding: .3rem .9rem; }
+  code { background: #8882; padding: .1rem .3rem; border-radius: 4px; }
+</style>
+<header>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="logo-white.png">
+    <img src="logo.png" alt="BackTape">
+  </picture>
+  <a href="https://github.com/BackTape-Language/backtape">Source and docs on GitHub</a>
+</header>
+<p>A readable esolang that compiles to tiny native programs and decompiles them back. Install it with
+<code>pip install backtape</code> or <code>brew install BackTape-Language/tap/backtape</code>.</p>
+<div class="bar">
+  <button id="run">Run</button>
+  <button id="stop" disabled>Stop</button>
+  <label>Example <select id="example"></select></label>
+  <span id="status" role="status"></span>
+</div>
+<main>
+  <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="BackTape program"></textarea>
+  <pre id="out" aria-label="Output"></pre>
+</main>
+<p>This page interprets your program in the browser; nothing is sent anywhere. Compiled programs run
+much faster and use all cores. There are no files or keyboard input here.</p>
+<script type="module" src="app.js"></script>
+</html>
