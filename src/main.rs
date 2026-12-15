@@ -176,6 +176,7 @@ fn interpret(module: &ir::Module, args: &[String], dir: &Path) -> Result<i32, St
 fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!("bt-{}-{stamp}", std::process::id()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {

@@ -20,7 +20,15 @@ total := [<                                   // [< = start a rewind block
 print! total
 ```
 
+**[Try it in your browser](https://backtape-language.github.io/backtape/)**, nothing to install.
+
 ## Install
+
+With pip, on macOS, Linux and Windows:
+
+```sh
+pip install backtape
+```
 
 macOS and Linux, with Homebrew:
 
@@ -304,6 +312,7 @@ cd backtape
 cargo build --release
 cargo test --release
 python3 tests/fuzz.py 0 200     # random programs: interpreter vs compiled vs decompiled
+web/build.sh && node tests/web.mjs   # the browser page (rustup target add wasm32-wasip1)
 ```
 
 ## Licence
