@@ -4,3 +4,4 @@ Vault/
 Reference/
 .DS_Store
 .superpowers/
+*.vsix
