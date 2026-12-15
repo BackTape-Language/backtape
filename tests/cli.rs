@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping", "math"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();

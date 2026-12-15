@@ -1707,7 +1707,9 @@ impl Checker<'_> {
             ("min" | "max", [List(a)]) if matches!(**a, Int | Float) => (**a).clone(),
             ("min" | "max", [a @ (Int | Float), b]) if a == b => a.clone(),
             ("abs", [a @ (Int | Float)]) => a.clone(),
-            ("sqrt" | "floor", [Float]) => Float,
+            ("sqrt" | "floor" | "ceil" | "round" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log2" | "log10", [Float]) => Float,
+            ("atan2" | "pow", [Float, Float]) => Float,
+            ("pow", [Int, Int]) => Int,
             ("str", [_]) => Str,
             ("int", [Int | Float | Str | Bool]) => Int,
             ("float", [Int | Float | Str]) => Float,
@@ -1757,7 +1759,7 @@ impl Checker<'_> {
                 if self.lookup(name).is_some() {
                     return fail(format!("'{name}' is a variable, not a function"));
                 }
-                let known = ["print!", "show!", "read!", "write!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
+                let known = ["print!", "show!", "read!", "write!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
                 if known.contains(&name) {
                     return fail(format!("'{name}' does not work with ({})", given.join(", ")));
                 }
@@ -2006,7 +2008,8 @@ fn order_consts(consts: Vec<Stmt>, funcs: &[Func]) -> Vec<Stmt> {
 
 /// Builtins that only read: everything else that makes or changes data is listed by exclusion.
 const SHAREABLE: &[&str] = &[
-    "len", "get", "sum", "min", "max", "abs", "sqrt", "floor", "int", "float", "find", "contains", "ord",
+    "len", "get", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan",
+    "atan2", "exp", "log", "log2", "log10", "pow", "int", "float", "find", "contains", "ord",
     "assert", "ushr", "udiv", "urem", "umulh", "mulh", "wadd", "wsub", "wmul", "ult", "ule", "bits", "frombits", "addr",
     "peek8", "peek16", "peek32", "peek64",
 ];

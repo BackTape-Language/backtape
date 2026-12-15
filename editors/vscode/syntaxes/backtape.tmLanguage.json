@@ -16,12 +16,12 @@
         { "match": "\\b(and|or|not)\\b", "name": "keyword.operator.word.backtape" },
         { "match": "\\b(int|float|bool|str)\\b(?!\\s*\\()", "name": "support.type.backtape" },
         { "match": "\\b(print|show|read|write|input|eof|args|exit|clock|sleep|random)!", "name": "support.function.effect.backtape" },
-        { "match": "\\b(len|push|pop|sum|min|max|abs|sqrt|floor|str|int|float|sort|split|lines|words|join|trim|upper|lower|find|contains|slice|repeat|chr|ord|range|copy|assert|get|remove|keys|values|filter)\\b(?=\\()", "name": "support.function.builtin.backtape" },
+        { "match": "\\b(len|push|pop|sum|min|max|abs|sqrt|floor|ceil|round|sin|cos|tan|asin|acos|atan|atan2|exp|log|log2|log10|pow|wadd|wsub|wmul|str|int|float|sort|split|lines|words|join|trim|upper|lower|find|contains|slice|repeat|chr|ord|range|copy|assert|get|remove|keys|values|filter)\\b(?=\\()", "name": "support.function.builtin.backtape" },
         { "match": "\\b[A-Za-z_]\\w*!(?!=)", "name": "entity.name.function.effect.backtape" },
         { "match": "\\b[A-Za-z_]\\w*(?=\\()", "name": "entity.name.function.backtape" },
         { "match": "\\b(Some|[A-Z]\\w*)\\b", "name": "entity.name.type.backtape" },
         { "match": "\\$", "name": "keyword.operator.comptime.backtape" },
-        { "match": ":=|->|=>|\\?\\?|\\?|\\.\\.|==|!=|<=|>=|<<|>>|[-+*/%&|^]=?|[<>=~]", "name": "keyword.operator.backtape" }
+        { "match": ":=|->|=>|\\?\\?|\\?|\\.\\.|==|!=|<=|>=|<<|>>|\\*\\*=?|[-+*/%&|^]=?|[<>=~]", "name": "keyword.operator.backtape" }
       ]
     },
     "comment": {

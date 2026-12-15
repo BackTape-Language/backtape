@@ -603,6 +603,16 @@ impl Parser {
             Tok::Punct("+=") => Some(BinOp::Add),
             Tok::Punct("-=") => Some(BinOp::Sub),
             Tok::Punct("*=") => Some(BinOp::Mul),
+            Tok::Punct("**=") => {
+                self.bump();
+                if !matches!(e.kind, ExprKind::Var(_) | ExprKind::Index(..) | ExprKind::Field(..)) {
+                    return Err(Error::new(e.line, e.col, "cannot assign to this".into()));
+                }
+                // x **= n is x = x ** n
+                let n = self.expr()?;
+                let value = Expr::new(ExprKind::Call("pow".into(), vec![e.clone(), n]), e.line, e.col);
+                return Ok(Stmt::Assign { target: e, op: None, value, line });
+            }
             Tok::Punct("/=") => Some(BinOp::Div),
             Tok::Punct("%=") => Some(BinOp::Rem),
             Tok::Punct("&=") => Some(BinOp::BitAnd),
@@ -748,7 +758,7 @@ impl Parser {
                 let e = self.expr()?;
                 return Ok(Expr::new(ExprKind::Comptime(Box::new(e)), line, col));
             }
-            _ => return self.postfix(),
+            _ => return self.power(),
         };
         self.bump();
         self.nest += 1;
@@ -758,6 +768,20 @@ impl Parser {
         let e = self.unary()?;
         self.nest -= 1;
         Ok(Expr::new(ExprKind::Unary(op, Box::new(e)), line, col))
+    }
+
+    /// `a ** b` is `pow(a, b)`. It groups to the right and binds tighter than a minus on its left:
+    /// `-2 ** 2` is `-(2 ** 2)`, and `2 ** -1` is allowed.
+    fn power(&mut self) -> R<Expr> {
+        let base = self.postfix()?;
+        if !self.is("**") {
+            return Ok(base);
+        }
+        let (line, col) = self.here();
+        self.bump();
+        self.skip_newlines();
+        let exp = self.unary()?;
+        Ok(Expr::new(ExprKind::Call("pow".into(), vec![base, exp]), line, col))
     }
 
     fn postfix(&mut self) -> R<Expr> {

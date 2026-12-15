@@ -1463,6 +1463,17 @@ impl<'a> Lowerer<'a> {
             }
             "sqrt" => cx.un(UnK::FSqrt, a[0]),
             "floor" => cx.un(UnK::FFloor, a[0]),
+            "log" => self.call(cx, "__log", vec![a[0], Op::C(0)], true)?,
+            "log2" => self.call(cx, "__log", vec![a[0], Op::C(1)], true)?,
+            "log10" => self.call(cx, "__log", vec![a[0], Op::C(2)], true)?,
+            "pow" if float(&ty) => self.call(cx, "__pow", a, true)?,
+            "pow" => {
+                let place = self.place(cx, e.line);
+                self.call(cx, "__pow_int", vec![a[0], a[1], place, Op::C(cx.wrap as i64)], true)?
+            }
+            "ceil" | "round" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "exp" => {
+                self.call(cx, &format!("__{name}"), a, true)?
+            }
             "str" => self.to_str(cx, a[0], &ty)?,
             "int" => match ty {
                 Ty::Float => cx.un(UnK::FToI, a[0]),
