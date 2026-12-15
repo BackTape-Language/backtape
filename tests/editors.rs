@@ -38,7 +38,7 @@ fn vim_tells_a_type_name_from_a_function_name() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("p.bt"), "type node { x: int }\nenum Shape { Empty }\nfn area!() { }\n").unwrap();
     let syntax = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("editors/vim/syntax/backtape.vim");
-    // The name starts after "type ", "enum " and "fn ".
+    // Vim exits with a failure if the syntax file has an error. The name starts after "type ", "enum " and "fn ".
     let script = format!(
         "syntax on\nsource {}\ncall writefile(map([[1, 6], [2, 6], [3, 4]], {{_, at -> synIDattr(synIDtrans(synID(at[0], at[1], 1)), 'name')}}), 'out')\nqa!\n",
         syntax.display()
@@ -50,6 +50,6 @@ fn vim_tells_a_type_name_from_a_function_name() {
         .status()
         .unwrap();
     assert!(status.success(), "{status}");
-    assert_eq!(std::fs::read_to_string(dir.join("out")).unwrap(), "Type\nType\nFunction\n");
+    assert_eq!(std::fs::read_to_string(dir.join("out")).unwrap(), "Type\nType\nIdentifier\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }

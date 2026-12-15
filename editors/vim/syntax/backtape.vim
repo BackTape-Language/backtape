@@ -26,7 +26,9 @@ syn keyword btWord      and or not
 syn keyword btType      int float bool str
 syn keyword btEffect    print! show! read! write! input! eof! args! exit! clock! sleep! random!
 syn keyword btBuiltin   len push pop sum min max abs sqrt floor sort split lines words join trim upper lower
-syn keyword btBuiltin   find contains slice repeat chr ord range copy assert get remove keys values filter
+syn keyword btBuiltin   find slice repeat chr ord range copy assert get remove keys values filter
+" 'contains' is an argument of ':syn keyword', so it cannot be listed there.
+syn match   btBuiltin   "\<contains\>"
 syn match   btBuiltin   "\<\%(str\|int\|float\)\ze("
 syn keyword btVariant   Some
 syn match   btTypeName  "\<\u\w*\>"
