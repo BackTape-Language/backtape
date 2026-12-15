@@ -31,8 +31,10 @@ fn highlighting_knows_every_word() {
 #[cfg(unix)]
 #[test]
 fn vim_tells_a_type_name_from_a_function_name() {
-    if std::process::Command::new("vim").arg("--version").output().is_err() {
-        return;
+    // Small builds of Vim (Debian's vim-tiny) have no syntax colouring to ask.
+    match std::process::Command::new("vim").arg("--version").output() {
+        Ok(out) if String::from_utf8_lossy(&out.stdout).contains("+syntax") => {}
+        _ => return,
     }
     let dir = std::env::temp_dir().join(format!("bt-vim-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
