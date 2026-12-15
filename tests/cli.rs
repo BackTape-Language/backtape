@@ -274,6 +274,29 @@ fn shaders_say_why_a_loop_stays_on_the_cpu() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A file with several mistakes reports each of them once, and the lines that use a name whose
+/// declaration was wrong are not blamed too.
+#[test]
+fn every_mistake_is_reported() {
+    let dir = scratch("many");
+    let text = "fn area(w: int, h: int) -> int {\n    w * hh\n}\nx := 1\nx = \"one\"\ny := missing(3)\nprint! y + 1\nfor i in 0..3 {\n    print! i + \"a\"\n}\nprint! \"done\"\n";
+    std::fs::write(dir.join("many.bt"), text).unwrap();
+    let out = run(&dir, BT, &["check", "many.bt"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert_eq!(err.matches("error:").count(), 4, "{err}");
+    for want in ["many.bt:2:9: error: 'hh' does not exist", "many.bt:5:5: error: expected int, found str", "many.bt:6:6: error: unknown function 'missing'", "many.bt:9:", "4 mistakes"] {
+        assert!(err.contains(want), "{want}\n{err}");
+    }
+    // Reading the file goes on after a mistake in the way it is written, too.
+    let text = "x := (1 +\nprint! \"a\"\nfn broken(a int) -> int {\n    a\n}\nif x == 1 {\n    print! \"x\" +\n}\nprint! \"ok\"\n";
+    std::fs::write(dir.join("syntax.bt"), text).unwrap();
+    let out = run(&dir, BT, &["check", "syntax.bt"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.matches("error:").count(), 3, "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn mistakes_point_at_the_line() {
     let dir = scratch("mistakes");

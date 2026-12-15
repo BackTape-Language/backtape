@@ -18,9 +18,10 @@ const MAX_NEST: u32 = 200;
 /// imported modules follow it in `src` (see `modules`).
 pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Result<(), Error> {
     if prelude {
-        let mut p = Parser { toks: lex(src, 1, 1)?, pos: 0, prelude, nest: 0, names: Names::default() };
+        let mut p = Parser { toks: lex(src, 1, 1)?, pos: 0, prelude, nest: 0, names: Names::default(), errors: Vec::new() };
         return p.items(prog, os, false);
     }
+    let mut errors = Vec::new();
     prog.wrapping |= src.starts_with("// Translated from ") || src.starts_with("// Decompiled from ") || src.starts_with("// bt: wrapping\n");
     for section in modules::split(src) {
         let toks = lex(section.text, section.line, 1)?;
@@ -38,9 +39,13 @@ pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Resul
                 .collect();
             prog.sections.push((section.line, spec.to_string()));
         }
-        Parser { toks, pos: 0, prelude, nest: 0, names }.items(prog, os, false)?;
+        let mut p = Parser { toks, pos: 0, prelude, nest: 0, names, errors: Vec::new() };
+        if let Err(e) = p.items(prog, os, false) {
+            p.errors.push(e);
+        }
+        errors.append(&mut p.errors);
     }
-    Ok(())
+    if errors.is_empty() { Ok(()) } else { Err(Error::many(errors)) }
 }
 
 /// Programs cannot name the runtime's functions: some touch files without ending in `!`.
@@ -72,6 +77,8 @@ struct Parser {
     prelude: bool,
     nest: u32,
     names: Names,
+    /// Mistakes passed over so that the rest of the file can be read too.
+    errors: Vec<Error>,
 }
 
 type R<T> = Result<T, Error>;
@@ -210,6 +217,17 @@ impl Parser {
             if *self.peek() == Tok::Eof || (inside_os && self.is("}")) {
                 return Ok(());
             }
+            let start = self.pos;
+            match self.item(prog, os) {
+                Ok(()) => {}
+                Err(e) if self.prelude => return Err(e),
+                Err(e) => self.skip_over(start, e)?,
+            }
+        }
+    }
+
+    fn item(&mut self, prog: &mut Program, os: &[&str]) -> R<()> {
+        {
             if !self.prelude && self.is_kw("import") && matches!(self.peek_at(1), Tok::Str(_)) {
                 self.bump();
                 self.bump();
@@ -265,6 +283,7 @@ impl Parser {
                 self.end_of_stmt()?;
             }
         }
+        Ok(())
     }
 
     /// The one thing a module may say at top level: `name := $ value`.
@@ -551,9 +570,58 @@ impl Parser {
             if *self.peek() == Tok::Eof {
                 return self.err(format!("expected '{close}' before end of file"));
             }
-            out.push(self.stmt()?);
-            self.end_of_stmt()?;
+            let start = self.pos;
+            match self.stmt().and_then(|s| self.end_of_stmt().map(|_| s)) {
+                Ok(s) => out.push(s),
+                Err(e) if self.prelude => return Err(e),
+                Err(e) => self.skip_over(start, e)?,
+            }
         }
+    }
+
+    /// Note a mistake and move to where the next statement can start: the end of the line the bad
+    /// one began on, or of the braces it opened. Gives up after enough of them.
+    fn skip_over(&mut self, start: usize, e: Error) -> R<()> {
+        self.errors.push(e);
+        if self.errors.len() >= crate::MOST_ERRORS {
+            return Err(self.errors.remove(0));
+        }
+        let col = self.toks[start].col;
+        // The mistake was found at the start of a line: that line is where to go on.
+        if self.pos > start && self.toks[self.pos - 1].tok == Tok::Newline && self.toks[self.pos].col <= col {
+            return Ok(());
+        }
+        let mut depth = 0i32;
+        let mut i = start;
+        while i < self.toks.len() {
+            match &self.toks[i].tok {
+                Tok::Punct("{" | "(" | "[" | "[<") => depth += 1,
+                Tok::Punct("}" | ")" | "]" | ">]") => {
+                    depth -= 1;
+                    // The end of the block this statement was in.
+                    if depth < 0 && i >= self.pos {
+                        break;
+                    }
+                }
+                Tok::Newline if i >= self.pos => {
+                    if depth <= 0 {
+                        break;
+                    }
+                    // An opener that was never closed must not swallow the rest of the file: a
+                    // line that starts no deeper than the bad statement did is a new one.
+                    let next = &self.toks[(i + 1).min(self.toks.len() - 1)];
+                    let closer = matches!(next.tok, Tok::Punct("}" | ")" | "]" | ">]"));
+                    if (next.col < col && matches!(next.tok, Tok::Punct("}"))) || (next.col <= col && !closer) {
+                        break;
+                    }
+                }
+                Tok::Eof => break,
+                _ => {}
+            }
+            i += 1;
+        }
+        self.pos = i.max(start + 1).min(self.toks.len() - 1);
+        Ok(())
     }
 
     fn stmt(&mut self) -> R<Stmt> {
@@ -877,7 +945,7 @@ impl Parser {
                             if !self.prelude {
                                 ours(&toks)?;
                             }
-                            let mut sub = Parser { toks, pos: 0, prelude: self.prelude, nest: self.nest, names };
+                            let mut sub = Parser { toks, pos: 0, prelude: self.prelude, nest: self.nest, names, errors: Vec::new() };
                             let mut e = sub.expr()?;
                             if sub.eat(":") {
                                 e = sub.decimals(e)?;
