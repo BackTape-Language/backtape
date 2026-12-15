@@ -376,6 +376,27 @@ impl<'a> Lowerer<'a> {
                     "{head} n := peek64(v + 8)\n out := __list_new_at(n, d)\n src := peek64(v + 24)\n dst := peek64(out + 24)\n i := 0\n while i < n {{\n poke64(dst + i * 8, {inner}(peek64(src + i * 8), d))\n i += 1\n }}\n poke64(out + 8, n)\n out\n}}"
                 )
             }
+            Ty::Rec(r) if !self.checked.records[*r].variants.is_empty() => {
+                let variants = self.checked.records[*r].variants.clone();
+                let mut src = format!("{head} tag := peek64(v + 8)\n");
+                for (tag, (_, holds)) in variants.iter().enumerate() {
+                    src += &format!(
+                        " if tag == {tag} {{\n out := __alloc_at(d, {})\n poke64(out, d)\n poke64(out + 8, tag)\n",
+                        8 * (holds.len() + 2)
+                    );
+                    for (i, t) in holds.iter().enumerate() {
+                        let off = 8 * (i + 2);
+                        if t.is_heap() {
+                            let inner = self.helper(Helper::Promote, t)?;
+                            src += &format!(" poke64(out + {off}, {inner}(peek64(v + {off}), d))\n");
+                        } else {
+                            src += &format!(" poke64(out + {off}, peek64(v + {off}))\n");
+                        }
+                    }
+                    src += " return out\n }\n";
+                }
+                src + " v\n}"
+            }
             Ty::Rec(r) => {
                 let fields = self.checked.records[*r].fields.clone();
                 let mut src = format!("{head} out := __alloc_at(d, {})\n poke64(out, d)\n", 8 * (fields.len() + 1));
@@ -426,6 +447,39 @@ impl<'a> Lowerer<'a> {
                     "{head} n := peek64(v + 8)\n src := peek64(v + 24)\n parts := __list_new(n)\n i := 0\n while i < n {{\n __list_push(parts, {item})\n i += 1\n }}\n __str_concat(__str_concat(\"[\", __join(parts, \", \")), \"]\")\n}}"
                 )
             }
+            Ty::Rec(r) if self.checked.records[*r].is_optional() => {
+                let inner = self.checked.records[*r].variants[1].1[0].clone();
+                let item = self.show_expr(&inner, "peek64(v + 16)")?;
+                format!("{head} if peek64(v + 8) == 0 {{ return __str_concat(\"none\", \"\") }}\n {item}\n}}")
+            }
+            Ty::Rec(r) if !self.checked.records[*r].variants.is_empty() => {
+                let variants = self.checked.records[*r].variants.clone();
+                let mut src = format!("{head} tag := peek64(v + 8)\n");
+                for (tag, (name, holds)) in variants.iter().enumerate() {
+                    if holds.is_empty() {
+                        src += &format!(" if tag == {tag} {{ return __str_concat(\"{name}\", \"\") }}\n");
+                        continue;
+                    }
+                    src += &format!(" if tag == {tag} {{\n out := __str_concat(\"{name}(\", \"\")\n");
+                    for (i, t) in holds.iter().enumerate() {
+                        let item = self.show_expr(t, &format!("peek64(v + {})", 8 * (i + 2)))?;
+                        let comma = if i == 0 { "" } else { ", " };
+                        src += &format!(" out = __str_concat(__str_concat(out, \"{comma}\"), {item})\n");
+                    }
+                    src += " return __str_concat(out, \")\")\n }\n";
+                }
+                src + " __str_concat(\"?\", \"\")\n}"
+            }
+            Ty::Rec(r) if self.checked.records[*r].is_tuple() => {
+                let fields = self.checked.records[*r].fields.clone();
+                let mut src = format!("{head} out := __str_concat(\"(\", \"\")\n");
+                for (i, (_, t)) in fields.iter().enumerate() {
+                    let item = self.show_expr(t, &format!("peek64(v + {})", 8 * (i + 1)))?;
+                    let comma = if i == 0 { "" } else { ", " };
+                    src += &format!(" out = __str_concat(__str_concat(out, \"{comma}\"), {item})\n");
+                }
+                src + " __str_concat(out, \")\")\n}"
+            }
             Ty::Rec(r) => {
                 let rec = &self.checked.records[*r];
                 // Printed without the module's name, as it is written inside the module.
@@ -458,6 +512,10 @@ impl<'a> Lowerer<'a> {
             Ty::Int | Ty::Unknown => "__str_int".to_string(),
             Ty::Float => "__str_float".to_string(),
             Ty::Bool => "__str_bool".to_string(),
+            // Text that is there prints as itself, not in quotes.
+            Ty::Rec(r) if self.checked.records[*r].is_optional() && self.checked.records[*r].variants[1].1[0] == Ty::Str => {
+                "__opt_str".to_string()
+            }
             _ => self.helper(Helper::Show, ty)?,
         };
         self.call(cx, &f, vec![v], true)
@@ -573,8 +631,116 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    fn is_enum(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Rec(r) if !self.checked.records[*r].variants.is_empty())
+    }
+
+    /// `[depth, tag, values...]`. `none`, like any first variant holding nothing, is built in.
+    fn variant(&mut self, cx: &mut Cx, tag: usize, values: Vec<Op>) -> R<Op> {
+        if tag == 0 && values.is_empty() {
+            return Ok(self.data(cx, b""));
+        }
+        let rec = self.call(cx, "__record", vec![Op::C(8 * (values.len() as i64 + 2))], true)?;
+        cx.emit(Inst::Store(rec, 8, Op::C(tag as i64), 8));
+        for (i, v) in values.into_iter().enumerate() {
+            cx.emit(Inst::Store(rec, 16 + 8 * i as i64, v, 8));
+        }
+        Ok(rec)
+    }
+
+    /// Runs something that can fail: gives its value, or jumps to `fail`.
+    fn attempt(&mut self, cx: &mut Cx, e: &Expr, fail: usize) -> R<Op> {
+        let check = |cx: &mut Cx, ok: Op| {
+            let good = cx.block();
+            cx.end(Term::Br(ok, good, fail), good);
+        };
+        let kept = |lw: &mut Self, cx: &mut Cx, x: &Expr| -> R<Op> {
+            let v = lw.expr(cx, x)?;
+            Ok(Op::V(cx.copy(v)))
+        };
+        Ok(match &e.kind {
+            ExprKind::Index(base, index) if matches!(base.ty, Ty::Map(..)) => {
+                let m = kept(self, cx, base)?;
+                let k = kept(self, cx, index)?;
+                let text = Op::C((index.ty == Ty::Str) as i64);
+                let ok = self.call(cx, "__map_has", vec![m, k, text], true)?;
+                check(cx, ok);
+                let place = self.place(cx, e.line);
+                self.call(cx, "__map_get", vec![m, k, text, place], true)?
+            }
+            ExprKind::Index(base, index) => {
+                let b = kept(self, cx, base)?;
+                let i = kept(self, cx, index)?;
+                let len = cx.load(b, 8, 8);
+                let ok = cx.bin(BinK::ULt, i, len);
+                check(cx, ok);
+                if base.ty == Ty::Str {
+                    let at = cx.bin(BinK::Add, b, i);
+                    cx.load(at, 16, 1)
+                } else {
+                    let data = cx.load(b, 24, 8);
+                    let off = cx.bin(BinK::Shl, i, Op::C(3));
+                    let at = cx.bin(BinK::Add, data, off);
+                    cx.load(at, 0, 8)
+                }
+            }
+            ExprKind::Call(name, args) => {
+                let first = kept(self, cx, &args[0])?;
+                match name.as_str() {
+                    "int" | "float" => {
+                        let (ok, parse) = if name == "int" { ("__is_int", "__parse_int") } else { ("__is_float", "__parse_float") };
+                        let ok = self.call(cx, ok, vec![first], true)?;
+                        check(cx, ok);
+                        let place = self.place(cx, e.line);
+                        self.call(cx, parse, vec![first, place], true)?
+                    }
+                    "pop" => {
+                        let ok = cx.load(first, 8, 8);
+                        check(cx, ok);
+                        let place = self.place(cx, e.line);
+                        self.call(cx, "__list_pop", vec![first, place], true)?
+                    }
+                    "read!" if args.len() == 1 => {
+                        let text = self.call(cx, "__try_read", vec![first], true)?;
+                        // 0: cannot open, 1: cannot read.
+                        let ok = cx.bin(BinK::ULt, Op::C(1), text);
+                        check(cx, ok);
+                        text
+                    }
+                    "read!" => {
+                        let limit = self.expr(cx, &args[1])?;
+                        let list = self.call(cx, "__try_read_ints", vec![first, limit], true)?;
+                        check(cx, list);
+                        list
+                    }
+                    _ => return internal(e.line, format!("internal: '{name}' cannot fail")),
+                }
+            }
+            _ => return internal(e.line, "internal: nothing to try".into()),
+        })
+    }
+
     fn stmt(&mut self, cx: &mut Cx, s: &Stmt) -> R<()> {
         match s {
+            Stmt::Unpack { targets, declare, value, line } => {
+                let tuple = self.expr(cx, value)?;
+                let tuple = Op::V(cx.copy(tuple));
+                let Ty::Rec(r) = value.ty else { return internal(*line, "internal: nothing to unpack".into()) };
+                let parts = self.checked.records[r].fields.clone();
+                for (i, (target, (_, ty))) in targets.iter().zip(parts).enumerate() {
+                    let item = cx.load(tuple, 8 * (i as i64 + 1), 8);
+                    let item = cx.copy(item);
+                    match &target.kind {
+                        ExprKind::Var(name) if *declare => cx.declare(name, item, ty),
+                        _ => {
+                            cx.declare("__part", item, ty.clone());
+                            let mut part = Expr::new(ExprKind::Var("__part".into()), target.line, target.col);
+                            part.ty = ty;
+                            self.assign(cx, target, None, &part, *line)?;
+                        }
+                    }
+                }
+            }
             Stmt::Let { name, ann, value, .. } => {
                 let v = self.expr(cx, value)?;
                 let mut ty = value.ty.clone();
@@ -834,6 +1000,20 @@ impl<'a> Lowerer<'a> {
                 cx.end(Term::Jmp(done), done);
                 Op::V(d)
             }
+            // `x == none`, `color == Color.Red`: only the variants' numbers are compared.
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) if self.is_enum(&a.ty) => {
+                let x = self.expr(cx, a)?;
+                let x = cx.load(x, 8, 8);
+                let x = Op::V(cx.copy(x));
+                let y = match &b.kind {
+                    ExprKind::Variant(tag, values) if values.is_empty() => Op::C(*tag as i64),
+                    _ => {
+                        let y = self.expr(cx, b)?;
+                        cx.load(y, 8, 8)
+                    }
+                };
+                cx.bin(if *op == BinOp::Eq { BinK::Eq } else { BinK::Ne }, x, y)
+            }
             ExprKind::Binary(op, a, b) => {
                 let ty = if a.ty == Ty::Never { b.ty.clone() } else { a.ty.clone() };
                 let x = self.expr(cx, a)?;
@@ -900,6 +1080,109 @@ impl<'a> Lowerer<'a> {
                     cx.emit(Inst::Store(rec, off, v, 8));
                 }
                 rec
+            }
+            ExprKind::Tuple(items) => {
+                let mut values = Vec::new();
+                for x in items {
+                    let v = self.expr(cx, x)?;
+                    values.push(Op::V(cx.copy(v)));
+                }
+                let rec = self.call(cx, "__record", vec![Op::C(8 * (values.len() as i64 + 1))], true)?;
+                for (i, v) in values.into_iter().enumerate() {
+                    cx.emit(Inst::Store(rec, 8 * (i as i64 + 1), v, 8));
+                }
+                rec
+            }
+            ExprKind::Variant(tag, args) => {
+                let mut values = Vec::new();
+                for x in args {
+                    let v = self.expr(cx, x)?;
+                    values.push(Op::V(cx.copy(v)));
+                }
+                self.variant(cx, *tag, values)?
+            }
+            ExprKind::Try(inner) => {
+                let d = cx.reg();
+                let (fail, done) = (cx.block(), cx.block());
+                let v = self.attempt(cx, inner, fail)?;
+                // What may itself be missing is already wrapped.
+                let v = if inner.ty == e.ty { v } else { self.variant(cx, 1, vec![v])? };
+                cx.emit(Inst::Mov(d, v));
+                cx.end(Term::Jmp(done), fail);
+                let none = self.variant(cx, 0, Vec::new())?;
+                cx.emit(Inst::Mov(d, none));
+                cx.end(Term::Jmp(done), done);
+                Op::V(d)
+            }
+            ExprKind::Else(a, b) => {
+                let d = cx.reg();
+                let (miss, done) = (cx.block(), cx.block());
+                match &a.kind {
+                    // Nothing has to be built just to be taken apart again.
+                    ExprKind::Try(inner) if e.ty != a.ty && inner.ty != a.ty => {
+                        let v = self.attempt(cx, inner, miss)?;
+                        cx.emit(Inst::Mov(d, v));
+                    }
+                    _ => {
+                        let o = self.expr(cx, a)?;
+                        let o = Op::V(cx.copy(o));
+                        let tag = cx.load(o, 8, 8);
+                        let have = cx.block();
+                        cx.end(Term::Br(tag, have, miss), have);
+                        let v = if e.ty == a.ty { o } else { cx.load(o, 16, 8) };
+                        cx.emit(Inst::Mov(d, v));
+                    }
+                }
+                cx.end(Term::Jmp(done), miss);
+                let v = self.expr(cx, b)?;
+                cx.emit(Inst::Mov(d, v));
+                cx.end(Term::Jmp(done), done);
+                Op::V(d)
+            }
+            ExprKind::Cases(value, cases, other) => {
+                let Ty::Rec(r) = value.ty else { return internal(e.line, "internal: match without type".into()) };
+                let variants = self.checked.records[r].variants.clone();
+                let v = self.expr(cx, value)?;
+                let v = Op::V(cx.copy(v));
+                let tag = cx.load(v, 8, 8);
+                let tag = Op::V(cx.copy(tag));
+                let d = cx.reg();
+                cx.emit(Inst::Mov(d, Op::C(0)));
+                let start = cx.cur;
+                let done = cx.block();
+                let mut arms = Vec::new();
+                for case in cases {
+                    let b = cx.block();
+                    cx.cur = b;
+                    arms.push((case.tag as i64, b));
+                    cx.scopes.push(Vec::new());
+                    for (i, (name, ty)) in case.binds.iter().zip(&variants[case.tag].1).enumerate() {
+                        let item = cx.load(v, 16 + 8 * i as i64, 8);
+                        let item = cx.copy(item);
+                        cx.declare(name, item, ty.clone());
+                    }
+                    if let Some(x) = self.body_value(cx, &case.body)? {
+                        cx.emit(Inst::Mov(d, x));
+                    }
+                    cx.scopes.pop();
+                    cx.blocks[cx.cur].term = Term::Jmp(done);
+                }
+                let b = cx.block();
+                cx.cur = b;
+                match other {
+                    Some(other) => {
+                        if let Some(x) = self.body_value(cx, other)? {
+                            cx.emit(Inst::Mov(d, x));
+                        }
+                        cx.blocks[cx.cur].term = Term::Jmp(done);
+                    }
+                    // Every variant has an arm.
+                    None => cx.blocks[b].term = Term::Trap,
+                }
+                arms.sort_by_key(|a| a.0);
+                cx.blocks[start].term = Term::Switch(tag, arms, b);
+                cx.cur = done;
+                Op::V(d)
             }
             ExprKind::Rewind(body) => {
                 let ty = e.ty.clone();
@@ -1064,6 +1347,8 @@ impl<'a> Lowerer<'a> {
                 "repeat" => ("__repeat", true),
                 "chr" => ("__chr", true),
                 "range" => ("__range", true),
+                "filter" => ("__filter", true),
+                "__chars" => ("__split_chars", true),
                 _ => return None,
             })
         };
@@ -1129,6 +1414,11 @@ impl<'a> Lowerer<'a> {
                 }
                 _ => a[0],
             },
+            "__fixed" => {
+                let f = if float(&ty) { "__fixed_float" } else { "__fixed_int" };
+                self.call(cx, f, a, true)?
+            }
+            "sort" if a.len() == 2 => self.call(cx, "__sort_by", a, false)?,
             "sort" => {
                 let f = match elem {
                     Ty::Float => "__sort_float",

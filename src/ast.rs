@@ -33,6 +33,10 @@ pub enum TyExpr {
     Apply(String, Vec<TyExpr>, u32),
     /// `fn(int, str) -> bool`
     Fn(Vec<TyExpr>, Option<Box<TyExpr>>, u32),
+    /// `T?`: a value that may be missing.
+    Opt(Box<TyExpr>),
+    /// `(int, str)`
+    Tuple(Vec<TyExpr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,8 +114,29 @@ pub enum ExprKind {
         gpu: bool,
     },
     Match(Box<Expr>, Vec<(Vec<i64>, Vec<Stmt>)>, Vec<Stmt>),
+    /// `match` over the variants of an enum, or over `none` and a value.
+    Cases(Box<Expr>, Vec<Case>, Option<Vec<Stmt>>),
+    /// `(a, b)`
+    Tuple(Vec<Expr>),
+    /// `a ?? b`: `b` when `a` is missing.
+    Else(Box<Expr>, Box<Expr>),
+    /// Built by the checker: the variant of an enum (or of `T?`) with this number.
+    Variant(usize, Vec<Expr>),
+    /// Built by the checker: something that can fail, where a missing value is wanted instead.
+    Try(Box<Expr>),
     /// `$ expr`
     Comptime(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Case {
+    pub name: String,
+    /// Names for what the variant holds.
+    pub binds: Vec<String>,
+    pub body: Vec<Stmt>,
+    /// The variant's number, filled in by the checker.
+    pub tag: usize,
+    pub line: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +163,8 @@ pub enum Stmt {
     Break(u32),
     Continue(u32),
     Return(Option<Expr>, u32),
+    /// `a, b := value` (`declare`) or `a, b = value`.
+    Unpack { targets: Vec<Expr>, declare: bool, value: Expr, line: u32 },
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +201,8 @@ pub struct Extern {
 pub struct Record {
     pub name: String,
     pub fields: Vec<(String, TyExpr)>,
+    /// `enum`: each variant and what it holds. Empty for a `type`.
+    pub variants: Vec<(String, Vec<TyExpr>)>,
     pub line: u32,
     /// `type Pair<A, B>`: the checker makes one record for each set of types it is used with.
     pub generics: Vec<String>,

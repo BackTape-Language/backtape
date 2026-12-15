@@ -141,6 +141,28 @@ recursion analysis does not follow, so closure bodies always check the stack. A 
 `!` functions: the type would otherwise have to record it, and the rule "no `!`, no I/O" would break.
 `each` treats a closure call as something that may write, and runs on one thread.
 
+## Missing values, enums, tuples (1.5.0)
+
+All three are records to everything after the checker, so printing, `$` constants, copying out of a
+rewind block and translation needed no new IR.
+
+**Enums** are `[depth, number, values...]`. The first variant of a type, when it holds nothing, is a
+piece of the program's own data; so is `none`. `match` switches on the number. The checker refuses a
+`match` that leaves a variant out.
+
+**`T?`** is the enum `none`, `some(T)`, made by the compiler. A plain `T` becomes one where a `T?` is
+wanted. There is no `try` or exception: `int(s)`, `float(s)`, `read!`, `xs[i]`, `m[k]` and `pop` are
+the things that can fail on good code with bad input, and in a place that wants `T?` they give `none`.
+The rule follows the place, not `??`, so `x: int? := int(s)` does not crash. `??` on one of these
+branches straight to its right side without building anything.
+
+**Tuples** are records named after their types. `a, b := v` reads the whole value first, so
+`a, b = b, a` swaps.
+
+**`filter` and `sort(xs, before)`** are runtime functions calling the closure through its pointer.
+The sort is a merge sort, so equal items keep their order. **`{x:.2}`** writes the float's exact
+value in decimal and rounds halves to even, as C's `printf` does.
+
 ## Python modules (v2)
 
 `bt build FILE --python` writes a CPython extension module (`NAME.abi3.so`, `NAME.pyd`): a Mach-O

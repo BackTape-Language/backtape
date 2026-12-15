@@ -17,6 +17,28 @@ fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
 answer := $ fib(25)
 print! answer
 `,
+  "Missing values and enums": `enum Shape { Circle(float), Rect(float, float), Empty }
+
+fn area(s: Shape) -> float {
+    match s {
+        Circle(r) => 3.14159 * r * r
+        Rect(w, h) => w * h
+        Empty => 0.0
+    }
+}
+
+for s in [Shape.Circle(1.0), Shape.Rect(2.0, 3.0), Shape.Empty] {
+    print! "{s} covers {area(s):.2}"
+}
+
+// not a number gives none, not a crash
+for word in words("12 x 30") {
+    match int(word) {
+        none => print! "{word}: not a number"
+        n => print! "{word}: {n * 2}"
+    }
+}
+`,
   "Types and closures": `type Song { title: str, plays: int }
 
 fn top<T>(xs: [T], score: fn(T) -> int) -> T {

@@ -84,6 +84,7 @@ bt decompile hello           # the source, back again
 | Importing a library can run its code | `import` brings in functions and types only. Nothing runs |
 | Map order is random, or depends on the runtime | Maps keep the order keys arrived in, on every system |
 | Memory is a GC or a borrow checker | `[< ... >]`: everything made inside is freed at the end |
+| Bad input ends the program, or every call returns an error to check | `int(s) ?? 0`, or `match` on the `int?` |
 | Release crashes say `Segmentation fault` | `crash.bt:4: index 3 is out of bounds (length 3)` |
 | Making Python fast means a C extension and a build chain | `bt build --python` makes the extension module directly |
 
@@ -153,13 +154,56 @@ report := [<
 >]                                       // ...is freed here
 ```
 
-**Built in:** `len push pop sum min max abs sqrt floor sort split lines words join trim upper lower find
+**Built in:** `len push pop sum min max abs sqrt floor sort filter split lines words join trim upper lower find
 contains slice repeat chr ord range copy str int float assert get remove keys values`
 
 **Outside world:** `print! show! read! write! input! eof! args! exit! clock! sleep! random!`
 
 `read! "file"` is the text; `read! "file", 100` is its first 100 numbers. `$ read! "file"` bakes a file
 into the program.
+
+### Missing values, enums and several values
+
+```
+// T? is a T or none
+count := int("12x") ?? 0                 // not a number: 0 instead of a crash
+port: int? := int("80")                  // kept as int?, to look at later
+xs := [1, 2, 3]
+print! xs[9] ?? -1, pop(xs) ?? 0, port == none
+match port {
+    none => print! "no port"
+    p => print! "port {p}"
+}
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { none } }
+
+// enum: one of several shapes; 'match' must cover every one
+enum Shape { Circle(float), Rect(float, float), Empty }
+fn area(s: Shape) -> float {
+    match s {
+        Circle(r) => 3.14159 * r * r
+        Rect(w, h) => w * h
+        Empty => 0.0
+    }
+}
+print! area(Shape.Rect(2.0, 3.0)), Shape.Empty
+
+// two values at once
+fn divmod(a: int, b: int) -> (int, int) { return a / b, a % b }
+q, r := divmod(17, 5)
+q, r = r, q
+
+// your own filter and order; the characters of a text; decimals
+big := filter(xs, fn(x: int) -> bool { x > 1 })
+sort(big, fn(a: int, b: int) -> bool { a > b })
+for c in "héllo" { show! c }
+print! " {area(Shape.Circle(1.0)):.2}"   // 3.14
+```
+
+Where an optional is wanted (left of `??`, in `match` with a `none` arm, next to `== none`, or going
+into a `T?`), `int(s)`, `float(s)`, `read!`, `xs[i]`, `m[k]` and `pop` give `none` instead of ending
+the program. Everywhere else they behave as before. An enum may be generic (`enum Tree<T> { Leaf,
+Node(Tree<T>, T, Tree<T>) }`). `for c in s` gives each character as a `str`; `s[i]` is still the
+number of the byte at `i`.
 
 A closure's type is written `fn(int, str) -> bool`. It cannot call `!` functions, so a name without
 `!` still means no I/O. It cannot assign to a variable it captured; a captured list, map or record is
@@ -263,7 +307,7 @@ python3 -c "import speed, array; print(speed.total(array.array('d', [1, 2, 3.5])
   Inside a call, `each` still uses every core.
 - **Output goes to file descriptor 1**, not to `sys.stdout`, so it can come out ahead of Python's
   own buffered output.
-- Records, maps, closures and lists of lists cannot cross, and `bytes()` is refused: `bt` says so when it builds.
+- Records, enums, `T?`, tuples, maps, closures and lists of lists cannot cross, and `bytes()` is refused: `bt` says so when it builds.
 - Needs Python 3.11 or newer. `bt decompile speed.abi3.so` gives the source back.
 - `--target` builds for other systems, as for programs.
 
@@ -296,6 +340,8 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 - Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
   until its block ends: 100 million pushes use about 1.8 GB.
 - Closures cannot do I/O. Windows is x86-64 only.
+- `==` compares numbers, text, flags, `== none`, and enums against a variant that holds nothing. Records,
+  tuples, lists and enums holding values have no `==`; use `match`.
 - A `$` constant cannot be written through its own name. Another name for it can: after
   `ys := cubes`, `push(ys, 1)` changes what every function reads. `copy` it first.
 - No package manager: `import` reads files you have.

@@ -499,6 +499,60 @@ fn __sort(list: int, kind: int) {
     }
 }
 
+// Stable, by the program's own rule: `before(a, b)` says whether `a` goes before `b`.
+fn __sort_by(list: int, before: int) {
+    n := peek64(list + 8)
+    if n < 2 { return }
+    __enter()
+    data := peek64(list + 24)
+    left := __alloc(n * 8)
+    width := 1
+    while width < n {
+        lo := 0
+        while lo < n - width {
+            mid := lo + width
+            hi := mid + width
+            if hi > n { hi = n }
+            __copy8(left, data + lo * 8, width)
+            i := 0
+            j := mid
+            out := lo
+            while i < width and j < hi {
+                a := peek64(data + j * 8)
+                b := peek64(left + i * 8)
+                if __callptr3(peek64(before + 8), before, a, b) != 0 {
+                    poke64(data + out * 8, a)
+                    j += 1
+                } else {
+                    poke64(data + out * 8, b)
+                    i += 1
+                }
+                out += 1
+            }
+            while i < width {
+                poke64(data + out * 8, peek64(left + i * 8))
+                i += 1
+                out += 1
+            }
+            lo = hi
+        }
+        width *= 2
+    }
+    __leave()
+}
+
+fn __filter(list: int, keep: int) -> int {
+    n := peek64(list + 8)
+    out := __list_new(0)
+    i := 0
+    while i < n {
+        x := peek64(peek64(list + 24) + i * 8)
+        if __callptr3(peek64(keep + 8), keep, x) != 0 { __list_push(out, x) }
+        i += 1
+    }
+    out
+}
+
 fn __sort_int(list: int) { __sort(list, 0) }
 fn __sort_float(list: int) { __sort(list, 1) }
 fn __sort_str(list: int) { __sort(list, 2) }
@@ -639,8 +693,207 @@ fn __str_float(x: float) -> int {
 
 fn __is_space(c: int) -> bool { c == 32 or c >= 9 and c <= 13 }
 
+// The characters of a text: one `str` each, however many bytes it takes.
+fn __split_chars(s: int) -> int {
+    n := peek64(s + 8)
+    out := __list_new(n)
+    i := 0
+    while i < n {
+        j := i + 1
+        while j < n and peek8(s + 16 + j) & 192 == 128 { j += 1 }
+        __list_push(out, __str_from(s + 16 + i, j - i))
+        i = j
+    }
+    out
+}
+
+fn __opt_str(v: int) -> int {
+    if peek64(v + 8) == 0 { return __str_concat("none", "") }
+    peek64(v + 16)
+}
+
+// The digits are kept least significant first, one to a byte.
+fn __digits_mul(digits: int, len: int, by: int) -> int {
+    carry := 0
+    i := 0
+    while i < len {
+        v := peek8(digits + i) * by + carry
+        poke8(digits + i, v % 10)
+        carry = v / 10
+        i += 1
+    }
+    while carry > 0 {
+        poke8(digits + len, carry % 10)
+        carry /= 10
+        len += 1
+    }
+    len
+}
+
+fn __fixed_places(places: int) -> int {
+    if places < 0 { return 0 }
+    if places > 30 { return 30 }
+    places
+}
+
+fn __fixed_int(v: int, places: int) -> int {
+    places = __fixed_places(places)
+    if places == 0 { return __str_int(v) }
+    zeros := __str_new(places + 1)
+    poke8(zeros + 16, 46)
+    i := 1
+    while i <= places {
+        poke8(zeros + 16 + i, 48)
+        i += 1
+    }
+    __str_concat(__str_int(v), zeros)
+}
+
+// Exactly `places` decimals, from the exact value of the float, halves going to the even digit.
+fn __fixed_float(x: float, places: int) -> int {
+    places = __fixed_places(places)
+    b := bits(x)
+    e := ushr(b, 52) & 2047
+    if e == 2047 { return __str_float(x) }
+    m := b & 4503599627370495
+    if e == 0 { e = 1 } else { m = m | 4503599627370496 }
+    e -= 1075
+    d := __alloc(1200)
+    len := 0
+    while m > 0 {
+        poke8(d + len, m % 10)
+        m /= 10
+        len += 1
+    }
+    // How many of the digits come after the point.
+    point := 0
+    while e > 0 {
+        len = __digits_mul(d, len, 2)
+        e -= 1
+    }
+    while e < 0 {
+        len = __digits_mul(d, len, 5)
+        e += 1
+        point += 1
+    }
+    if point > places {
+        drop := point - places
+        first := 0
+        if drop - 1 < len { first = peek8(d + drop - 1) }
+        rest := false
+        i := 0
+        while i < drop - 1 and i < len {
+            if peek8(d + i) != 0 { rest = true }
+            i += 1
+        }
+        i = 0
+        while i + drop < len {
+            poke8(d + i, peek8(d + i + drop))
+            i += 1
+        }
+        len -= drop
+        if len < 0 { len = 0 }
+        if first > 5 or first == 5 and (rest or len > 0 and peek8(d) % 2 == 1) {
+            i = 0
+            while true {
+                if i == len {
+                    poke8(d + i, 1)
+                    len += 1
+                    break
+                }
+                if peek8(d + i) < 9 {
+                    poke8(d + i, peek8(d + i) + 1)
+                    break
+                }
+                poke8(d + i, 0)
+                i += 1
+            }
+        }
+        point = places
+    }
+    whole := len - point
+    if whole < 1 { whole = 1 }
+    size := whole
+    if places > 0 { size += places + 1 }
+    negative := 0
+    if b < 0 { negative = 1 }
+    out := __str_new(size + negative)
+    at := out + 16
+    if negative == 1 {
+        poke8(at, 45)
+        at += 1
+    }
+    // `power` is the digit's place: 0 is the units.
+    power := whole - 1
+    while power >= -places {
+        if power == -1 {
+            poke8(at, 46)
+            at += 1
+        }
+        digit := 0
+        index := power + point
+        if index >= 0 and index < len { digit = peek8(d + index) }
+        poke8(at, 48 + digit)
+        at += 1
+        power -= 1
+    }
+    out
+}
+
 fn __parse_fail(s: int, place: int) {
     __fail(place, __str_concat(__str_concat("not a number: '", s), "'"))
+}
+
+// Whether `__parse_int` would accept `s`.
+fn __is_int(s: int) -> bool {
+    t := __trim(s)
+    n := peek64(t + 8)
+    i := 0
+    negative := false
+    if n > 0 and (peek8(t + 16) == 45 or peek8(t + 16) == 43) {
+        negative = peek8(t + 16) == 45
+        i = 1
+    }
+    if i == n { return false }
+    v := 0
+    while i < n {
+        d := peek8(t + 16 + i) - 48
+        if d < 0 or d > 9 { return false }
+        if v < -922337203685477580 or v == -922337203685477580 and d > 8 { return false }
+        v = v * 10 - d
+        i += 1
+    }
+    negative or v != -9223372036854775807 - 1
+}
+
+// Whether `__parse_float` would accept `s`.
+fn __is_float(s: int) -> bool {
+    t := __trim(s)
+    n := peek64(t + 8)
+    at := t + 16
+    i := 0
+    if n > 0 and (peek8(at) == 45 or peek8(at) == 43) { i = 1 }
+    digits := 0
+    dot := false
+    while i < n {
+        c := peek8(at + i)
+        if c >= 48 and c <= 57 {
+            digits += 1
+        } else if c == 46 and not dot {
+            dot = true
+        } else {
+            break
+        }
+        i += 1
+    }
+    if digits == 0 { return false }
+    if i < n and (peek8(at + i) == 101 or peek8(at + i) == 69) {
+        i += 1
+        if i < n and (peek8(at + i) == 45 or peek8(at + i) == 43) { i += 1 }
+        if i == n { return false }
+        while i < n and peek8(at + i) >= 48 and peek8(at + i) <= 57 { i += 1 }
+    }
+    i == n
 }
 
 fn __parse_int(s: int, place: int) -> int {
@@ -1032,8 +1285,16 @@ fn __cannot(what: int, path: int) {
 }
 
 fn __read_file(path: int) -> int {
+    text := __try_read(path)
+    if text == 0 { __cannot("cannot open", path) }
+    if text == 1 { __cannot("cannot read", path) }
+    text
+}
+
+// The whole file, or 0 if it cannot be opened and 1 if it cannot be read.
+fn __try_read(path: int) -> int {
     fd := __os_open(path + 16, 0)
-    if fd < 0 { __cannot("cannot open", path) }
+    if fd < 0 { return 0 }
     cap := 65536
     buf := __alloc(cap)
     n := 0
@@ -1045,7 +1306,10 @@ fn __read_file(path: int) -> int {
             cap *= 2
         }
         got := __os_read(fd, buf + n, cap - n)
-        if got < 0 { __cannot("cannot read", path) }
+        if got < 0 {
+            __os_close(fd)
+            return 1
+        }
         if got == 0 { break }
         n += got
     }
@@ -1053,8 +1317,16 @@ fn __read_file(path: int) -> int {
     __str_from(buf, n)
 }
 
-fn __read_ints(path: int, limit: int) -> int {
-    text := __read_file(path)
+fn __read_ints(path: int, limit: int) -> int { __ints_in(__read_file(path), limit, path, true) }
+
+fn __try_read_ints(path: int, limit: int) -> int {
+    text := __try_read(path)
+    if text == 0 or text == 1 { return 0 }
+    __ints_in(text, limit, path, false)
+}
+
+// Something that is not a number stops the program when `strict`, and gives 0 when not.
+fn __ints_in(text: int, limit: int, path: int, strict: bool) -> int {
     out := __list_new(16)
     n := peek64(text + 8)
     i := 0
@@ -1063,7 +1335,9 @@ fn __read_ints(path: int, limit: int) -> int {
         if i >= n { break }
         from := i
         while i < n and not __is_space(peek8(text + 16 + i)) and peek8(text + 16 + i) != 44 { i += 1 }
-        __list_push(out, __parse_int(__str_from(text + 16 + from, i - from), path))
+        word := __str_from(text + 16 + from, i - from)
+        if not strict and not __is_int(word) { return 0 }
+        __list_push(out, __parse_int(word, path))
     }
     out
 }

@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
@@ -146,6 +146,35 @@ fn modules_say_what_is_wrong_and_where() {
 fn new_mistakes_are_explained() {
     let dir = scratch("new-mistakes");
     let cases = [
+        ("x := none\n", "cannot tell what type this 'none' is"),
+        ("x: int := int(\"1\") ?? \"a\"\n", "expected int, found str"),
+        ("x := 1\nprint! x ?? 2\n", "'??' needs a value that may be missing on its left"),
+        ("x: int? := 1\nprint! x + 1\n", "use '??' or 'match'"),
+        ("x: int? := 1\nprint! x == 1\n", "use '??' or 'match'"),
+        ("x: int? := 1\ny: int := x\n", "'y' is int, found int?"),
+        ("enum E { A, B(int), C }\nfn f(e: E) {\n match e {\n A => return\n }\n}\n", "'match' does not cover B, C"),
+        ("enum E { A, B }\nmatch E.A {\n A => print! 1\n A => print! 2\n else => print! 3\n}\n", "'A' is matched twice"),
+        ("enum E { A, B }\nmatch E.A {\n Z => print! 1\n else => print! 3\n}\n", "'E' has no variant 'Z'"),
+        ("enum E { A, B(int) }\nmatch E.A {\n B(x, y) => print! 1\n else => print! 3\n}\n", "'B' holds 1 value"),
+        ("enum E { A, B(int) }\nx := E.B\n", "'B' holds 1 value"),
+        ("enum E { A, B(int) }\nx := E.C\n", "'E' has no variant 'C'"),
+        ("enum E { A, A }\n", "variant 'A' appears twice"),
+        ("enum e { A }\n", "type names start with a capital letter"),
+        ("enum E {}\n", "an enum needs at least one variant"),
+        ("enum T<A> { Leaf }\n", "cannot tell what 'A' is"),
+        ("enum T<A> { Leaf, Full(A) }\nx := T.Leaf\n", "cannot tell what 'A' is here"),
+        ("match 1 {\n A => print! 1\n}\n", "cannot match names against int"),
+        ("enum E { A }\nmatch E.A {\n 1 => print! 1\n}\n", "match arms for 'E' are its variants"),
+        ("a, b := 1\n", "cannot unpack int"),
+        ("a, b, c := (1, 2)\n", "this has 2 values, not 3"),
+        ("a := 1\na, b = 1, 2\n", "'b' does not exist"),
+        ("a, a := (1, 2)\n", "'a' already exists"),
+        ("x := (1, 2) == (1, 2)\n", "this operator does not work on (int, int)"),
+        ("print! \"{1.5:.}\"\n", "after ':' write the number of decimals"),
+        ("print! \"{\"a\":.2}\"\n", "only numbers have decimals"),
+        ("for c in 5 { }\n", "can only loop over"),
+        ("xs := [1]\nsort(xs, fn(a: int) -> bool { true })\n", "does not work with"),
+        ("xs := $ [2, 1]\nsort(xs, fn(a: int, b: int) -> bool { a < b })\n", "'xs' is a $ constant"),
         ("m := {\"a\": 1}\nprint! m[\"b\"]\n", "x.bt:2: key \"b\" is not in the map"),
         ("m := {1: 1}\nm[2] += 1\n", "x.bt:2: key 2 is not in the map"),
         ("m := {}\n", "what goes in this empty map"),

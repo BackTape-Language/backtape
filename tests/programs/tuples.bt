@@ -1,0 +1,50 @@
+// Giving back two values.
+fn divmod(a: int, b: int) -> (int, int) { return a / b, a % b }
+q, r := divmod(17, 5)
+print! q, r
+pair := divmod(9, 2)
+print! pair
+x, y := 1, "one"
+print! x, y
+a, b := 1, 2
+a, b = b, a
+print! a, b
+xs := [1, 2, 3]
+xs[0], xs[2] = xs[2], xs[0]
+print! xs
+
+fn name_and_len(s: str) -> (str, int) { (s + "!", len(s)) }
+word, n := name_and_len("four")
+print! word, n
+
+fn swap<A, B>(p: (A, B)) -> (B, A) {
+    a, b := p
+    (b, a)
+}
+print! swap((1, "s"))
+
+list := [(1, "a"), (2, "b")]
+for entry in list {
+    num, letter := entry
+    print! "{num}={letter}"
+}
+kept := [< ("ke" + "pt", [1]) >]
+print! kept
+
+best: (int, str)? := none
+print! best
+best = (3, "c")
+match best {
+    none => print! "none"
+    found => {
+        k, v := found
+        print! k, v
+    }
+}
+total, rest := 0, 100
+for i in 0..10 { total, rest = total + i, rest - i }
+print! total, rest
+first, _ := divmod(7, 2)
+second, _ := divmod(9, 4)
+print! first, second
+print! (1 + 2) * 3, (4)
