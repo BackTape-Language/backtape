@@ -101,6 +101,7 @@ fn module_mistakes_are_explained() {
         ("nested.bt", "export fn n(xs: [[str]]) -> int { len(xs) }\n", "cannot take"),
         ("gives.bt", "export fn s() -> [[int]] { [[1]] }\n", "cannot give"),
         ("missing.bt", "export fn f(x: int?) -> int { x ?? 0 }\n", "cannot take int?"),
+        ("maybe.bt", "export fn f() -> [[int]]? { none }\n", "cannot give"),
         ("bytes.bt", "export fn reserve(n: int) -> int { bytes(n) }\n", "cannot use bytes()"),
     ];
     for (file, text, message) in cases {
@@ -109,5 +110,37 @@ fn module_mistakes_are_explained() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(message), "{file}: {err}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `help()` shows the signature and the comment above each function; `T?` comes back as the
+/// value or None; lists of bool and lists of mixed numbers cross over.
+#[test]
+fn modules_describe_themselves_and_give_optionals() {
+    let Some(python) = python() else { return };
+    let dir = scratch("docs");
+    std::fs::copy(fixtures().join("docs.bt"), dir.join("docs.bt")).unwrap();
+    ok(run(&dir, BT, &["build", "docs.bt", "--python"]));
+    let script = r#"
+import docs, inspect
+assert docs.__doc__.startswith("Small tools for lists of numbers."), docs.__doc__
+assert "Mind the order" in docs.add.__doc__ and "add(a: int, b: int) -> int" in docs.add.__doc__
+assert str(inspect.signature(docs.add)) == "(a, b, /)"
+assert docs.first_over([1, 5, 9], 4) == 5 and docs.first_over([1], 4) is None
+assert docs.word(1) == "one" and docs.word(2) is None
+assert docs.flags(1) == [True, False] and docs.flags(0) is None
+assert docs.half(3.0) == 1.5 and docs.half(-1.0) is None
+assert docs.total([1.5, 2, 3]) == 6.5 and docs.total([]) == 0.0
+assert docs.evens(5) == [True, False, True, False, True]
+assert docs.count([True, False, True, True] * 100) == 300
+for bad, kind in ((lambda: docs.total([1.0, "x"]), TypeError), (lambda: docs.count([True, 1]), TypeError), (lambda: docs.first_over([1, "x"], 2), TypeError)):
+    try:
+        bad()
+    except kind:
+        pass
+    else:
+        raise AssertionError("no error")
+"#;
+    ok(run(&dir, &python, &["-c", script]));
     std::fs::remove_dir_all(&dir).unwrap();
 }

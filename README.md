@@ -86,6 +86,8 @@ bt decompile hello           # the source, back again
 | Memory is a GC or a borrow checker | `[< ... >]`: everything made inside is freed at the end |
 | Bad input ends the program, or every call returns an error to check | `int(s) ?? 0`, or `match` on the `int?` |
 | Release crashes say `Segmentation fault` | `crash.bt:4: index 3 is out of bounds (length 3)` |
+| Integer overflow wraps silently | `crash.bt:2: integer overflow`; `wadd`, `wsub`, `wmul` wrap when you mean it |
+| One mistake at a time, rebuild, repeat | `bt check` lists every mistake in the file (up to 20) |
 | Making Python fast means a C extension and a build chain | `bt build --python` makes the extension module directly |
 
 ## The language
@@ -116,6 +118,12 @@ greet! "you"                             // brackets optional when the line star
 type Song { title: str, plays: int }
 side := [Song { title: "Hiss", plays: 3 }]
 side[0].plays += 1
+
+// numbers: whole numbers stop at the edge, floats have the usual functions
+print! 2 ** 10, 2.0 ** 0.5, sqrt(2.0), sin(1.0), log(8.0)   // 1024 1.414214 1.414214 0.841471 2.079442
+big := 9223372036854775807
+// big + 1                               // stops: "app.bt:9: integer overflow"
+print! wadd(big, 1)                      // wraps on purpose: -9223372036854775808
 
 // transforming lists, on all cores when it pays
 big := each x in xs where x % 2 == 0 -> x * 3
@@ -157,6 +165,26 @@ report := [<
 
 **Built in:** `len push pop sum min max abs sqrt floor sort filter split lines words join trim upper lower find
 contains slice repeat chr ord range copy str int float assert get remove keys values`
+
+**Maths:** `** pow sqrt exp log log2 log10 sin cos tan asin acos atan atan2 floor ceil round`, and
+`wadd wsub wmul` for whole numbers that wrap.
+
+- `a ** b` is `pow(a, b)`. It groups to the right and binds tighter than a minus on its left, so
+  `-2 ** 2` is `-4` and `2 ** 3 ** 2` is `512`. `x **= 2` works.
+- On `int`s it gives an `int`: a negative exponent is an error (`negative exponent`), since the answer is
+  no whole number; use floats, `2.0 ** -1.0`. On `float`s it gives a `float`. They do not mix: `float(n)`.
+- The functions are written in BackTape, not taken from the system, so every target (WebAssembly too)
+  gives the same bits. They stay within 3 units in the last place of Python's `math` module
+  (`tests/math_accuracy.py`) over a few thousand random arguments each. `sin`, `cos` and `tan` are
+  that good for `|x|` below 1e15; beyond it they give `nan`. Whole powers of floats come out exact
+  (`10.0 ** 15.0`, `log2(8.0)`, `log10(1000.0)`). `round` takes halves away from zero. `exp(710.0)` is `inf`,
+  `log(0.0)` is `-inf`, `log(-1.0)` is `nan`.
+- **Whole numbers do not wrap.** `+ - *`, a minus in front, `**`, `abs` and `sum` stop the program with
+  `file:line: integer overflow` when the answer does not fit in 64 bits, and so does a number written
+  too big (`number too large`). `int(1.0e30)` is the largest `int`, and `int(nan)` is 0, as before.
+  Hashes and random number generators need the old behaviour: `wadd`, `wsub` and `wmul` wrap, and a file
+  whose first line is `// bt: wrapping` wraps everywhere. Decompiled and translated programs wrap, since
+  machine code does. A `gpu each` loop wraps too, because a shader cannot stop.
 
 **Outside world:** `print! show! read! write! input! eof! args! exit! clock! sleep! random!`
 
@@ -214,6 +242,11 @@ the same one, so what goes into it is seen outside. To pass a named function as 
 A generic function is checked once for each set of types it is used with, so a mistake in one that
 is never called goes unreported, and `biggest` above fails for records with a message saying which
 type it was given. Generic types work the same way.
+
+`bt check`, `bt run` and `bt build` report every mistake they can find, not only the first: up to 20, in
+the order of the file, each with its line and a caret. A name whose declaration was wrong is not
+blamed again where it is used. A mistake in a type declaration or a function's header, or one the
+text itself makes (an unclosed string), still stops at the first.
 
 The logical operators are `and`, `or`, `not`. Raw memory (`peek64`, `poke8`, `bytes`), unsigned
 arithmetic, `syscall!` and `extern` exist for low-level work, and are what decompiled code is made of.
@@ -279,7 +312,7 @@ bt build FILE [options]    compile
 bt check FILE              report mistakes without building
 bt decompile PROGRAM       turn an executable, .btb or bt library into BackTape (-o NAME.bt);
                            a translation goes to NAME.bt instead of the screen
-bt shader FILE             print the WGSL for each 'gpu each' loop
+bt shader FILE             print the WGSL for each 'gpu each' loop, or why it stays on the CPU
 ```
 
 ## Decompiling, honestly
@@ -325,9 +358,11 @@ python3 -c "import speed, array; print(speed.total(array.array('d', [1, 2, 3.5])
 | `[int]`, `[float]` | a list, or an `array`, `memoryview` or NumPy array of 64-bit ints or doubles (`[float]` also takes float32) |
 | `[[int]]`, `[[float]]` | a list of lists, or a C-contiguous 2-D array of the same (arguments only) |
 | `[bool]`, `[str]` | a list |
+| `int?`, `float?`, `bool?`, `str?`, `[int]?` ... (results only) | the value, or `None` |
 
 - **Arrays are not copied.** The function reads and writes the caller's memory, so an array you pass in is
-  changed in place; each row of a 2-D array is a view of it. A plain list is copied in and never changed.
+  changed in place; each row of a 2-D array is a view of it. A plain list is copied in and never changed; a list of 1,000,000 floats takes about 4 ms to go in and
+  be summed, a little under Python's own `sum` and 2.5 times faster than 1.5.5, but an `array` takes 1.2 ms.
 - **float32 is copied** to float64 on the way in, and copied back if the function writes to it. The same float32
   array passed for two parameters is two copies, so a write through one is not seen through the other.
 - **Writing into `m[i][j]` reaches a 2-D array; replacing a whole row with `m[i] = ...` does not.** A
@@ -340,13 +375,17 @@ python3 -c "import speed, array; print(speed.total(array.array('d', [1, 2, 3.5])
   Inside a call, `each` still uses every core.
 - **Output goes to file descriptor 1**, not to `sys.stdout`, so it can come out ahead of Python's
   own buffered output.
-- Records, enums, `T?`, tuples, maps, closures and deeper or other lists of lists cannot cross, and `bytes()` is refused: `bt` says so when it builds.
+- **`help(speed.total)` works.** Each function carries its signature and the `//` lines directly above its
+  `export fn`; the comment at the top of the file is the module's own docstring.
+- A result of type `T?` (`int?`, `str?`, `[float]?` ...) comes back as the value, or `None`. It cannot
+  be a parameter yet.
+- Records, enums, tuples, maps, closures and deeper or other lists of lists cannot cross, and `bytes()` is refused: `bt` says so when it builds.
 - Needs Python 3.11 or newer. `bt decompile speed.abi3.so` gives the source back.
 - `--target` builds for other systems, as for programs.
 
-Measured on the same Apple M5 (Python 3.15; `benches/python.py`): a call to `add(1, 2)` takes 42 ns, and
-the same function through `ctypes` takes 163 ns. Summing 10 million floats in an `array` takes 5.0 ms,
-against 63.6 ms for Python's `sum`. The same numbers as float32 take 18 ms, against 137 ms when turned into
+Measured on the same Apple M5 (Python 3.15; `benches/python.py`): a call to `add(1, 2)` takes 44 ns, and
+the same function through `ctypes` takes 166 ns. Summing 10 million floats in an `array` takes 4.9 ms,
+against 65.9 ms for Python's `sum`. The same numbers as float32 take 18 ms, against 137 ms when turned into
 a list first; as a 10,000 x 1,000 array they take 5.2 ms, against 141 ms.
 
 ## Libraries for C and everything that calls C
@@ -433,13 +472,16 @@ Apple M5, best of three, seconds. `clang -O2` is the yardstick.
 
 | Benchmark | BackTape | clang -O2 | Python 3 |
 |---|---|---|---|
-| fib (recursive calls) | 0.031 | 0.019 | 0.446 |
-| sieve | 0.176 | 0.121 | 1.875 |
-| mandelbrot (floats) | 0.113 | 0.075 | 5.386 |
-| string building | 0.017 | | 0.034 |
-| parallel sum | 0.177 | 0.295 (one thread) | |
+| fib (recursive calls) | 0.031 | 0.015 | 0.457 |
+| sieve (20 million, one byte per flag) | 0.084 | 0.125 | 1.957 |
+| mandelbrot (floats) | 0.111 | 0.076 | 5.896 |
+| string building | 0.014 | | 0.037 |
+| parallel sum | 0.180 | 0.296 (one thread) | |
 
-So: about 1.5 times the time of optimised C on one core, and ahead only where it can use more cores.
+So: about twice the time of optimised C on call-heavy code, about 1.5 times on float loops, level or ahead
+on the sieve, and ahead where it can use more cores. The checks that stop integer overflow cost almost
+nothing here (`fib` went from 0.030 to 0.031 s); `sieve` got faster, 0.178 to 0.084 s, since `[bool]` is a
+byte per flag (its peak memory fell from 430 MB to 55 MB, and 22 MB when the list is built whole).
 Building a "hello" takes 3 ms (clang: 32 ms). The compiler is under 1 MB with no dependencies.
 
 A stripped "hi" is 2 KB as WebAssembly, 1.4 KB on Linux x86-64, 1.5 KB on Linux arm64, 3 KB on Windows, 8.5 KB on Intel
@@ -448,7 +490,20 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 ## Limits
 
 - GPU execution is Metal (macOS) only. Elsewhere `gpu each` runs on the CPU. `bt shader` gives you the
-  WGSL; there is no built-in WebGPU runtime.
+  WGSL; there is no built-in WebGPU runtime. Only loops over `int` lists (and `bool` lists) get a shader:
+  a GPU has 32-bit floats and BackTape's are 64-bit, so a float loop would give other answers on the GPU
+  than on the CPU. Such a loop runs on the CPU, and `bt shader` says why for every loop that does.
+- Whole numbers stop at the 64-bit edge (see **Maths**), and the check costs between nothing and 20% on code that
+  is all arithmetic (`fib(35)` 30 → 31 ms on a quiet machine, 96 → 116 ms on a busy one). `// bt: wrapping`
+  turns it off for a file.
+- `sin`, `cos` and `tan` give `nan` for `|x|` of 1e15 or more. `int(x)` of a float too big for an `int`
+  gives the largest or smallest `int` rather than stopping.
+- A `[bool]` takes one byte per item, other lists eight. A list built with `push` grows by copying, and
+  the old copy stays until its block ends, so a 20-million `push` sieve peaks at about 55 MB; a list made
+  whole (`each i in 0..n -> true`) takes 21.8 MB.
+- `bt check` reports every mistake in function bodies and top-level statements, but a mistake in a
+  `type`, `enum` or a function's header, or in the text itself, ends the list there.
+- Python: a result can be `T?` but a parameter cannot. A `[bool]` list crosses as a list only.
 - Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
   until its block ends: 100 million pushes use about 1.8 GB.
 - Closures cannot do I/O. Windows is x86-64 only.

@@ -224,7 +224,10 @@ pub fn glue(exports: &[Export], stack: i64) -> String {
             Ty::Float => writeln!(s, "    __lib_set(7, bits({call}))"),
             Ty::Bool => writeln!(s, "    r := {call}\n    __lib_set(7, if r {{ 1 }} else {{ 0 }})"),
             Ty::Str => writeln!(s, "    r := {call}\n    __lib_set(7, __lib_give_str(addr(r)))"),
-            Ty::List(_) => writeln!(s, "    r := {call}\n    __lib_set(7, __lib_give_list(addr(r), __lib_get({at})))"),
+            Ty::List(item) => {
+                let give = if **item == Ty::Bool { "__lib_give_bools" } else { "__lib_give_list" };
+                writeln!(s, "    r := {call}\n    __lib_set(7, {give}(addr(r), __lib_get({at})))")
+            }
             _ => writeln!(s, "    __lib_set(7, {call})"),
         };
         s.push_str("    __leave()\n    0\n}\n");

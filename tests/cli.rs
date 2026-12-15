@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping", "math", "bools"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
@@ -225,6 +225,15 @@ fn crashes_say_what_and_where() {
     let cases = [
         ("crash.bt", std::fs::read_to_string(programs().join("crash.bt")).unwrap(), "crash.bt:4: index 3 is out of bounds (length 3)"),
         ("zero.bt", "x := 0\nprint! 1 / x\n".into(), "zero.bt:2: division by zero"),
+        ("add.bt", "x := 9223372036854775807\nprint! x + 1\n".into(), "add.bt:2: integer overflow"),
+        ("sub.bt", "x := -9223372036854775807 - 1\nprint! x - 1\n".into(), "sub.bt:2: integer overflow"),
+        ("mul.bt", "x := 4611686018427387904\nprint! x * 2\n".into(), "mul.bt:2: integer overflow"),
+        ("neg.bt", "x := -9223372036854775807 - 1\nprint! -x\n".into(), "neg.bt:2: integer overflow"),
+        ("abs.bt", "x := -9223372036854775807 - 1\nprint! abs(x)\n".into(), "abs.bt:2: integer overflow"),
+        ("sum.bt", "print! sum([9223372036854775807, 1])\n".into(), "sum.bt:1: integer overflow"),
+        ("big.bt", "print! 9223372036854775808\n".into(), "number too large"),
+        ("plus.bt", "x := 9223372036854775807\nx += 1\nprint! x\n".into(), "plus.bt:2: integer overflow"),
+        ("both.bt", "fn f(a: int, b: int) -> int { a * b + 1 }\nprint! f(3037000500, 3037000500)\n".into(), "both.bt:1: integer overflow"),
         ("deep.bt", "fn f(n: int) -> int { 1 + f(n) }\nprint! f(1)\n".into(), "recursion is too deep"),
         (
             "loop.bt",
@@ -241,6 +250,50 @@ fn crashes_say_what_and_where() {
             assert!(err.contains(message), "{name}: {err}");
         }
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shaders_say_why_a_loop_stays_on_the_cpu() {
+    let dir = scratch("shader");
+    let text = "xs := [1, 2, 3]\nfs := [1.5, 2.5]\nk := 4\na := gpu each x in xs -> x * k\nb := gpu each f in fs -> f * 2.0\nc := gpu each x in xs -> x / k\nd := gpu each x in xs where x > 1 -> x\ne := gpu each x in xs -> x ** 2\n";
+    std::fs::write(dir.join("g.bt"), text).unwrap();
+    let out = ok(run(&dir, BT, &["shader", "g.bt"]));
+    for want in [
+        "// g.bt:4\n@group",
+        "g.bt:5: this loop runs on the CPU, because it reads float values",
+        "g.bt:6: this loop runs on the CPU, because a division by anything but a constant",
+        "g.bt:7: this loop runs on the CPU, because it has a 'where' filter",
+        "g.bt:8: this loop runs on the CPU, because it uses ** or pow",
+    ] {
+        assert!(out.contains(want), "{want}\n{out}");
+    }
+    // What goes to the GPU wraps on overflow on the CPU as well, so both give the same numbers.
+    std::fs::write(dir.join("w.bt"), "xs := [1, 2, 3]\nys := gpu each x in xs -> x * 4611686018427387904\nprint! ys\n").unwrap();
+    assert_eq!(ok(run(&dir, BT, &["run", "w.bt"])), "[4611686018427387904, -9223372036854775808, -4611686018427387904]\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file with several mistakes reports each of them once, and the lines that use a name whose
+/// declaration was wrong are not blamed too.
+#[test]
+fn every_mistake_is_reported() {
+    let dir = scratch("many");
+    let text = "fn area(w: int, h: int) -> int {\n    w * hh\n}\nx := 1\nx = \"one\"\ny := missing(3)\nprint! y + 1\nfor i in 0..3 {\n    print! i + \"a\"\n}\nprint! \"done\"\n";
+    std::fs::write(dir.join("many.bt"), text).unwrap();
+    let out = run(&dir, BT, &["check", "many.bt"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert_eq!(err.matches("error:").count(), 4, "{err}");
+    for want in ["many.bt:2:9: error: 'hh' does not exist", "many.bt:5:5: error: expected int, found str", "many.bt:6:6: error: unknown function 'missing'", "many.bt:9:", "4 mistakes"] {
+        assert!(err.contains(want), "{want}\n{err}");
+    }
+    // Reading the file goes on after a mistake in the way it is written, too.
+    let text = "x := (1 +\nprint! \"a\"\nfn broken(a int) -> int {\n    a\n}\nif x == 1 {\n    print! \"x\" +\n}\nprint! \"ok\"\n";
+    std::fs::write(dir.join("syntax.bt"), text).unwrap();
+    let out = run(&dir, BT, &["check", "syntax.bt"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.matches("error:").count(), 3, "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -365,4 +418,12 @@ fn extern_floats_reach_c() {
     ok(run(&dir, BT, &["decompile", "f.btb", "-o", "back.bt"]));
     assert_eq!(ok(run(&dir, BT, &["run", "back.bt"])), "1024.0 12.0 2.5\n");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file saved with Windows line endings still gets the wrapping pragma.
+#[test]
+fn the_wrapping_pragma_survives_windows_line_endings() {
+    let dir = scratch("crlf");
+    std::fs::write(dir.join("w.bt"), "// bt: wrapping\r\nx := 9223372036854775807\r\nprint! x + 1\r\n").unwrap();
+    assert_eq!(ok(run(&dir, BT, &["run", "w.bt"])).trim(), "-9223372036854775808");
 }

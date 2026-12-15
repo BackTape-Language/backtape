@@ -1,0 +1,38 @@
+// Small tools for lists of numbers.
+// Written in BackTape, called from Python.
+
+// Adds two numbers.
+// Mind the order: it does not matter.
+export fn add(a: int, b: int) -> int { a + b }
+
+export fn total(xs: [float]) -> float { sum(xs) }
+
+// The first number over a limit, or None.
+export fn first_over(xs: [int], limit: int) -> int? {
+    for x in xs { if x > limit { return x } }
+    none
+}
+
+export fn word(n: int) -> str? {
+    if n == 1 { return "one" }
+    none
+}
+
+export fn flags(n: int) -> [bool]? {
+    if n > 0 { return [true, false] }
+    none
+}
+
+export fn half(x: float) -> float? { if x > 0.0 { x / 2.0 } else { none } }
+
+export fn evens(n: int) -> [bool] {
+    out := [true]
+    for i in 1..n { out.push(i % 2 == 0) }
+    out
+}
+
+export fn count(xs: [bool]) -> int {
+    c := 0
+    for x in xs { if x { c += 1 } }
+    c
+}

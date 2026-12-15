@@ -25,7 +25,7 @@ syn keyword btStatement if else while for in break continue return match each gp
 syn keyword btWord      and or not
 syn keyword btType      int float bool str
 syn keyword btEffect    print! show! read! write! input! eof! args! exit! clock! sleep! random!
-syn keyword btBuiltin   len push pop sum min max abs sqrt floor sort split lines words join trim upper lower
+syn keyword btBuiltin   len push pop sum min max abs sqrt floor ceil round sin cos tan asin acos atan atan2 exp log log2 log10 pow wadd wsub wmul sort split lines words join trim upper lower
 syn keyword btBuiltin   find slice repeat chr ord range copy assert get remove keys values filter
 " 'contains' is an argument of ':syn keyword', so it cannot be listed there.
 syn match   btBuiltin   "\<contains\>"

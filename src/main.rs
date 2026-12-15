@@ -39,20 +39,47 @@ pub struct Error {
     pub line: u32,
     pub col: u32,
     pub msg: String,
+    /// Mistakes found after this one, in the order of the file.
+    pub more: Vec<Error>,
 }
+
+/// The most mistakes reported at once.
+const MOST_ERRORS: usize = 20;
 
 impl Error {
     pub fn new(line: u32, col: u32, msg: String) -> Error {
-        Error { line, col, msg }
+        Error { line, col, msg, more: Vec::new() }
+    }
+
+    /// Every mistake found, as one error: the first by position, then the rest.
+    pub fn many(mut all: Vec<Error>) -> Error {
+        all.sort_by_key(|e| (e.line, e.col));
+        all.dedup_by(|a, b| (a.line, a.col, &a.msg) == (b.line, b.col, &b.msg));
+        let mut first = all.remove(0);
+        first.more = all;
+        first
     }
 
     fn within(mut self, place: &str) -> Error {
         self.msg = format!("{} (in the {place})", self.msg);
+        self.more = self.more.into_iter().map(|e| e.within(place)).collect();
         self
     }
 
     /// `file:line:col`, the message, and the line with a caret under the spot.
     fn show(&self, path: &str, source: &str) -> String {
+        let mut out = self.show_one(path, source);
+        for e in &self.more {
+            out.push('\n');
+            out.push_str(&e.show_one(path, source));
+        }
+        if !self.more.is_empty() {
+            out.push_str(&format!("\n{} mistakes", self.more.len() + 1));
+        }
+        out
+    }
+
+    fn show_one(&self, path: &str, source: &str) -> String {
         let (path, line) = match modules::locate(source, self.line) {
             (Some(spec), line) => {
                 (Path::new(path).with_file_name("").join(format!("{spec}.bt")).display().to_string(), line)
@@ -396,8 +423,8 @@ fn shader(path: &str) -> Result<i32, String> {
             (None, line) => (path.to_string(), line),
         };
         match code {
-            Some(code) => println!("// {path}:{line}\n{code}"),
-            None => println!("// {path}:{line}: this loop only runs on the CPU\n"),
+            Ok(code) => println!("// {path}:{line}\n{code}"),
+            Err(why) => println!("// {path}:{line}: this loop runs on the CPU, because {why}\n"),
         }
     }
     Ok(0)

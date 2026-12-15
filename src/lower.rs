@@ -35,6 +35,9 @@ struct Cx {
     loops: Vec<(usize, usize, u32)>,
     level: u32,
     ret: Ty,
+    /// Whole-number arithmetic wraps around instead of stopping the program: the runtime, and
+    /// translations of machine code.
+    wrap: bool,
 }
 
 impl Cx {
@@ -47,6 +50,7 @@ impl Cx {
             loops: Vec::new(),
             level: 0,
             ret: Ty::Unit,
+            wrap: false,
         }
     }
 
@@ -204,6 +208,7 @@ impl<'a> Lowerer<'a> {
         let main_id = lw.add_func("main");
         lw.module.main = main_id;
         let mut cx = Cx::new(0);
+        cx.wrap = prog.wrapping;
         if !comptime && library.is_none() {
             lw.call(&mut cx, "__rt_init", vec![], false)?;
         }
@@ -274,6 +279,7 @@ impl<'a> Lowerer<'a> {
     fn func(&mut self, id: usize, f: &Func) -> R<()> {
         let params = f.params.len() as u32;
         let mut cx = Cx::new(params);
+        cx.wrap = f.prelude || self.prog.wrapping;
         let sig = self.checked.sigs.get(&f.name);
         for (i, (name, _)) in f.params.iter().enumerate() {
             let ty = sig.map_or(Ty::Int, |s| s.params[i].clone());
@@ -334,6 +340,15 @@ impl<'a> Lowerer<'a> {
         cx.load(Op::V(a), 0, 8)
     }
 
+    /// Where item `i` of a list is, given its data: a bool takes one byte, anything else a word.
+    fn element(&mut self, cx: &mut Cx, data: Op, i: Op, bytes: bool) -> Op {
+        if bytes {
+            return cx.bin(BinK::Add, data, i);
+        }
+        let off = cx.bin(BinK::Shl, i, Op::C(3));
+        cx.bin(BinK::Add, data, off)
+    }
+
     /// Copies a heap value into the arena at `depth` if it lives in a deeper one.
     fn promote(&mut self, cx: &mut Cx, v: Op, ty: &Ty, depth: Op) -> R<Op> {
         if !ty.is_heap() {
@@ -347,6 +362,7 @@ impl<'a> Lowerer<'a> {
         match (kind, ty) {
             (Helper::Promote, Ty::Str) => return Ok("__promote_str".into()),
             (Helper::Promote, Ty::Fn(..)) => return Ok("__promote_closure".into()),
+            (Helper::Promote, Ty::List(t)) if **t == Ty::Bool => return Ok("__promote_bflat".into()),
             (Helper::Promote, Ty::List(t)) if !t.is_heap() => return Ok("__promote_flat".into()),
             _ => {}
         }
@@ -417,8 +433,12 @@ impl<'a> Lowerer<'a> {
             }
             Ty::Map(key, value) => {
                 // The table of slots holds places, not pointers, so it is copied as it is.
-                let keys = self.helper(Helper::Promote, &Ty::List(key.clone()))?;
-                let values = self.helper(Helper::Promote, &Ty::List(value.clone()))?;
+                // What a map keeps inside is lists of words, even for bool.
+                let inner = |lw: &mut Self, t: &Ty| -> R<String> {
+                    if t.is_heap() { lw.helper(Helper::Promote, &Ty::List(Box::new(t.clone()))) } else { Ok("__promote_flat".into()) }
+                };
+                let keys = inner(self, key)?;
+                let values = inner(self, value)?;
                 format!(
                     "{head} out := __alloc_at(d, 40)\n poke64(out, d)\n poke64(out + 8, peek64(v + 8))\n poke64(out + 16, {keys}(peek64(v + 16), d))\n poke64(out + 24, {values}(peek64(v + 24), d))\n poke64(out + 32, __promote_flat(peek64(v + 32), d))\n out\n}}"
                 )
@@ -446,7 +466,7 @@ impl<'a> Lowerer<'a> {
         let head = format!("fn {name}(v: int) -> int {{\n");
         Ok(match ty {
             Ty::List(elem) => {
-                let item = self.show_expr(elem, "peek64(src + i * 8)")?;
+                let item = if **elem == Ty::Bool { self.show_expr(elem, "peek8(src + i)")? } else { self.show_expr(elem, "peek64(src + i * 8)")? };
                 format!(
                     "{head} n := peek64(v + 8)\n src := peek64(v + 24)\n parts := __list_new(n)\n i := 0\n while i < n {{\n __list_push(parts, {item})\n i += 1\n }}\n __str_concat(__str_concat(\"[\", __join(parts, \", \")), \"]\")\n}}"
                 )
@@ -601,11 +621,52 @@ impl<'a> Lowerer<'a> {
         Ok(Op::V(d))
     }
 
+    /// `a + b`, `a - b` or `a * b` on whole numbers. Past the largest or smallest int the program
+    /// stops, unless this is code that wraps on purpose. Only existing operations are used, so every
+    /// back end checks the same way.
+    fn arith(&mut self, cx: &mut Cx, k: BinK, a: Op, b: Op, line: u32) -> R<Op> {
+        let r = cx.bin(k, a, b);
+        if cx.wrap {
+            return Ok(r);
+        }
+        let (a, b) = match (k, a, b) {
+            (BinK::Add | BinK::Mul, Op::C(_), Op::V(_)) => (b, a),
+            _ => (a, b),
+        };
+        let ok = match (k, b) {
+            // Adding a number that is not negative can only make the result smaller by wrapping.
+            (BinK::Add, Op::C(c)) if c >= 0 => cx.bin(BinK::Le, a, r),
+            (BinK::Add, Op::C(_)) => cx.bin(BinK::Le, r, a),
+            (BinK::Sub, Op::C(c)) if c >= 0 => cx.bin(BinK::Le, r, a),
+            (BinK::Sub, Op::C(_)) => cx.bin(BinK::Le, a, r),
+            // The sign of the result must be right: for a sum, a sign neither input has is wrong.
+            (BinK::Add, _) => {
+                let (x, y) = (cx.bin(BinK::Xor, a, r), cx.bin(BinK::Xor, b, r));
+                let both = cx.bin(BinK::And, x, y);
+                cx.bin(BinK::Le, Op::C(0), both)
+            }
+            (BinK::Sub, _) => {
+                let (x, y) = (cx.bin(BinK::Xor, a, b), cx.bin(BinK::Xor, a, r));
+                let both = cx.bin(BinK::And, x, y);
+                cx.bin(BinK::Le, Op::C(0), both)
+            }
+            // The top half of the full product is just the sign of the low half, or it did not fit.
+            _ => {
+                let high = cx.bin(BinK::MulH, a, b);
+                let sign = cx.bin(BinK::Sar, r, Op::C(63));
+                cx.bin(BinK::Eq, high, sign)
+            }
+        };
+        self.require(cx, ok, line, "integer overflow")?;
+        Ok(r)
+    }
+
     fn binary(&mut self, cx: &mut Cx, op: BinOp, ty: &Ty, a: Op, b: Op, line: u32) -> R<Op> {
         use BinOp::*;
         let float = *ty == Ty::Float;
         Ok(match (op, ty) {
             (Add, Ty::Str) => self.call(cx, "__str_concat", vec![a, b], true)?,
+            (Add, Ty::List(t)) if **t == Ty::Bool => self.call(cx, "__list_bconcat", vec![a, b], true)?,
             (Add, Ty::List(_)) => self.call(cx, "__list_concat", vec![a, b], true)?,
             (Eq | Ne, Ty::Str) => {
                 let eq = self.call(cx, "__str_eq", vec![a, b], true)?;
@@ -618,9 +679,12 @@ impl<'a> Lowerer<'a> {
             (Div, _) if float => cx.bin(BinK::FDiv, a, b),
             (Div, _) => self.divide(cx, false, a, b, line)?,
             (Rem, _) => self.divide(cx, true, a, b, line)?,
-            (Add, _) => cx.bin(if float { BinK::FAdd } else { BinK::Add }, a, b),
-            (Sub, _) => cx.bin(if float { BinK::FSub } else { BinK::Sub }, a, b),
-            (Mul, _) => cx.bin(if float { BinK::FMul } else { BinK::Mul }, a, b),
+            (Add, _) if float => cx.bin(BinK::FAdd, a, b),
+            (Sub, _) if float => cx.bin(BinK::FSub, a, b),
+            (Mul, _) if float => cx.bin(BinK::FMul, a, b),
+            (Add, _) => self.arith(cx, BinK::Add, a, b, line)?,
+            (Sub, _) => self.arith(cx, BinK::Sub, a, b, line)?,
+            (Mul, _) => self.arith(cx, BinK::Mul, a, b, line)?,
             (BitAnd | And, _) => cx.bin(BinK::And, a, b),
             (BitOr | Or, _) => cx.bin(BinK::Or, a, b),
             (BitXor, _) => cx.bin(BinK::Xor, a, b),
@@ -683,9 +747,9 @@ impl<'a> Lowerer<'a> {
                     cx.load(at, 16, 1)
                 } else {
                     let data = cx.load(b, 24, 8);
-                    let off = cx.bin(BinK::Shl, i, Op::C(3));
-                    let at = cx.bin(BinK::Add, data, off);
-                    cx.load(at, 0, 8)
+                    let bytes = e.ty == Ty::Bool;
+                    let at = self.element(cx, data, i, bytes);
+                    cx.load(at, 0, if bytes { 1 } else { 8 })
                 }
             }
             ExprKind::Call(name, args) => {
@@ -702,7 +766,8 @@ impl<'a> Lowerer<'a> {
                         let ok = cx.load(first, 8, 8);
                         check(cx, ok);
                         let place = self.place(cx, e.line);
-                        self.call(cx, "__list_pop", vec![first, place], true)?
+                        let f = if args[0].ty == Ty::List(Box::new(Ty::Bool)) { "__list_bpop" } else { "__list_pop" };
+                        self.call(cx, f, vec![first, place], true)?
                     }
                     "read!" if args.len() == 1 => {
                         let text = self.call(cx, "__try_read", vec![first], true)?;
@@ -789,6 +854,7 @@ impl<'a> Lowerer<'a> {
                         (cx.copy(Op::C(0)), None, Some(l), ty)
                     }
                 };
+                let bytes = ty == Ty::Bool;
                 cx.declare(var, x, ty);
                 cx.end(Term::Jmp(head), head);
                 // A list may grow while we walk it, so its length is read every time.
@@ -802,9 +868,8 @@ impl<'a> Lowerer<'a> {
                 match list {
                     Some(l) => {
                         let data = cx.load(l, 24, 8);
-                        let off = cx.bin(BinK::Shl, Op::V(i), Op::C(3));
-                        let at = cx.bin(BinK::Add, data, off);
-                        cx.emit(Inst::Load(x, at, 0, 8));
+                        let at = self.element(cx, data, Op::V(i), bytes);
+                        cx.emit(Inst::Load(x, at, 0, if bytes { 1 } else { 8 }));
                     }
                     None => cx.emit(Inst::Mov(x, Op::V(i))),
                 }
@@ -893,17 +958,18 @@ impl<'a> Lowerer<'a> {
                 let mut v = self.expr(cx, value)?;
                 // The value may have grown the list and moved its data: look it up afterwards.
                 let data = cx.load(list, 24, 8);
-                let off = cx.bin(BinK::Shl, i, Op::C(3));
-                let at = cx.bin(BinK::Add, data, off);
+                let bytes = target.ty == Ty::Bool;
+                let size = if bytes { 1 } else { 8 };
+                let at = self.element(cx, data, i, bytes);
                 if let Some(op) = op {
-                    let old = cx.load(at, 0, 8);
+                    let old = cx.load(at, 0, size);
                     v = self.binary(cx, op, &target.ty, old, v, line)?;
                 }
                 if target.ty.is_heap() {
                     let d = cx.load(list, 0, 8);
                     v = self.promote(cx, v, &target.ty, d)?;
                 }
-                cx.emit(Inst::Store(at, 0, v, 8));
+                cx.emit(Inst::Store(at, 0, v, size));
             }
             ExprKind::Field(base, field) => {
                 let rec = self.expr(cx, base)?;
@@ -986,7 +1052,13 @@ impl<'a> Lowerer<'a> {
                     UnOp::Not => cx.bin(BinK::Xor, v, Op::C(1)),
                     UnOp::BitNot => cx.un(UnK::Not, v),
                     UnOp::Neg if x.ty == Ty::Float => cx.un(UnK::FNeg, v),
-                    UnOp::Neg => cx.un(UnK::Neg, v),
+                    UnOp::Neg => {
+                        if !cx.wrap && !matches!(v, Op::C(_)) {
+                            let ok = cx.bin(BinK::Ne, v, Op::C(i64::MIN));
+                            self.require(cx, ok, e.line, "integer overflow")?;
+                        }
+                        cx.un(UnK::Neg, v)
+                    }
                 }
             }
             ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
@@ -1041,9 +1113,9 @@ impl<'a> Lowerer<'a> {
                     cx.load(at, 16, 1)
                 } else {
                     let data = cx.load(b, 24, 8);
-                    let off = cx.bin(BinK::Shl, i, Op::C(3));
-                    let at = cx.bin(BinK::Add, data, off);
-                    cx.load(at, 0, 8)
+                    let bytes = e.ty == Ty::Bool;
+                    let at = self.element(cx, data, i, bytes);
+                    cx.load(at, 0, if bytes { 1 } else { 8 })
                 }
             }
             ExprKind::Field(base, field) => {
@@ -1052,10 +1124,12 @@ impl<'a> Lowerer<'a> {
                 cx.load(b, off, 8)
             }
             ExprKind::List(items) => {
-                let list = self.call(cx, "__list_new", vec![Op::C(items.len() as i64)], true)?;
+                let bytes = e.ty == Ty::List(Box::new(Ty::Bool));
+                let (new, push) = if bytes { ("__list_bnew", "__list_bpush") } else { ("__list_new", "__list_push") };
+                let list = self.call(cx, new, vec![Op::C(items.len() as i64)], true)?;
                 for item in items {
                     let v = self.expr(cx, item)?;
-                    self.call(cx, "__list_push", vec![list, v], false)?;
+                    self.call(cx, push, vec![list, v], false)?;
                 }
                 list
             }
@@ -1324,6 +1398,7 @@ impl<'a> Lowerer<'a> {
                 "get" => return self.call(cx, "__map_get_or", vec![a[0], a[1], a[2], text], true),
                 "remove" => return self.call(cx, "__map_remove", vec![a[0], a[1], text], true),
                 "keys" | "__keys" => return self.call(cx, "__map_keys", vec![a[0]], true),
+                "values" if matches!(&ty, Ty::Map(_, v) if **v == Ty::Bool) => return self.call(cx, "__map_bvalues", vec![a[0]], true),
                 "values" => return self.call(cx, "__map_values", vec![a[0]], true),
                 "copy" => return self.call(cx, "__map_copy", vec![a[0], text], true),
                 _ => {}
@@ -1356,6 +1431,9 @@ impl<'a> Lowerer<'a> {
                 _ => return None,
             })
         };
+        if name == "filter" && elem == Ty::Bool {
+            return self.call(cx, "__filter_b", a, true);
+        }
         if let Some((f, value)) = simple(name) {
             return self.call(cx, f, a, value);
         }
@@ -1369,15 +1447,21 @@ impl<'a> Lowerer<'a> {
                     let d = cx.load(a[0], 0, 8);
                     v = self.promote(cx, v, &elem, d)?;
                 }
-                self.call(cx, "__list_push", vec![a[0], v], false)?
+                let f = if elem == Ty::Bool { "__list_bpush" } else { "__list_push" };
+                self.call(cx, f, vec![a[0], v], false)?
             }
             "pop" => {
                 let place = self.place(cx, e.line);
-                self.call(cx, "__list_pop", vec![a[0], place], true)?
+                let f = if elem == Ty::Bool { "__list_bpop" } else { "__list_pop" };
+                self.call(cx, f, vec![a[0], place], true)?
             }
             "sum" => {
-                let f = if float(&elem) { "__sum_float" } else { "__sum_int" };
-                self.call(cx, f, a, true)?
+                if float(&elem) {
+                    self.call(cx, "__sum_float", a, true)?
+                } else {
+                    let place = if cx.wrap { Op::C(0) } else { self.place(cx, e.line) };
+                    self.call(cx, "__sum_int", vec![a[0], place], true)?
+                }
             }
             "min" | "max" if a.len() == 1 => {
                 let f = format!("__{name}_{}", if float(&elem) { "float" } else { "int" });
@@ -1398,9 +1482,23 @@ impl<'a> Lowerer<'a> {
                 Op::V(d)
             }
             "abs" if float(&ty) => cx.un(UnK::FAbs, a[0]),
-            "abs" => self.call(cx, "__abs", a, true)?,
+            "abs" => {
+                let place = if cx.wrap { Op::C(0) } else { self.place(cx, e.line) };
+                self.call(cx, "__abs", vec![a[0], place], true)?
+            }
             "sqrt" => cx.un(UnK::FSqrt, a[0]),
             "floor" => cx.un(UnK::FFloor, a[0]),
+            "log" => self.call(cx, "__log", vec![a[0], Op::C(0)], true)?,
+            "log2" => self.call(cx, "__log", vec![a[0], Op::C(1)], true)?,
+            "log10" => self.call(cx, "__log", vec![a[0], Op::C(2)], true)?,
+            "pow" if float(&ty) => self.call(cx, "__pow", a, true)?,
+            "pow" => {
+                let place = self.place(cx, e.line);
+                self.call(cx, "__pow_int", vec![a[0], a[1], place, Op::C(cx.wrap as i64)], true)?
+            }
+            "ceil" | "round" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "exp" => {
+                self.call(cx, &format!("__{name}"), a, true)?
+            }
             "str" => self.to_str(cx, a[0], &ty)?,
             "int" => match ty {
                 Ty::Float => cx.un(UnK::FToI, a[0]),
@@ -1436,12 +1534,19 @@ impl<'a> Lowerer<'a> {
                     (Ty::Str, _) => "__str_contains",
                     (_, Ty::Str) => "__list_contains_str",
                     (_, Ty::Float) => "__list_contains_float",
+                    (_, Ty::Bool) => "__list_bcontains",
                     _ => "__list_contains",
                 };
                 self.call(cx, f, a, true)?
             }
             "slice" => {
-                let f = if ty == Ty::Str { "__str_slice" } else { "__list_slice" };
+                let f = if ty == Ty::Str {
+                    "__str_slice"
+                } else if elem == Ty::Bool {
+                    "__list_bslice"
+                } else {
+                    "__list_slice"
+                };
                 let place = self.place(cx, e.line);
                 a.push(place);
                 self.call(cx, f, a, true)?
@@ -1454,6 +1559,7 @@ impl<'a> Lowerer<'a> {
                 let _ = place;
                 cx.load(a[0], 16, 1)
             }
+            "copy" if elem == Ty::Bool => self.call(cx, "__list_bcopy", a, true)?,
             "copy" => self.call(cx, "__list_copy", a, true)?,
             "assert" => {
                 let place = self.place(cx, e.line);
@@ -1501,6 +1607,9 @@ impl<'a> Lowerer<'a> {
             "urem" => cx.bin(BinK::URem, a[0], a[1]),
             "umulh" => cx.bin(BinK::UMulH, a[0], a[1]),
             "mulh" => cx.bin(BinK::MulH, a[0], a[1]),
+            "wadd" => cx.bin(BinK::Add, a[0], a[1]),
+            "wsub" => cx.bin(BinK::Sub, a[0], a[1]),
+            "wmul" => cx.bin(BinK::Mul, a[0], a[1]),
             "ult" => cx.bin(BinK::ULt, a[0], a[1]),
             "ule" => cx.bin(BinK::ULe, a[0], a[1]),
             "__global" => {
@@ -1550,6 +1659,7 @@ impl<'a> Lowerer<'a> {
         let name = format!("lambda${}", self.module.funcs.len());
         let id = self.add_func(&name);
         let mut w = Cx::new(1 + params.len() as u32);
+        w.wrap = cx.wrap;
         w.ret = (**ret).clone();
         for (i, (captured, ty)) in captures.iter().enumerate() {
             let v = w.load(Op::V(0), 24 + 8 * i as i64, 8);
@@ -1688,14 +1798,15 @@ impl<'a> Lowerer<'a> {
         }
 
         let cap = if filter.is_none() { count } else { Op::C(8) };
-        let out = self.call(cx, "__list_new", vec![cap], true)?;
+        let (out_bytes, bytes) = (out_elem == Ty::Bool, elem == Ty::Bool);
+        let out = self.call(cx, if out_bytes { "__list_bnew" } else { "__list_new" }, vec![cap], true)?;
         let i = cx.copy(Op::C(0));
         let x = cx.reg();
         let (head, inner, step, done) = (cx.block(), cx.block(), cx.block(), cx.block());
         cx.end(Term::Jmp(head), head);
         let more = cx.bin(BinK::Lt, Op::V(i), count);
         cx.end(Term::Br(more, inner, done), inner);
-        self.fetch(cx, x, i, base, list);
+        self.fetch(cx, x, i, base, list, bytes);
         cx.scopes.push(Vec::new());
         cx.declare(var, x, elem);
         if let Some(f) = filter {
@@ -1708,7 +1819,7 @@ impl<'a> Lowerer<'a> {
             let d = cx.load(out, 0, 8);
             v = self.promote(cx, v, &out_elem, d)?;
         }
-        self.call(cx, "__list_push", vec![out, v], false)?;
+        self.call(cx, if out_bytes { "__list_bpush" } else { "__list_push" }, vec![out, v], false)?;
         cx.scopes.pop();
         cx.end(Term::Jmp(step), step);
         cx.emit(Inst::Bin(BinK::Add, i, Op::V(i), Op::C(1)));
@@ -1717,13 +1828,12 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Loads item `i` of the source into `x`.
-    fn fetch(&mut self, cx: &mut Cx, x: V, i: V, base: Op, list: Option<Op>) {
+    fn fetch(&mut self, cx: &mut Cx, x: V, i: V, base: Op, list: Option<Op>, bytes: bool) {
         match list {
             Some(l) => {
                 let data = cx.load(l, 24, 8);
-                let off = cx.bin(BinK::Shl, Op::V(i), Op::C(3));
-                let at = cx.bin(BinK::Add, data, off);
-                cx.emit(Inst::Load(x, at, 0, 8));
+                let at = self.element(cx, data, Op::V(i), bytes);
+                cx.emit(Inst::Load(x, at, 0, if bytes { 1 } else { 8 }));
             }
             None => cx.emit(Inst::Bin(BinK::Add, x, base, Op::V(i))),
         }
@@ -1765,7 +1875,8 @@ impl<'a> Lowerer<'a> {
             &mut |_| {},
         );
 
-        let out = self.call(cx, "__list_sized", vec![count], true)?;
+        let out_bytes = matches!(&body.ty, Ty::Bool);
+        let out = self.call(cx, if out_bytes { "__list_bsized" } else { "__list_sized" }, vec![count], true)?;
         let ctx = self.call(cx, "__record", vec![Op::C(8 * (captured.len() as i64 + 2))], true)?;
         cx.emit(Inst::Store(ctx, 0, list.unwrap_or(base), 8));
         cx.emit(Inst::Store(ctx, 8, out, 8));
@@ -1773,9 +1884,13 @@ impl<'a> Lowerer<'a> {
             cx.emit(Inst::Store(ctx, 16 + 8 * i as i64, Op::V(c.v), 8));
         }
 
+        // A loop that goes to the GPU wraps around on overflow, here too: a shader cannot stop.
+        let captured_types: Vec<(String, Ty)> = captured.iter().map(|c| (c.name.clone(), c.ty.clone())).collect();
+        let shader = if gpu { crate::msl::kernel(body, var, elem, list.is_some(), &captured_types).ok() } else { None };
         let name = format!("each${}", self.module.funcs.len());
         let id = self.add_func(&name);
         let mut w = Cx::new(3);
+        w.wrap = cx.wrap || shader.is_some();
         let (ctxv, lo, hi) = (Op::V(0), 1, Op::V(2));
         for (i, c) in captured.iter().enumerate() {
             let r = w.reg();
@@ -1791,11 +1906,10 @@ impl<'a> Lowerer<'a> {
         w.end(Term::Jmp(head), head);
         let more = w.bin(BinK::Lt, Op::V(lo), hi);
         w.end(Term::Br(more, inner, done), inner);
-        self.fetch(&mut w, x, lo, src, list.map(|_| src));
+        self.fetch(&mut w, x, lo, src, list.map(|_| src), *elem == Ty::Bool);
         let v = self.expr(&mut w, body)?;
-        let off = w.bin(BinK::Shl, Op::V(lo), Op::C(3));
-        let at = w.bin(BinK::Add, dst, off);
-        w.emit(Inst::Store(at, 0, v, 8));
+        let at = self.element(&mut w, dst, Op::V(lo), out_bytes);
+        w.emit(Inst::Store(at, 0, v, if out_bytes { 1 } else { 8 }));
         w.emit(Inst::Bin(BinK::Add, lo, Op::V(lo), Op::C(1)));
         w.end(Term::Jmp(head), done);
         w.leave_flow(Term::Ret(Op::C(0)));
@@ -1805,9 +1919,7 @@ impl<'a> Lowerer<'a> {
         cx.emit(Inst::FuncAddr(worker, id));
         let min = Op::C(if recursive { i64::MAX } else if heavy { 2 } else { PARALLEL_MIN });
         let done = cx.block();
-        if gpu
-            && let Some(shader) = crate::msl::kernel(body, var, elem, list.is_some(), &captured.iter().map(|c| (c.name.clone(), c.ty.clone())).collect::<Vec<_>>())
-        {
+        if let Some(shader) = shader {
             let shader = self.data(cx, shader.as_bytes());
             let ncap = Op::C(captured.len() as i64);
             let ok = self.call(cx, "__gpu_each", vec![shader, ctx, count, ncap, Op::C(list.is_some() as i64)], true)?;

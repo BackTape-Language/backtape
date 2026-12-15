@@ -10,6 +10,10 @@ use std::fmt::Write;
 use std::path::Path;
 
 pub struct Export {
+    /// What `help()` shows: the signature, then the comment lines above `export fn`.
+    pub doc: String,
+    /// `T` when the result is `T?`: it comes back as the value, or None.
+    pub some: Option<Ty>,
     pub name: String,
     pub py_name: String,
     pub params: Vec<Ty>,
@@ -64,7 +68,41 @@ fn nested(t: &Ty) -> bool {
     matches!(t, Ty::List(row) if matches!(&**row, Ty::List(item) if matches!(**item, Ty::Int | Ty::Float)))
 }
 
-pub fn exports(prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> {
+/// The type inside an optional one, `T` of `T?`, if it is one.
+fn inner<'a>(t: &Ty, checked: &'a Checked) -> Option<&'a Ty> {
+    match t {
+        Ty::Rec(i) if checked.records[*i].is_optional() => checked.records[*i].variants.get(1).and_then(|v| v.1.first()),
+        _ => None,
+    }
+}
+
+/// The `//` lines directly above line `line` (1-based), without the slashes.
+fn comment_above(source: &str, line: u32) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut at = (line as usize).saturating_sub(1);
+    let mut text = Vec::new();
+    while at > 0 {
+        let Some(c) = lines[at - 1].trim().strip_prefix("//") else { break };
+        text.push(c.strip_prefix(' ').unwrap_or(c).trim_end());
+        at -= 1;
+    }
+    text.reverse();
+    text.join("\n")
+}
+
+/// The comment at the very top of the file, which describes the module.
+pub fn module_doc(source: &str) -> String {
+    let lines: Vec<&str> = source.lines().skip_while(|l| l.starts_with("#!")).collect();
+    let text: Vec<&str> =
+        lines.iter().map_while(|l| l.trim().strip_prefix("//")).map(|c| c.strip_prefix(' ').unwrap_or(c).trim_end()).collect();
+    // A translation's header is about how it was made, not about the module.
+    if text.first().is_some_and(|l| l.starts_with("Translated from") || l.starts_with("Decompiled from")) {
+        return String::new();
+    }
+    text.join("\n")
+}
+
+pub fn exports(prog: &Program, checked: &Checked, source: &str) -> Result<Vec<Export>, Error> {
     let mut out: Vec<Export> = Vec::new();
     for f in prog.funcs.iter().filter(|f| f.exported && !f.prelude) {
         let py_name = f.name.trim_end_matches('!').to_string();
@@ -80,10 +118,23 @@ pub fn exports(prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> 
         if let Some(t) = sig.params.iter().find(|t| !takes(t)) {
             return fail(format!("'{}' cannot take {} from Python yet", f.name, shown(t)));
         }
-        if sig.ret != Ty::Unit && !supported(&sig.ret) {
+        // `T?` becomes the value, or None.
+        let ret_ok = supported(&sig.ret) || inner(&sig.ret, checked).is_some_and(supported);
+        if sig.ret != Ty::Unit && !ret_ok {
             return fail(format!("'{}' cannot give {} to Python yet", f.name, shown(&sig.ret)));
         }
+        let names: Vec<&str> = f.params.iter().map(|p| p.0.as_str()).collect();
+        let typed: Vec<String> = f.params.iter().zip(&sig.params).map(|((n, _), t)| format!("{n}: {}", shown(t))).collect();
+        let gives = if sig.ret == Ty::Unit { String::new() } else { format!(" -> {}", shown(&sig.ret)) };
+        let mut doc = format!("{py_name}($module{}{}, /)\n--\n\n{py_name}({}){gives}", if names.is_empty() { "" } else { ", " }, names.join(", "), typed.join(", "));
+        let comment = comment_above(source, f.line);
+        if !comment.is_empty() {
+            doc.push_str("\n\n");
+            doc.push_str(&comment);
+        }
         out.push(Export {
+            doc,
+            some: inner(&sig.ret, checked).cloned(),
             name: f.name.clone(),
             py_name,
             params: sig.params.clone(),
@@ -211,6 +262,25 @@ fn buffer_kind(t: &Ty) -> Option<u8> {
     }
 }
 
+/// Text as a BackTape string literal.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' | '"' | '{' | '}' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn list_kind(item: &Ty) -> u8 {
     match item {
         Ty::Float => 1,
@@ -224,14 +294,15 @@ fn list_kind(item: &Ty) -> u8 {
 /// (takes the lock), one that turns arguments into BackTape values and the result into a Python
 /// object, and one that runs the program's function on the module's own stack. They are runtime
 /// code, so they may call anything.
-pub fn glue(name: &str, exports: &[Export], stack: i64) -> String {
+pub fn glue(name: &str, exports: &[Export], stack: i64, module_doc: &str) -> String {
     let mut s = String::new();
+    let _ = writeln!(s, "fn __py_module_doc() -> int {{ {} }}", if module_doc.is_empty() { "0".to_string() } else { format!("addr({}) + 16", quoted(module_doc)) });
     let _ = writeln!(s, "fn __py_module_name() -> int {{ addr(\"{name}\") + 16 }}");
     let _ = writeln!(s, "fn __py_stack_size() -> int {{ {} }}", stack + (2 << 20));
     let _ = writeln!(s, "fn __py_views() -> int {{ {} }}", most_views(exports));
     let _ = writeln!(s, "fn __py_methods() -> int {{\n    table := __os_alloc({})", 32 * (exports.len() + 1));
     for (i, e) in exports.iter().enumerate() {
-        let _ = writeln!(s, "    __py_method(table, {i}, addr(\"{}\") + 16, __funcptr(\"__py_w{i}\"))", e.py_name);
+        let _ = writeln!(s, "    __py_method(table, {i}, addr(\"{}\") + 16, __funcptr(\"__py_w{i}\"), addr({}) + 16)", e.py_name, quoted(&e.doc));
     }
     s.push_str("    table\n}\n");
     for (i, e) in exports.iter().enumerate() {
@@ -287,13 +358,22 @@ pub fn glue(name: &str, exports: &[Export], stack: i64) -> String {
         }
         s.push_str("    if failed { return 0 }\n");
         let back = format!("peek64(block + {})", 8 * n);
-        let result = match &e.ret {
+        let convert = |t: &Ty, word: &str| match t {
             Ty::Unit => "__py_none()".to_string(),
-            Ty::Float => format!("__Py_from_float(frombits({back}))"),
-            Ty::Bool => format!("__py_from_bool({back} != 0)"),
-            Ty::Str => format!("__py_from_str({back})"),
-            Ty::List(item) => format!("__py_list({back}, {})", list_kind(item)),
-            _ => format!("__Py_from_int({back})"),
+            Ty::Float => format!("__Py_from_float(frombits({word}))"),
+            Ty::Bool => format!("__py_from_bool({word} != 0)"),
+            Ty::Str => format!("__py_from_str({word})"),
+            Ty::List(item) => format!("__py_list({word}, {})", list_kind(item)),
+            _ => format!("__Py_from_int({word})"),
+        };
+        let result = match &e.some {
+            // An optional is a record: its tag, then the value if there is one.
+            Some(t) => {
+                let some = convert(t, "peek64(opt + 16)");
+                let _ = writeln!(s, "    opt := {back}");
+                format!("if peek64(opt + 8) == 0 {{ __py_none() }} else {{ {some} }}")
+            }
+            None => convert(&e.ret, &back),
         };
         let _ = writeln!(s, "    __py_set(7, {result})\n    __leave()\n    0\n}}");
 
@@ -335,7 +415,7 @@ pub fn glue(name: &str, exports: &[Export], stack: i64) -> String {
             Ty::Bool => {
                 let _ = writeln!(s, "    r := {call}\n    poke64(block + {at}, if r {{ 1 }} else {{ 0 }})");
             }
-            Ty::Str | Ty::List(_) => {
+            Ty::Str | Ty::List(_) | Ty::Rec(_) => {
                 let _ = writeln!(s, "    r := {call}\n    poke64(block + {at}, addr(r))");
             }
             _ => {

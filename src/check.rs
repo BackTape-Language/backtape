@@ -77,6 +77,10 @@ struct Checker<'a> {
     comptime: bool,
     /// The first scope declared inside the current `$`: what it can read besides constants.
     comptime_floor: usize,
+    /// Mistakes passed over so that the rest of the program is still checked.
+    errors: Vec<Error>,
+    /// Names whose declaration was a mistake: using them is not another one.
+    poisoned: HashSet<String>,
 }
 
 type R<T> = Result<T, Error>;
@@ -468,6 +472,8 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         each_floor: 0,
         comptime: false,
         comptime_floor: 0,
+        errors: Vec::new(),
+        poisoned: HashSet::new(),
     };
 
     // Top-level `$` constants are visible inside every function.
@@ -493,7 +499,9 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     ck.scopes.clear();
 
     for f in &mut prog.funcs {
-        ck.func(f)?;
+        if let Err(e) = ck.func(f) {
+            ck.note(e);
+        }
     }
 
     ck.ret = Ty::Unit;
@@ -509,7 +517,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
             Stmt::Let { name, .. } => module_of(name).to_string(),
             _ => String::new(),
         };
-        ck.stmt(s)?;
+        ck.statement(s);
     }
 
     // The copies of generic functions, which may ask for more copies.
@@ -526,13 +534,19 @@ pub fn check(prog: &mut Program) -> R<Checked> {
             .map(|g| format!("{g} = {}", type_name(&bindings[g], &ck.types.records)))
             .collect();
         ck.bindings = bindings;
-        ck.func(&mut f).map_err(|mut e| {
+        let before = ck.errors.len();
+        if let Err(e) = ck.func(&mut f) {
+            ck.note(e);
+        }
+        for e in ck.errors.iter_mut().skip(before) {
             if !e.msg.contains(" (in '") {
                 e.msg = format!("{} (in '{template}' with {})", e.msg, types.join(", "));
             }
-            e
-        })?;
+        }
         made.push(f);
+    }
+    if !ck.errors.is_empty() {
+        return Err(Error::many(std::mem::take(&mut ck.errors)));
     }
     let sigs = std::mem::take(&mut ck.sigs);
     prog.funcs.extend(made);
@@ -579,7 +593,50 @@ fn has_break(body: &[Stmt]) -> bool {
 }
 
 impl Checker<'_> {
+    /// Keep a mistake and go on. One with no words is the echo of an earlier one, and is dropped.
+    fn note(&mut self, e: Error) {
+        if !e.msg.is_empty() && self.errors.len() < crate::MOST_ERRORS {
+            self.errors.push(e);
+        }
+    }
+
+    /// Check one statement; a mistake in it is kept, and what it would have made is marked so that
+    /// the lines that use it are not blamed too.
+    fn statement(&mut self, s: &mut Stmt) {
+        let (scopes, loops, lambdas) = (self.scopes.len(), self.loops, self.lambdas.len());
+        let (each_floor, comptime, comptime_floor) = (self.each_floor, self.comptime, self.comptime_floor);
+        let Err(e) = self.stmt(s) else { return };
+        // Whatever the statement was in the middle of opening stays open no longer.
+        self.scopes.truncate(scopes);
+        self.lambdas.truncate(lambdas);
+        (self.loops, self.each_floor, self.comptime, self.comptime_floor) = (loops, each_floor, comptime, comptime_floor);
+        self.note(e);
+        match s {
+            Stmt::Let { name, ann, .. } => {
+                if self.scopes.last().is_some_and(|sc| sc.iter().any(|v| v.name == *name)) {
+                    return;
+                }
+                // A written type is still good to know, whatever the value was.
+                match ann.as_ref().and_then(|t| self.types.resolve(t, &self.bindings).ok()) {
+                    Some(ty) => self.scopes.last_mut().unwrap().push(Var { name: name.clone(), ty, constant: false, shared: false }),
+                    None => {
+                        self.poisoned.insert(name.clone());
+                    }
+                }
+            }
+            Stmt::Unpack { targets, declare: true, .. } => {
+                for t in targets {
+                    if let ExprKind::Var(n) = &t.kind {
+                        self.poisoned.insert(n.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn func(&mut self, f: &mut Func) -> R<()> {
+        self.poisoned.clear();
         let sig = &self.sigs[&f.name];
         let (params, ret) = (sig.params.clone(), sig.ret.clone());
         self.ret = ret.clone();
@@ -598,6 +655,7 @@ impl Checker<'_> {
         };
         if let Some(want) = want
             && got != want
+            && got != Ty::Never
             && !diverges(&f.body)
         {
             return err_at(
@@ -722,9 +780,15 @@ impl Checker<'_> {
             if i + 1 == n
                 && let Stmt::Expr(e) = s
             {
-                result = self.expr(e, want)?;
+                result = match self.expr(e, want) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        self.note(e);
+                        Ty::Never
+                    }
+                };
             } else {
-                self.stmt(s)?;
+                self.statement(s);
             }
         }
         self.scopes.pop();
@@ -839,6 +903,9 @@ impl Checker<'_> {
         }
         if let ExprKind::Var(name) = &target.kind {
             let Some((depth, var)) = self.lookup(name) else {
+                if self.poisoned.contains(name) {
+                    return Err(Error::new(0, 0, String::new()));
+                }
                 return err(target, format!("'{name}' does not exist; use ':=' to create it"));
             };
             if var.constant {
@@ -1212,6 +1279,7 @@ impl Checker<'_> {
                     None if self.sigs.contains_key(name) || self.templates.contains_key(name) => {
                         return fail(format!("'{name}' is a function; to pass it as a value write 'fn(...) {{ {name}(...) }}'"));
                     }
+                    None if self.poisoned.contains(name) => return Err(Error::new(0, 0, String::new())),
                     None => return fail(format!("'{name}' does not exist")),
                 }
             }
@@ -1500,6 +1568,7 @@ impl Checker<'_> {
                 let got = self.block(body, wanted.as_ref())?;
                 if let Some(w) = &wanted
                     && got != *w
+                    && got != Ty::Never
                     && !diverges(body)
                 {
                     return fail(format!("this closure should give {} but its last line gives {}", self.name_of(w), self.name_of(&got)));
@@ -1707,13 +1776,15 @@ impl Checker<'_> {
             ("min" | "max", [List(a)]) if matches!(**a, Int | Float) => (**a).clone(),
             ("min" | "max", [a @ (Int | Float), b]) if a == b => a.clone(),
             ("abs", [a @ (Int | Float)]) => a.clone(),
-            ("sqrt" | "floor", [Float]) => Float,
+            ("sqrt" | "floor" | "ceil" | "round" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log2" | "log10", [Float]) => Float,
+            ("atan2" | "pow", [Float, Float]) => Float,
+            ("pow", [Int, Int]) => Int,
             ("str", [_]) => Str,
             ("int", [Int | Float | Str | Bool]) => Int,
             ("float", [Int | Float | Str]) => Float,
             ("sort", [List(a)]) if matches!(**a, Int | Float | Str) => Unit,
             ("filter", [List(a), Fn(p, r)]) if p[..] == [(**a).clone()] && **r == Bool => list((**a).clone()),
-            ("sort", [List(a), Fn(p, r)]) if p[..] == [(**a).clone(), (**a).clone()] && **r == Bool => Unit,
+            ("sort", [List(a), Fn(p, r)]) if **a != Bool && p[..] == [(**a).clone(), (**a).clone()] && **r == Bool => Unit,
             ("__chars", [Str]) => list(Str),
             ("__fixed", [Int | Float, Int]) => Str,
             ("__fixed", _) => return fail("only numbers have decimals".into()),
@@ -1748,7 +1819,7 @@ impl Checker<'_> {
             ("__cast_float_rows", [Int]) if self.prelude => List(Box::new(List(Box::new(Float)))),
             ("__callptr3" | "__clone" | "__protect", _) if self.prelude => Int,
             ("__escape", [Int]) if self.prelude => Unit,
-            ("ushr" | "udiv" | "urem" | "umulh" | "mulh", [Int, Int]) => Int,
+            ("ushr" | "udiv" | "urem" | "umulh" | "mulh" | "wadd" | "wsub" | "wmul", [Int, Int]) => Int,
             ("ult" | "ule", [Int, Int]) => Bool,
             ("bits", [Float]) => Int,
             ("frombits", [Int]) => Float,
@@ -1757,7 +1828,7 @@ impl Checker<'_> {
                 if self.lookup(name).is_some() {
                     return fail(format!("'{name}' is a variable, not a function"));
                 }
-                let known = ["print!", "show!", "read!", "write!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
+                let known = ["print!", "show!", "read!", "write!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
                 if known.contains(&name) {
                     return fail(format!("'{name}' does not work with ({})", given.join(", ")));
                 }
@@ -2006,8 +2077,9 @@ fn order_consts(consts: Vec<Stmt>, funcs: &[Func]) -> Vec<Stmt> {
 
 /// Builtins that only read: everything else that makes or changes data is listed by exclusion.
 const SHAREABLE: &[&str] = &[
-    "len", "get", "sum", "min", "max", "abs", "sqrt", "floor", "int", "float", "find", "contains", "ord",
-    "assert", "ushr", "udiv", "urem", "umulh", "mulh", "ult", "ule", "bits", "frombits", "addr",
+    "len", "get", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan",
+    "atan2", "exp", "log", "log2", "log10", "pow", "int", "float", "find", "contains", "ord",
+    "assert", "ushr", "udiv", "urem", "umulh", "mulh", "wadd", "wsub", "wmul", "ult", "ule", "bits", "frombits", "addr",
     "peek8", "peek16", "peek32", "peek64",
 ];
 

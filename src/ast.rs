@@ -218,4 +218,6 @@ pub struct Program {
     pub module_consts: Vec<Stmt>,
     /// Where each imported module starts in the source: first line and path.
     pub sections: Vec<(u32, String)>,
+    /// A translation of machine code: its `+`, `-` and `*` wrap around, as the machine's do.
+    pub wrapping: bool,
 }

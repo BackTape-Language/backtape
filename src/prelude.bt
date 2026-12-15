@@ -118,6 +118,103 @@ fn __list_new_at(cap: int, d: int) -> int {
 
 fn __list_new(cap: int) -> int { __list_new_at(cap, __depth()) }
 
+// Lists of bool keep one byte for each value; the header is the same.
+fn __list_bnew_at(cap: int, d: int) -> int {
+    if cap < 16 { cap = 16 }
+    list := __alloc_at(d, 32)
+    poke64(list, d)
+    poke64(list + 8, 0)
+    poke64(list + 16, cap)
+    poke64(list + 24, __alloc_at(d, cap))
+    list
+}
+
+fn __list_bnew(cap: int) -> int { __list_bnew_at(cap, __depth()) }
+
+fn __list_bsized(n: int) -> int {
+    list := __list_bnew(n)
+    poke64(list + 8, n)
+    list
+}
+
+fn __list_bpush(list: int, value: int) {
+    n := peek64(list + 8)
+    cap := peek64(list + 16)
+    if n == cap {
+        data := __alloc_at(peek64(list), cap * 2)
+        __copy1(data, peek64(list + 24), n)
+        poke64(list + 16, cap * 2)
+        poke64(list + 24, data)
+    }
+    poke8(peek64(list + 24) + n, value)
+    poke64(list + 8, n + 1)
+}
+
+fn __list_bpop(list: int, place: int) -> int {
+    n := peek64(list + 8) - 1
+    if n < 0 { __fail(place, "pop() of an empty list") }
+    poke64(list + 8, n)
+    peek8(peek64(list + 24) + n)
+}
+
+fn __promote_bflat(list: int, d: int) -> int {
+    if peek64(list) <= d { return list }
+    n := peek64(list + 8)
+    out := __list_bnew_at(n, d)
+    __copy1(peek64(out + 24), peek64(list + 24), n)
+    poke64(out + 8, n)
+    out
+}
+
+fn __list_bpart(list: int, from: int, n: int) -> int {
+    out := __list_bnew(n)
+    __copy1(peek64(out + 24), peek64(list + 24) + from, n)
+    poke64(out + 8, n)
+    out
+}
+
+fn __list_bcopy(list: int) -> int { __list_bpart(list, 0, peek64(list + 8)) }
+
+fn __list_bconcat(a: int, b: int) -> int {
+    na := peek64(a + 8)
+    nb := peek64(b + 8)
+    out := __list_bnew(na + nb)
+    __copy1(peek64(out + 24), peek64(a + 24), na)
+    __copy1(peek64(out + 24) + na, peek64(b + 24), nb)
+    poke64(out + 8, na + nb)
+    out
+}
+
+fn __list_bslice(list: int, from: int, to: int, place: int) -> int {
+    __check_slice(from, to, peek64(list + 8), place)
+    __list_bpart(list, from, to - from)
+}
+
+fn __list_bcontains(list: int, v: int) -> int {
+    data := peek64(list + 24)
+    i := 0
+    while i < peek64(list + 8) {
+        if peek8(data + i) == v { return 1 }
+        i += 1
+    }
+    0
+}
+
+// The values of a map are kept a word each; a list of them is made a byte each.
+fn __map_bvalues(m: int) -> int {
+    vl := peek64(m + 24)
+    src := peek64(vl + 24)
+    n := peek64(vl + 8)
+    out := __list_bsized(n)
+    dst := peek64(out + 24)
+    i := 0
+    while i < n {
+        poke8(dst + i, peek64(src + i * 8))
+        i += 1
+    }
+    out
+}
+
 fn __list_sized(n: int) -> int {
     list := __list_new(n)
     poke64(list + 8, n)
@@ -403,18 +500,24 @@ fn __map_copy(m: int, text: int) -> int {
 
 // ---- numbers over lists ----------------------------------------------------------------------
 
-fn __abs(v: int) -> int {
-    if v < 0 { return -v }
+fn __abs(v: int, place: int) -> int {
+    if v < 0 {
+        if place != 0 and v == -9223372036854775807 - 1 { __fail(place, "integer overflow") }
+        return -v
+    }
     v
 }
 
-fn __sum_int(list: int) -> int {
+fn __sum_int(list: int, place: int) -> int {
     data := peek64(list + 24)
     n := peek64(list + 8)
     total := 0
     i := 0
     while i < n {
-        total += peek64(data + i * 8)
+        x := peek64(data + i * 8)
+        next := total + x
+        if place != 0 and (total ^ x) >= 0 and (total ^ next) < 0 { __fail(place, "integer overflow") }
+        total = next
         i += 1
     }
     total
@@ -548,6 +651,18 @@ fn __filter(list: int, keep: int) -> int {
     while i < n {
         x := peek64(peek64(list + 24) + i * 8)
         if __callptr3(peek64(keep + 8), keep, x) != 0 { __list_push(out, x) }
+        i += 1
+    }
+    out
+}
+
+fn __filter_b(list: int, keep: int) -> int {
+    n := peek64(list + 8)
+    out := __list_bnew(0)
+    i := 0
+    while i < n {
+        x := peek8(peek64(list + 24) + i)
+        if __callptr3(peek64(keep + 8), keep, x) != 0 { __list_bpush(out, x) }
         i += 1
     }
     out
@@ -1954,4 +2069,306 @@ os "windows-exe" {
 os "windows-python" {
     fn __os_spawn(f: int, arg: int, slot: int) -> int { __w_thread(0, 16777216, f, arg, 0, 0) }
     fn __args() -> int { __list_new(4) }
+}
+
+// ---- mathematics -----------------------------------------------------------------------------
+// Written in BackTape, not taken from the system's library, so a program gets the same bits on
+// every target, WebAssembly included.
+
+fn __nan() -> float { 0.0 / 0.0 }
+
+fn __inf() -> float { 1.0 / 0.0 }
+
+// 2 to the power n, for n from -1022 to 1023.
+fn __pow2(n: int) -> float { frombits((n + 1023) << 52) }
+
+fn __exp(x: float) -> float {
+    if x != x { return x }
+    if x > 709.782712893384 { return __inf() }
+    if x < -745.1332191019412 { return 0.0 }
+    k := floor(x * 1.4426950408889634 + 0.5)
+    r := x - k * 6.93147180369123816490e-01 - k * 1.90821492927058770002e-10
+    p := 1.0
+    n := 13
+    while n > 0 {
+        p = 1.0 + r * p / float(n)
+        n -= 1
+    }
+    e := int(k)
+    if e > 1000 { return p * __pow2(e - 100) * __pow2(100) }
+    if e < -1000 { return p * __pow2(e + 200) * __pow2(-200) }
+    p * __pow2(e)
+}
+
+// The natural logarithm; mode 1 gives the logarithm to base 2 and mode 2 the one to base 10.
+fn __log(x: float, mode: int) -> float {
+    if x != x { return x }
+    if x < 0.0 { return __nan() }
+    if x == 0.0 { return -__inf() }
+    if x == __inf() { return x }
+    e := 0
+    if x < 2.2250738585072014e-308 {
+        x = x * 18014398509481984.0
+        e = -54
+    }
+    b := bits(x)
+    e += ushr(b, 52) - 1023
+    m := frombits((b & 4503599627370495) | 4607182418800017408)
+    if m > 1.4142135623730951 {
+        m = m * 0.5
+        e += 1
+    }
+    s := (m - 1.0) / (m + 1.0)
+    z := s * s
+    p := 1.0 / 23.0
+    n := 10
+    while n >= 0 {
+        p = 1.0 / float(2 * n + 1) + z * p
+        n -= 1
+    }
+    l := 2.0 * s * p
+    ef := float(e)
+    if mode == 1 { return ef + l * 1.4426950408889634 }
+    if mode == 2 {
+        // Powers of ten come out exact.
+        r := (ef * 0.6931471805599453 + l) * 0.4342944819032518
+        n = int(floor(r + 0.5))
+        if n >= 0 and n <= 22 and __pow_float_int(10.0, n) == x { return float(n) }
+        return r
+    }
+    ef * 6.93147180369123816490e-01 + (ef * 1.90821492927058770002e-10 + l)
+}
+
+fn __pow_float_int(x: float, n: int) -> float {
+    r := 1.0
+    while n > 0 {
+        if n & 1 == 1 { r = r * x }
+        n = n >> 1
+        if n > 0 { x = x * x }
+    }
+    r
+}
+
+// The number of quarter turns nearest to x, as a float.
+fn __turns(x: float) -> float { floor(x * 0.6366197723675814 + 0.5) }
+
+// What is left of x after kf quarter turns, between -pi/4 and pi/4. A quarter turn is carried in
+// three doubles and the products with kf are kept whole, so this is good to the last digits for
+// |x| up to 1e15 (kf is then still exact).
+fn __reduce(x: float, kf: float) -> float {
+    p1 := kf * 1.5707963267948966
+    e1 := __two_prod_tail(kf, 1.5707963267948966, p1)
+    s := x - p1
+    p2 := kf * 6.123233995736766e-17
+    e2 := __two_prod_tail(kf, 6.123233995736766e-17, p2)
+    r := ((s - e1) - p2) - e2
+    r - kf * -1.4973849048591698e-33
+}
+
+fn __sin_kernel(r: float) -> float {
+    z := r * r
+    p := 1.0
+    k := 10
+    while k > 0 {
+        p = 1.0 - z / float(2 * k * (2 * k + 1)) * p
+        k -= 1
+    }
+    r * p
+}
+
+fn __cos_kernel(r: float) -> float {
+    z := r * r
+    p := 1.0
+    k := 10
+    while k > 0 {
+        p = 1.0 - z / float((2 * k - 1) * 2 * k) * p
+        k -= 1
+    }
+    p
+}
+
+fn __sin(x: float) -> float {
+    if x != x or abs(x) >= 1.0e15 { return __nan() }
+    kf := __turns(x)
+    r := __reduce(x, kf)
+    q := int(kf) & 3
+    if q == 0 { return __sin_kernel(r) }
+    if q == 1 { return __cos_kernel(r) }
+    if q == 2 { return -__sin_kernel(r) }
+    -__cos_kernel(r)
+}
+
+fn __cos(x: float) -> float {
+    if x != x or abs(x) >= 1.0e15 { return __nan() }
+    kf := __turns(x)
+    r := __reduce(x, kf)
+    q := int(kf) & 3
+    if q == 0 { return __cos_kernel(r) }
+    if q == 1 { return -__sin_kernel(r) }
+    if q == 2 { return -__cos_kernel(r) }
+    __sin_kernel(r)
+}
+
+fn __tan(x: float) -> float {
+    if x != x or abs(x) >= 1.0e15 { return __nan() }
+    kf := __turns(x)
+    r := __reduce(x, kf)
+    q := int(kf) & 1
+    if q == 0 { return __sin_kernel(r) / __cos_kernel(r) }
+    -__cos_kernel(r) / __sin_kernel(r)
+}
+
+fn __atan(x: float) -> float {
+    if x != x { return x }
+    a := abs(x)
+    if a == __inf() { return if x < 0.0 { -1.5707963267948966 } else { 1.5707963267948966 } }
+    flip := a > 1.0
+    if flip { a = 1.0 / a }
+    // Halving the angle twice leaves a small number for the series.
+    a = a / (1.0 + sqrt(1.0 + a * a))
+    a = a / (1.0 + sqrt(1.0 + a * a))
+    z := -(a * a)
+    p := 1.0 / 31.0
+    k := 14
+    while k >= 0 {
+        p = 1.0 / float(2 * k + 1) + z * p
+        k -= 1
+    }
+    t := 4.0 * a * p
+    if flip { t = 1.5707963267948966 - t }
+    if x < 0.0 { return -t }
+    t
+}
+
+fn __atan2(y: float, x: float) -> float {
+    if x != x or y != y { return __nan() }
+    if x > 0.0 { return __atan(y / x) }
+    if x < 0.0 {
+        if y >= 0.0 { return __atan(y / x) + 3.141592653589793 }
+        return __atan(y / x) - 3.141592653589793
+    }
+    if y > 0.0 { return 1.5707963267948966 }
+    if y < 0.0 { return -1.5707963267948966 }
+    0.0
+}
+
+fn __asin(x: float) -> float {
+    if x != x or x > 1.0 or x < -1.0 { return __nan() }
+    __atan2(x, sqrt((1.0 - x) * (1.0 + x)))
+}
+
+fn __acos(x: float) -> float {
+    if x != x or x > 1.0 or x < -1.0 { return __nan() }
+    __atan2(sqrt((1.0 - x) * (1.0 + x)), x)
+}
+
+fn __ceil(x: float) -> float { -floor(-x) }
+
+// Halves round away from zero.
+fn __round(x: float) -> float {
+    a := abs(x)
+    f := floor(a)
+    if a - f >= 0.5 { f += 1.0 }
+    if x < 0.0 { return -f }
+    f
+}
+
+fn __pow(x: float, y: float) -> float {
+    if y == 0.0 or x == 1.0 { return 1.0 }
+    if x != x or y != y { return __nan() }
+    if y == 1.0 { return x }
+    if y == 2.0 { return x * x }
+    if y == 0.5 and x >= 0.0 { return sqrt(x) }
+    if y == -1.0 { return 1.0 / x }
+    whole := floor(y) == y
+    odd := false
+    if whole and abs(y) < 9007199254740992.0 { odd = int(y) & 1 == 1 }
+    if x == 0.0 {
+        if y > 0.0 { return 0.0 }
+        return __inf()
+    }
+    if x < 0.0 and not whole { return __nan() }
+    if whole and abs(y) <= 32.0 {
+        r := __pow_float_int(abs(x), int(abs(y)))
+        if y < 0.0 { r = 1.0 / r }
+        if x < 0.0 and odd { return -r }
+        return r
+    }
+    r := __pow_general(abs(x), y)
+    if x < 0.0 and odd { return -r }
+    r
+}
+
+// x to the power y for positive x, with the logarithm carried in two doubles so that the product
+// with y does not lose the bits that make the answer exact.
+fn __pow_general(x: float, y: float) -> float {
+    e := 0
+    if x < 2.2250738585072014e-308 {
+        x = x * 18014398509481984.0
+        e = -54
+    }
+    b := bits(x)
+    e += ushr(b, 52) - 1023
+    m := frombits((b & 4503599627370495) | 4607182418800017408)
+    if m > 1.4142135623730951 {
+        m = m * 0.5
+        e += 1
+    }
+    // s = (m - 1) / (m + 1), to twice the precision
+    top := m - 1.0
+    d := m + 1.0
+    db := d - m
+    dt := (m - (d - db)) + (1.0 - db)
+    sh := top / d
+    ph := d * sh
+    pl := __two_prod_tail(d, sh, ph)
+    sl := (((top - ph) - pl) - sh * dt) / d
+    z := sh * sh
+    q := 1.0 / 23.0
+    n := 10
+    while n >= 1 {
+        q = 1.0 / float(2 * n + 1) + z * q
+        n -= 1
+    }
+    ef := float(e)
+    a1 := ef * 6.93147180369123816490e-01
+    a2 := 2.0 * sh
+    h := a1 + a2
+    hb := h - a1
+    ht := (a1 - (h - hb)) + (a2 - hb)
+    lo := ht + (ef * 1.90821492927058770002e-10 + 2.0 * sl + 2.0 * sh * z * q)
+    h2 := h + lo
+    l2 := lo - (h2 - h)
+    p := h2 * y
+    pe := __two_prod_tail(h2, y, p) + l2 * y
+    __exp(p) * (1.0 + pe)
+}
+
+// What the rounded product p of a and b left out.
+fn __two_prod_tail(a: float, b: float, p: float) -> float {
+    ca := 134217729.0 * a
+    ah := ca - (ca - a)
+    al := a - ah
+    cb := 134217729.0 * b
+    bh := cb - (cb - b)
+    bl := b - bh
+    ((ah * bh - p) + ah * bl + al * bh) + al * bl
+}
+
+// Whole numbers: the product must fit, unless this code wraps on purpose (place 0).
+fn __pow_int(x: int, n: int, place: int, wrap: int) -> int {
+    if n < 0 { __fail(place, "negative exponent (use floats for fractions)") }
+    r := 1
+    while n > 0 {
+        if n & 1 == 1 {
+            if wrap == 0 and (mulh(r, x) != (if r * x < 0 { -1 } else { 0 })) { __fail(place, "integer overflow") }
+            r = r * x
+        }
+        n = n >> 1
+        if n > 0 {
+            if wrap == 0 and (mulh(x, x) != (if x * x < 0 { -1 } else { 0 })) { __fail(place, "integer overflow") }
+            x = x * x
+        }
+    }
+    r
 }
