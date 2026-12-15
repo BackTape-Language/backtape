@@ -24,6 +24,7 @@ jobs:
       - run: cargo test --release
         env:
           BT_REQUIRE_PYTHON: "1"
+          BT_REQUIRE_CC: "1"
       - name: Random programs, interpreter against compiled and translated
         shell: bash
         run: |

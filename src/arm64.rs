@@ -50,6 +50,8 @@ struct Asm {
     addresses: Vec<(usize, usize)>,
     /// For each import: which arguments are floats, and whether the result is.
     floats: Vec<(u32, bool)>,
+    /// The same for the function being written, when C calls it with floats.
+    own: (u32, bool),
 }
 
 /// How a pending branch inside a function is encoded.
@@ -644,12 +646,18 @@ impl Asm {
         if frame.size & 0xFFF != 0 {
             self.put(0xD10003FF | (frame.size & 0xFFF) << 10);
         }
-        for p in 0..func.params {
-            if p < 8 {
-                self.done(&frame, p, p as u8);
-            } else {
-                self.mem(true, 8, T0, 29, 16 + (p as i64 - 8) * 8);
-                self.done(&frame, p, T0);
+        // Argument registers are never allocated, so they can be taken in any order.
+        for (p, place) in places(func.params as usize, self.own.0, 8, 8, false).into_iter().enumerate() {
+            match place {
+                Place::Int(k) => self.done(&frame, p as V, k as u8),
+                Place::Float(k) => {
+                    self.fmov_from(T0, k as u8);
+                    self.done(&frame, p as V, T0);
+                }
+                Place::Stack(k) => {
+                    self.mem(true, 8, T0, 29, 16 + k as i64 * 8);
+                    self.done(&frame, p as V, T0);
+                }
             }
         }
 
@@ -717,6 +725,9 @@ impl Asm {
                 }
                 Term::Ret(v) => {
                     self.into(&frame, *v, 0);
+                    if self.own.1 {
+                        self.fmov_to(0, 0);
+                    }
                     self.epilogue(&frame);
                 }
                 Term::Trap => self.put(0xD4200000), // brk
@@ -763,7 +774,7 @@ impl Asm {
 }
 
 pub fn generate(module: &Module, target: Target) -> Code {
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module) };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default() };
     // Entry: record the arguments, then run main, which never returns. A library has none.
     if module.exports.is_empty() {
         if target == Target::LinuxArm {
@@ -790,6 +801,8 @@ pub fn generate(module: &Module, target: Target) -> Code {
             asm.guard(overflow);
         }
         let mut f = f.clone();
+        let id = starts.len() - 1;
+        asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();
         asm.function(&mut f);
     }
     for (at, func) in std::mem::take(&mut asm.jumps) {

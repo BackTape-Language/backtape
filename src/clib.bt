@@ -1,0 +1,206 @@
+// The C side of a library build, written in BackTape.
+//
+// A library's state lives at __global(24576), in words:
+//   2 stack low   3 stack top   4 error (0 none, 1 error, 2 exit)   5 error text, or exit code
+//   6 where an error escapes to   7 result of the call   8..39 the area it escapes to
+//   40 started    41 table of error messages            50..57 the lock
+//   100..131 the values of the call                      200.. error text (written by __fail)
+//
+// One call runs at a time. It runs on the library's own stack, so a deep recursion is an error
+// and not a crash of the host, and a failure escapes back to the call, which reports it.
+
+// Zeroed memory is an unlocked lock in all three of these.
+os "macos" {
+    extern "libSystem" "_os_unfair_lock_lock" fn __lib_os_lock(l: int)
+    extern "libSystem" "_os_unfair_lock_unlock" fn __lib_os_unlock(l: int)
+    extern "libSystem" "_pthread_self" fn __lib_thread() -> int
+    extern "libSystem" "_malloc" fn __lib_malloc(n: int) -> int
+    extern "libSystem" "_free" fn __lib_release(p: int)
+    fn __lib_me() -> int { __lib_thread() }
+}
+os "linux-x64" "linux-arm64" {
+    extern "libpthread" "pthread_mutex_lock" fn __lib_os_lock(l: int)
+    extern "libpthread" "pthread_mutex_unlock" fn __lib_os_unlock(l: int)
+    extern "libpthread" "pthread_self" fn __lib_thread() -> int
+    extern "libc" "malloc" fn __lib_malloc(n: int) -> int
+    extern "libc" "free" fn __lib_release(p: int)
+    fn __lib_me() -> int { __lib_thread() }
+}
+os "windows" {
+    extern "kernel32" "AcquireSRWLockExclusive" fn __lib_os_lock(l: int)
+    extern "kernel32" "ReleaseSRWLockExclusive" fn __lib_os_unlock(l: int)
+    extern "kernel32" "GetCurrentThreadId" fn __lib_thread() -> int
+    extern "kernel32" "GetProcessHeap" fn __lib_heap() -> int
+    extern "kernel32" "HeapAlloc" fn __lib_heap_alloc(heap: int, flags: int, n: int) -> int
+    extern "kernel32" "HeapFree" fn __lib_heap_free(heap: int, flags: int, p: int) -> int
+    fn __lib_me() -> int { __lib_thread() & 4294967295 }
+    fn __lib_malloc(n: int) -> int { __lib_heap_alloc(__lib_heap(), 0, n) }
+    fn __lib_release(p: int) {
+        if p != 0 { __lib_heap_free(__lib_heap(), 0, p) }
+    }
+}
+
+fn __lib_slot(i: int) -> int { __global(24576 + i) }
+fn __lib_get(i: int) -> int { peek64(__lib_slot(i)) }
+fn __lib_set(i: int, v: int) { poke64(__lib_slot(i), v) }
+
+fn __lib_lock() { __lib_os_lock(__lib_slot(50)) }
+fn __lib_unlock() { __lib_os_unlock(__lib_slot(50)) }
+
+// ---- each thread's last error ----------------------------------------------------------------
+
+// 64 entries of 512 bytes: the thread (0 for a free entry), then its message.
+fn __lib_find(thread: int) -> int {
+    i := 0
+    while i < 64 {
+        entry := __lib_get(41) + 512 * i
+        if peek64(entry) == thread { return entry }
+        i += 1
+    }
+    0
+}
+
+fn __lib_forget() {
+    entry := __lib_find(__lib_me())
+    if entry != 0 { poke64(entry, 0) }
+}
+
+fn __lib_remember(text: int, n: int) {
+    me := __lib_me()
+    entry := __lib_find(me)
+    if entry == 0 { entry = __lib_find(0) }
+    // More than 64 threads with errors they have not moved on from: one of them loses its message.
+    if entry == 0 { entry = __lib_get(41) + 512 * urem(ushr(me, 4), 64) }
+    poke64(entry, me)
+    if n > 503 { n = 503 }
+    __copy1(entry + 8, text, n)
+    poke8(entry + 8 + n, 0)
+}
+
+fn __lib_failed() {
+    if __lib_get(4) == 2 {
+        __enter()
+        digits := __str_int(__lib_get(5))
+        buffer := __global(24576 + 200)
+        __copy1(buffer, addr("exit ") + 16, 5)
+        __copy1(buffer + 5, digits + 16, peek64(digits + 8))
+        __lib_remember(buffer, 5 + peek64(digits + 8))
+        __leave()
+        return
+    }
+    text := __lib_get(5)
+    n := 0
+    while peek8(text + n) != 0 { n += 1 }
+    __lib_remember(text, n)
+}
+
+// ---- running ---------------------------------------------------------------------------------
+
+// Runs `func(0)` on the library's stack. True when it came back the ordinary way.
+fn __lib_run(func: int) -> bool {
+    start := __depth()
+    __lib_set(4, 0)
+    __lib_set(6, __lib_slot(8))
+    poke64(__global(10), __lib_get(2) + 1048576)
+    failed := __protect(func, 0, __lib_get(3), __lib_slot(8))
+    poke64(__global(10), 0)
+    __lib_set(6, 0)
+    while __depth() > start { __leave() }
+    if failed != 0 { __lib_failed() }
+    __flush()
+    failed == 0
+}
+
+fn __lib_top(arg: int) -> int {
+    __top_level()
+    0
+}
+
+// The first call sets the runtime up and builds the `$` constants.
+fn __lib_ready() -> bool {
+    if __lib_get(40) != 0 { return true }
+    __rt_init()
+    if __lib_get(41) == 0 {
+        table := __os_alloc(512 * 64)
+        if table == 0 { return false }
+        __lib_set(41, table)
+    }
+    if __lib_get(2) == 0 {
+        size := __lib_stack_size()
+        low := __os_alloc(size)
+        if low == 0 { return false }
+        __lib_set(2, low)
+        __lib_set(3, (low + size) & ~15)
+    }
+    if not __lib_run(__funcptr("__lib_top")) { return false }
+    __lib_set(40, 1)
+    true
+}
+
+fn __lib_last_error() -> int {
+    __lib_lock()
+    r := 0
+    if __lib_get(41) != 0 {
+        entry := __lib_find(__lib_me())
+        if entry != 0 { r = entry + 8 }
+    }
+    __lib_unlock()
+    r
+}
+
+// ---- values in and out -----------------------------------------------------------------------
+
+// A str from the caller's zero-ended UTF-8.
+fn __lib_str(text: int) -> int {
+    if text == 0 { __die("a str value is NULL") }
+    n := 0
+    while peek8(text + n) != 0 { n += 1 }
+    __str_from(text, n)
+}
+
+// A list over the caller's own numbers, so that writing to it writes to theirs.
+fn __lib_over(data: int, n: int) -> int {
+    if n < 0 { __die("a length cannot be negative") }
+    if n == 0 { return __list_new(0) }
+    if data == 0 { __die("an array is NULL") }
+    list := __alloc(32)
+    poke64(list, __depth())
+    poke64(list + 8, n)
+    poke64(list + 16, n)
+    poke64(list + 24, data)
+    list
+}
+
+// What is handed back outlives the call: the caller frees it.
+fn __lib_block(n: int) -> int {
+    p := __lib_malloc(n)
+    if p == 0 { __die("out of memory") }
+    p
+}
+
+fn __lib_give_str(s: int) -> int {
+    n := peek64(s + 8)
+    p := __lib_block(n + 1)
+    __copy1(p, s + 16, n)
+    poke8(p + n, 0)
+    p
+}
+
+fn __lib_give_list(list: int, count: int) -> int {
+    n := peek64(list + 8)
+    data := peek64(list + 24)
+    p := __lib_block(if n == 0 { 8 } else { 8 * n })
+    i := 0
+    while i < n {
+        poke64(p + 8 * i, peek64(data + 8 * i))
+        i += 1
+    }
+    if count != 0 { poke64(count, n) }
+    p
+}
+
+fn __worker_bail() { }
+fn __job_size() -> int { 56 }
+fn __par_begin(jobs: int, threads: int) { }
+fn __par_end(jobs: int, threads: int) { }
+fn __thread_entry(job: int) -> int { __slices(job) }

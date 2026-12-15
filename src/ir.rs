@@ -221,6 +221,9 @@ pub struct Import {
 pub struct Module {
     /// C symbols a shared library offers, with the function behind each.
     pub exports: Vec<(String, usize)>,
+    /// For each export of a C library: which values arrive as floats, and whether one goes back.
+    /// Empty when all are whole numbers.
+    pub floats: Vec<(u32, bool)>,
     pub funcs: Vec<Func>,
     pub imports: Vec<Import>,
     pub data: Vec<u8>,

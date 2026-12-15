@@ -12,6 +12,7 @@ use std::path::Path;
 
 const PRELUDE: &str = include_str!("prelude.bt");
 const PYGLUE: &str = include_str!("pyglue.bt");
+const CGLUE: &str = include_str!("clib.bt");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
@@ -113,14 +114,47 @@ pub fn compile_module(source: &str, file: &Path, target: Target, name: &str) -> 
     // The first pass only finds what the program exports and what types those have.
     let (first, checked) = front(source, target)?;
     let glue = crate::python::glue(name, &crate::python::exports(&first, &checked)?, crate::native::stack_budget(target));
+    let (prog, checked) = hosted(source, target, PYGLUE, &glue, "Python glue")?;
+    let exports = [(format!("PyInit_{name}"), "__py_init".to_string())];
+    finish(source, file, prog, checked, Some(&exports))
+}
+
+/// The runtime, a host's glue, then the program.
+fn hosted(source: &str, target: Target, fixed: &str, glue: &str, what: &str) -> Result<(Program, Checked), Error> {
     let mut prog = Program::default();
     let tags = target.module_tags();
     parse(PRELUDE, &mut prog, true, &tags).map_err(|e| e.within("prelude"))?;
-    parse(PYGLUE, &mut prog, true, &tags).map_err(|e| e.within("Python glue"))?;
-    parse(&glue, &mut prog, true, &tags).map_err(|e| e.within("Python glue"))?;
+    parse(fixed, &mut prog, true, &tags).map_err(|e| e.within(what))?;
+    parse(glue, &mut prog, true, &tags).map_err(|e| e.within(what))?;
     parse(source, &mut prog, false, &tags)?;
     let checked = check(&mut prog)?;
-    finish(source, file, prog, checked, Some(name))
+    Ok((prog, checked))
+}
+
+/// A C library: the module and its header.
+pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Result<(Module, String), Error> {
+    let (first, checked) = front(source, target)?;
+    let exports = crate::clib::exports(name, &first, &checked)?;
+    // Nothing would run top-level code at a moment the caller could rely on.
+    let constant = |s: &&Stmt| matches!(s, Stmt::Let { name, .. } if checked.consts.iter().any(|c| c.0 == *name));
+    if let Some(s) = first.main.iter().find(|s| !constant(s)) {
+        let line = match s {
+            Stmt::Let { line, .. } | Stmt::Assign { line, .. } | Stmt::Unpack { line, .. } => *line,
+            Stmt::Break(line) | Stmt::Continue(line) | Stmt::Return(_, line) => *line,
+            Stmt::Expr(e) | Stmt::While { cond: e, .. } => e.line,
+            Stmt::For { body, .. } => body.first().map_or(1, |s| if let Stmt::Expr(e) = s { e.line } else { 1 }),
+        };
+        return Err(Error::new(line, 1, "a library only defines things: move this into a function".into()));
+    }
+    let glue = crate::clib::glue(&exports, crate::native::stack_budget(target));
+    let (prog, checked) = hosted(source, target, CGLUE, &glue, "library glue")?;
+    let mut offered: Vec<(String, String)> =
+        exports.iter().enumerate().map(|(i, e)| (e.symbol.clone(), format!("__lib_w{i}"))).collect();
+    offered.push((format!("{name}_error"), format!("__lib_w{}", exports.len())));
+    offered.push((format!("{name}_free"), format!("__lib_w{}", exports.len() + 1)));
+    let mut module = finish(source, file, prog, checked, Some(&offered))?;
+    module.floats = exports.iter().map(|e| e.floats()).collect();
+    Ok((module, crate::clib::header(name, &exports)))
 }
 
 pub fn compile(source: &str, file: &Path, target: Target) -> Result<Module, Error> {
@@ -128,7 +162,13 @@ pub fn compile(source: &str, file: &Path, target: Target) -> Result<Module, Erro
     finish(source, file, prog, checked, None)
 }
 
-fn finish(source: &str, file: &Path, mut prog: Program, checked: Checked, library: Option<&str>) -> Result<Module, Error> {
+fn finish(
+    source: &str,
+    file: &Path,
+    mut prog: Program,
+    checked: Checked,
+    library: Option<&[(String, String)]>,
+) -> Result<Module, Error> {
     let name = file.file_name().map_or_else(|| "main.bt".into(), |n| n.to_string_lossy().into_owned());
     let dir = file.parent().unwrap_or_else(|| Path::new(""));
     let values = evaluate_comptime(source, &name, dir)?;
@@ -143,7 +183,7 @@ fn finish(source: &str, file: &Path, mut prog: Program, checked: Checked, librar
         })?;
     }
     let mut module = match library {
-        Some(library) => Lowerer::library(&prog, &checked, &prog.main, &name, library)?,
+        Some(exports) => Lowerer::library(&prog, &checked, &prog.main, &name, exports)?,
         None => Lowerer::run(&prog, &checked, &prog.main, &name, false)?,
     };
     opt::optimize(&mut module);

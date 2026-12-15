@@ -4,6 +4,7 @@ mod arm64;
 mod ast;
 mod btb;
 mod check;
+mod clib;
 mod compile;
 mod decompile;
 mod elf;
@@ -79,6 +80,7 @@ const HELP: &str = "BackTape
       --polyglot             one script that runs on macOS, Linux and Windows
       --strip                leave the source out of the output
       --python               a Python module of the functions marked 'export fn'
+      --lib [--mirror]       a C library of them, with its header; --mirror puts the source inside
   bt check FILE              report mistakes without building
   bt decompile PROGRAM       turn an executable or .btb back into BackTape
       -o NAME.bt             where to write it
@@ -135,6 +137,58 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
         Target::WindowsX64 => Ok(pe::write_library(&mut code, &module, fixup)),
         other => Err(format!("Python modules are not built for {} yet", other.name())),
     }
+}
+
+/// A C library for `target` and its header. `mirror` tucks the source inside.
+fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, mirror: bool) -> Result<(Vec<u8>, String), String> {
+    let (mut module, header) = compile::compile_clib(source, path, target, name)
+        .map_err(|e| e.show(&path.display().to_string(), source))?;
+    if mirror {
+        module.data.extend(btb::embed(source));
+    }
+    let arm = matches!(target, Target::MacArm | Target::LinuxArm);
+    let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
+    let fixup = if arm { arm64::relocate } else { x64::relocate };
+    let bytes = match target {
+        Target::MacArm | Target::MacX64 => macho::write_dylib(&mut code, &module, arm, fixup, file),
+        Target::LinuxX64 | Target::LinuxArm => elf::write_shared(&mut code, &module, arm, fixup, file),
+        Target::WindowsX64 => pe::write_dll(&mut code, &module, fixup, file),
+        other => return Err(format!("libraries are not built for {} yet", other.name())),
+    };
+    Ok((bytes, header))
+}
+
+/// `bt build --lib`: the library, `NAME.h` beside it, and for Windows `NAME.def`.
+fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Target, mirror: bool) -> Result<i32, String> {
+    let extension = match target {
+        Target::WindowsX64 => "dll",
+        Target::MacArm | Target::MacX64 => "dylib",
+        _ => "so",
+    };
+    let prefix = if target == Target::WindowsX64 { "" } else { "lib" };
+    // `-o dir/demo` and `-o dir/libdemo.so` both make the library called demo.
+    let base = out.clone().unwrap_or_else(|| input.to_path_buf());
+    let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let spelled = out.as_ref().filter(|o| o.extension().is_some());
+    let name = if spelled.is_some() { stem.strip_prefix(prefix).unwrap_or(&stem).to_string() } else { stem };
+    clib::check_name(&name)?;
+    let file = spelled.cloned().unwrap_or_else(|| base.with_file_name(format!("{prefix}{name}.{extension}")));
+    let file_name = file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let (bytes, header) = c_library(source, input, target, &name, &file_name, mirror)?;
+    let beside = |extension: &str| file.with_file_name(format!("{name}.{extension}"));
+    let names = clib::names(&header);
+    let mut files = vec![(file.clone(), bytes), (beside("h"), header.into_bytes())];
+    if target == Target::WindowsX64 {
+        // For Microsoft's linker: 'lib /def:NAME.def /machine:x64' makes the import library.
+        files.push((beside("def"), format!("LIBRARY {name}\nEXPORTS\n{names}").into_bytes()));
+    }
+    if files.iter().any(|(f, _)| f == input) {
+        return Err("the output would overwrite the source".into());
+    }
+    for (path, bytes) in &files {
+        write_executable(path, bytes)?;
+    }
+    Ok(0)
 }
 
 /// A native program. `keep_source` tucks the source inside, for exact decompilation.
@@ -225,9 +279,10 @@ fn run(path: &str, args: &[String], interpreted: bool) -> Result<i32, String> {
 }
 
 fn build(args: &[String]) -> Result<i32, String> {
-    let usage = "usage: bt build FILE [-o NAME] [--target T] [--btb] [--polyglot] [--strip]";
+    let usage = "usage: bt build FILE [-o NAME] [--target T] [--btb] [--polyglot] [--strip] [--python] [--lib [--mirror]]";
     let (mut input, mut out, mut target) = (None, None, None);
     let (mut portable, mut polyglot_file, mut keep, mut python_file) = (false, false, true, false);
+    let (mut library, mut mirror) = (false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -239,6 +294,8 @@ fn build(args: &[String]) -> Result<i32, String> {
             "--btb" => portable = true,
             "--polyglot" => polyglot_file = true,
             "--python" => python_file = true,
+            "--lib" => library = true,
+            "--mirror" => mirror = true,
             "--strip" => keep = false,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n{usage}")),
             file if input.is_none() => input = Some(PathBuf::from(file)),
@@ -248,6 +305,16 @@ fn build(args: &[String]) -> Result<i32, String> {
     let input = input.ok_or(usage)?;
     let source = read_source(&input)?;
     portable |= out.as_ref().is_some_and(|o| o.extension().is_some_and(|e| e == "btb"));
+    if mirror && !library {
+        return Err("--mirror goes with --lib: programs carry their source unless you --strip it".into());
+    }
+    if library {
+        if portable || polyglot_file || python_file {
+            return Err("--lib cannot be combined with --btb, --polyglot or --python".into());
+        }
+        let target = target.or_else(Target::host).ok_or("no code generator for this computer: give --target")?;
+        return build_library(&source, &input, out, target, mirror);
+    }
     let default = |extension: &str| {
         let p = input.with_extension(extension);
         // Never write over the source.

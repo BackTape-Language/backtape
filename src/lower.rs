@@ -131,6 +131,7 @@ pub struct Lowerer<'a> {
     /// In a Python module: functions that can reach recursion. An `each` whose body calls one runs
     /// on the calling thread, where the module's stack guard watches it.
     serial: HashSet<String>,
+    clib: bool,
     library: bool,
 }
 
@@ -158,10 +159,10 @@ impl<'a> Lowerer<'a> {
         Self::build(prog, checked, main, file, comptime, None)
     }
 
-    /// A shared library: no entry point, and `PyInit_<name>` (from the runtime's `__py_init`) is
-    /// offered to the loader. The program's own top-level code is reached with `__top_level()`.
-    pub fn library(prog: &'a Program, checked: &'a Checked, main: &[Stmt], file: &str, name: &str) -> R<Module> {
-        Self::build(prog, checked, main, file, false, Some(name))
+    /// A shared library: no entry point. `exports` are the names offered to the loader and the
+    /// functions behind them. The program's own top-level code is reached with `__top_level()`.
+    pub fn library(prog: &'a Program, checked: &'a Checked, main: &[Stmt], file: &str, exports: &[(String, String)]) -> R<Module> {
+        Self::build(prog, checked, main, file, false, Some(exports))
     }
 
     fn build(
@@ -170,7 +171,7 @@ impl<'a> Lowerer<'a> {
         main: &[Stmt],
         file: &str,
         comptime: bool,
-        library: Option<&str>,
+        library: Option<&[(String, String)]>,
     ) -> R<Module> {
         let mut lw = Lowerer {
             prog,
@@ -186,6 +187,7 @@ impl<'a> Lowerer<'a> {
             file: file.to_string(),
             serial: if library.is_some() { recursive(prog) } else { HashSet::new() },
             library: library.is_some(),
+            clib: library.is_some_and(|x| !x[0].0.starts_with("PyInit_")),
         };
         lw.module.imports =
             prog
@@ -217,10 +219,12 @@ impl<'a> Lowerer<'a> {
         for s in main.iter().filter(|s| !is_const(s)) {
             lw.stmt(&mut cx, s)?;
         }
-        if let Some(name) = library {
+        if let Some(exports) = library {
             cx.leave_flow(Term::Ret(Op::C(0)));
-            let init = lw.func_id("__py_init")?;
-            lw.module.exports.push((format!("PyInit_{name}"), init));
+            for (symbol, func) in exports {
+                let id = lw.func_id(func)?;
+                lw.module.exports.push((symbol.clone(), id));
+            }
             lw.module.overflow = Some(lw.func_id("__stack_overflow")?);
         } else if !comptime {
             lw.call(&mut cx, "__rt_exit", vec![Op::C(0)], false)?;
@@ -1666,7 +1670,9 @@ impl<'a> Lowerer<'a> {
                 (Op::C(0), Some(l), n)
             }
         };
-        let parallel = filter.is_none()
+        // A C library starts no threads of its own.
+        let parallel = !self.clib
+            && filter.is_none()
             && !out_elem.is_heap()
             && !expr_unshareable(body, &self.users, &self.checked.unshareable);
         if parallel {
