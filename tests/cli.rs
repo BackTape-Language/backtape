@@ -419,3 +419,11 @@ fn extern_floats_reach_c() {
     assert_eq!(ok(run(&dir, BT, &["run", "back.bt"])), "1024.0 12.0 2.5\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A file saved with Windows line endings still gets the wrapping pragma.
+#[test]
+fn the_wrapping_pragma_survives_windows_line_endings() {
+    let dir = scratch("crlf");
+    std::fs::write(dir.join("w.bt"), "// bt: wrapping\r\nx := 9223372036854775807\r\nprint! x + 1\r\n").unwrap();
+    assert_eq!(ok(run(&dir, BT, &["run", "w.bt"])).trim(), "-9223372036854775808");
+}

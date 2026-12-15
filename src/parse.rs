@@ -22,7 +22,7 @@ pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Resul
         return p.items(prog, os, false);
     }
     let mut errors = Vec::new();
-    prog.wrapping |= src.starts_with("// Translated from ") || src.starts_with("// Decompiled from ") || src.starts_with("// bt: wrapping\n");
+    prog.wrapping |= src.starts_with("// Translated from ") || src.starts_with("// Decompiled from ") || src.lines().next().is_some_and(|l| l.trim_end() == "// bt: wrapping");
     for section in modules::split(src) {
         let toks = lex(section.text, section.line, 1)?;
         ours(&toks)?;
