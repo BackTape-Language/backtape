@@ -145,6 +145,7 @@ impl Lexer {
     }
 
     fn number(&mut self) -> Result<Tok, Error> {
+        let start = self.pos;
         let mut s = String::new();
         if self.peek() == Some('0') && matches!(self.peek_at(1), Some('x' | 'b')) {
             self.bump();
@@ -177,9 +178,10 @@ impl Lexer {
         if float {
             s.parse().map(Tok::Float).map_err(|_| self.err("bad number"))
         } else {
-            // 9223372036854775808 only makes sense after a minus; let it wrap.
+            // 9223372036854775808 only fits as the smallest int, after a minus.
             let v: u64 = s.parse().map_err(|_| self.err("number too large"))?;
-            if v > 1 << 63 {
+            let negated = self.chars[..start].iter().rev().find(|c| !matches!(c, ' ' | '\t')) == Some(&'-');
+            if v > 1 << 63 || (v == 1 << 63 && !negated) {
                 return Err(self.err("number too large"));
             }
             Ok(Tok::Int(v as i64))

@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
@@ -225,6 +225,15 @@ fn crashes_say_what_and_where() {
     let cases = [
         ("crash.bt", std::fs::read_to_string(programs().join("crash.bt")).unwrap(), "crash.bt:4: index 3 is out of bounds (length 3)"),
         ("zero.bt", "x := 0\nprint! 1 / x\n".into(), "zero.bt:2: division by zero"),
+        ("add.bt", "x := 9223372036854775807\nprint! x + 1\n".into(), "add.bt:2: integer overflow"),
+        ("sub.bt", "x := -9223372036854775807 - 1\nprint! x - 1\n".into(), "sub.bt:2: integer overflow"),
+        ("mul.bt", "x := 4611686018427387904\nprint! x * 2\n".into(), "mul.bt:2: integer overflow"),
+        ("neg.bt", "x := -9223372036854775807 - 1\nprint! -x\n".into(), "neg.bt:2: integer overflow"),
+        ("abs.bt", "x := -9223372036854775807 - 1\nprint! abs(x)\n".into(), "abs.bt:2: integer overflow"),
+        ("sum.bt", "print! sum([9223372036854775807, 1])\n".into(), "sum.bt:1: integer overflow"),
+        ("big.bt", "print! 9223372036854775808\n".into(), "number too large"),
+        ("plus.bt", "x := 9223372036854775807\nx += 1\nprint! x\n".into(), "plus.bt:2: integer overflow"),
+        ("both.bt", "fn f(a: int, b: int) -> int { a * b + 1 }\nprint! f(3037000500, 3037000500)\n".into(), "both.bt:1: integer overflow"),
         ("deep.bt", "fn f(n: int) -> int { 1 + f(n) }\nprint! f(1)\n".into(), "recursion is too deep"),
         (
             "loop.bt",

@@ -403,18 +403,24 @@ fn __map_copy(m: int, text: int) -> int {
 
 // ---- numbers over lists ----------------------------------------------------------------------
 
-fn __abs(v: int) -> int {
-    if v < 0 { return -v }
+fn __abs(v: int, place: int) -> int {
+    if v < 0 {
+        if place != 0 and v == -9223372036854775807 - 1 { __fail(place, "integer overflow") }
+        return -v
+    }
     v
 }
 
-fn __sum_int(list: int) -> int {
+fn __sum_int(list: int, place: int) -> int {
     data := peek64(list + 24)
     n := peek64(list + 8)
     total := 0
     i := 0
     while i < n {
-        total += peek64(data + i * 8)
+        x := peek64(data + i * 8)
+        next := total + x
+        if place != 0 and (total ^ x) >= 0 and (total ^ next) < 0 { __fail(place, "integer overflow") }
+        total = next
         i += 1
     }
     total

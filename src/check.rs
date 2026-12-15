@@ -1748,7 +1748,7 @@ impl Checker<'_> {
             ("__cast_float_rows", [Int]) if self.prelude => List(Box::new(List(Box::new(Float)))),
             ("__callptr3" | "__clone" | "__protect", _) if self.prelude => Int,
             ("__escape", [Int]) if self.prelude => Unit,
-            ("ushr" | "udiv" | "urem" | "umulh" | "mulh", [Int, Int]) => Int,
+            ("ushr" | "udiv" | "urem" | "umulh" | "mulh" | "wadd" | "wsub" | "wmul", [Int, Int]) => Int,
             ("ult" | "ule", [Int, Int]) => Bool,
             ("bits", [Float]) => Int,
             ("frombits", [Int]) => Float,
@@ -2007,7 +2007,7 @@ fn order_consts(consts: Vec<Stmt>, funcs: &[Func]) -> Vec<Stmt> {
 /// Builtins that only read: everything else that makes or changes data is listed by exclusion.
 const SHAREABLE: &[&str] = &[
     "len", "get", "sum", "min", "max", "abs", "sqrt", "floor", "int", "float", "find", "contains", "ord",
-    "assert", "ushr", "udiv", "urem", "umulh", "mulh", "ult", "ule", "bits", "frombits", "addr",
+    "assert", "ushr", "udiv", "urem", "umulh", "mulh", "wadd", "wsub", "wmul", "ult", "ule", "bits", "frombits", "addr",
     "peek8", "peek16", "peek32", "peek64",
 ];
 

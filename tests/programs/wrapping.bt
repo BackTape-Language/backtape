@@ -1,0 +1,8 @@
+// bt: wrapping
+// This whole file wraps around instead of stopping on overflow.
+x := 9223372036854775807
+print! x + 1
+print! x * 2
+print! -(x + 1)
+print! abs(x + 1)
+print! sum([x, 1])

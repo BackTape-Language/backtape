@@ -35,6 +35,9 @@ struct Cx {
     loops: Vec<(usize, usize, u32)>,
     level: u32,
     ret: Ty,
+    /// Whole-number arithmetic wraps around instead of stopping the program: the runtime, and
+    /// translations of machine code.
+    wrap: bool,
 }
 
 impl Cx {
@@ -47,6 +50,7 @@ impl Cx {
             loops: Vec::new(),
             level: 0,
             ret: Ty::Unit,
+            wrap: false,
         }
     }
 
@@ -204,6 +208,7 @@ impl<'a> Lowerer<'a> {
         let main_id = lw.add_func("main");
         lw.module.main = main_id;
         let mut cx = Cx::new(0);
+        cx.wrap = prog.wrapping;
         if !comptime && library.is_none() {
             lw.call(&mut cx, "__rt_init", vec![], false)?;
         }
@@ -274,6 +279,7 @@ impl<'a> Lowerer<'a> {
     fn func(&mut self, id: usize, f: &Func) -> R<()> {
         let params = f.params.len() as u32;
         let mut cx = Cx::new(params);
+        cx.wrap = f.prelude || self.prog.wrapping;
         let sig = self.checked.sigs.get(&f.name);
         for (i, (name, _)) in f.params.iter().enumerate() {
             let ty = sig.map_or(Ty::Int, |s| s.params[i].clone());
@@ -601,6 +607,46 @@ impl<'a> Lowerer<'a> {
         Ok(Op::V(d))
     }
 
+    /// `a + b`, `a - b` or `a * b` on whole numbers. Past the largest or smallest int the program
+    /// stops, unless this is code that wraps on purpose. Only existing operations are used, so every
+    /// back end checks the same way.
+    fn arith(&mut self, cx: &mut Cx, k: BinK, a: Op, b: Op, line: u32) -> R<Op> {
+        let r = cx.bin(k, a, b);
+        if cx.wrap {
+            return Ok(r);
+        }
+        let (a, b) = match (k, a, b) {
+            (BinK::Add | BinK::Mul, Op::C(_), Op::V(_)) => (b, a),
+            _ => (a, b),
+        };
+        let ok = match (k, b) {
+            // Adding a number that is not negative can only make the result smaller by wrapping.
+            (BinK::Add, Op::C(c)) if c >= 0 => cx.bin(BinK::Le, a, r),
+            (BinK::Add, Op::C(_)) => cx.bin(BinK::Le, r, a),
+            (BinK::Sub, Op::C(c)) if c >= 0 => cx.bin(BinK::Le, r, a),
+            (BinK::Sub, Op::C(_)) => cx.bin(BinK::Le, a, r),
+            // The sign of the result must be right: for a sum, a sign neither input has is wrong.
+            (BinK::Add, _) => {
+                let (x, y) = (cx.bin(BinK::Xor, a, r), cx.bin(BinK::Xor, b, r));
+                let both = cx.bin(BinK::And, x, y);
+                cx.bin(BinK::Le, Op::C(0), both)
+            }
+            (BinK::Sub, _) => {
+                let (x, y) = (cx.bin(BinK::Xor, a, b), cx.bin(BinK::Xor, a, r));
+                let both = cx.bin(BinK::And, x, y);
+                cx.bin(BinK::Le, Op::C(0), both)
+            }
+            // The top half of the full product is just the sign of the low half, or it did not fit.
+            _ => {
+                let high = cx.bin(BinK::MulH, a, b);
+                let sign = cx.bin(BinK::Sar, r, Op::C(63));
+                cx.bin(BinK::Eq, high, sign)
+            }
+        };
+        self.require(cx, ok, line, "integer overflow")?;
+        Ok(r)
+    }
+
     fn binary(&mut self, cx: &mut Cx, op: BinOp, ty: &Ty, a: Op, b: Op, line: u32) -> R<Op> {
         use BinOp::*;
         let float = *ty == Ty::Float;
@@ -618,9 +664,12 @@ impl<'a> Lowerer<'a> {
             (Div, _) if float => cx.bin(BinK::FDiv, a, b),
             (Div, _) => self.divide(cx, false, a, b, line)?,
             (Rem, _) => self.divide(cx, true, a, b, line)?,
-            (Add, _) => cx.bin(if float { BinK::FAdd } else { BinK::Add }, a, b),
-            (Sub, _) => cx.bin(if float { BinK::FSub } else { BinK::Sub }, a, b),
-            (Mul, _) => cx.bin(if float { BinK::FMul } else { BinK::Mul }, a, b),
+            (Add, _) if float => cx.bin(BinK::FAdd, a, b),
+            (Sub, _) if float => cx.bin(BinK::FSub, a, b),
+            (Mul, _) if float => cx.bin(BinK::FMul, a, b),
+            (Add, _) => self.arith(cx, BinK::Add, a, b, line)?,
+            (Sub, _) => self.arith(cx, BinK::Sub, a, b, line)?,
+            (Mul, _) => self.arith(cx, BinK::Mul, a, b, line)?,
             (BitAnd | And, _) => cx.bin(BinK::And, a, b),
             (BitOr | Or, _) => cx.bin(BinK::Or, a, b),
             (BitXor, _) => cx.bin(BinK::Xor, a, b),
@@ -986,7 +1035,13 @@ impl<'a> Lowerer<'a> {
                     UnOp::Not => cx.bin(BinK::Xor, v, Op::C(1)),
                     UnOp::BitNot => cx.un(UnK::Not, v),
                     UnOp::Neg if x.ty == Ty::Float => cx.un(UnK::FNeg, v),
-                    UnOp::Neg => cx.un(UnK::Neg, v),
+                    UnOp::Neg => {
+                        if !cx.wrap && !matches!(v, Op::C(_)) {
+                            let ok = cx.bin(BinK::Ne, v, Op::C(i64::MIN));
+                            self.require(cx, ok, e.line, "integer overflow")?;
+                        }
+                        cx.un(UnK::Neg, v)
+                    }
                 }
             }
             ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
@@ -1376,8 +1431,12 @@ impl<'a> Lowerer<'a> {
                 self.call(cx, "__list_pop", vec![a[0], place], true)?
             }
             "sum" => {
-                let f = if float(&elem) { "__sum_float" } else { "__sum_int" };
-                self.call(cx, f, a, true)?
+                if float(&elem) {
+                    self.call(cx, "__sum_float", a, true)?
+                } else {
+                    let place = if cx.wrap { Op::C(0) } else { self.place(cx, e.line) };
+                    self.call(cx, "__sum_int", vec![a[0], place], true)?
+                }
             }
             "min" | "max" if a.len() == 1 => {
                 let f = format!("__{name}_{}", if float(&elem) { "float" } else { "int" });
@@ -1398,7 +1457,10 @@ impl<'a> Lowerer<'a> {
                 Op::V(d)
             }
             "abs" if float(&ty) => cx.un(UnK::FAbs, a[0]),
-            "abs" => self.call(cx, "__abs", a, true)?,
+            "abs" => {
+                let place = if cx.wrap { Op::C(0) } else { self.place(cx, e.line) };
+                self.call(cx, "__abs", vec![a[0], place], true)?
+            }
             "sqrt" => cx.un(UnK::FSqrt, a[0]),
             "floor" => cx.un(UnK::FFloor, a[0]),
             "str" => self.to_str(cx, a[0], &ty)?,
@@ -1501,6 +1563,9 @@ impl<'a> Lowerer<'a> {
             "urem" => cx.bin(BinK::URem, a[0], a[1]),
             "umulh" => cx.bin(BinK::UMulH, a[0], a[1]),
             "mulh" => cx.bin(BinK::MulH, a[0], a[1]),
+            "wadd" => cx.bin(BinK::Add, a[0], a[1]),
+            "wsub" => cx.bin(BinK::Sub, a[0], a[1]),
+            "wmul" => cx.bin(BinK::Mul, a[0], a[1]),
             "ult" => cx.bin(BinK::ULt, a[0], a[1]),
             "ule" => cx.bin(BinK::ULe, a[0], a[1]),
             "__global" => {
@@ -1550,6 +1615,7 @@ impl<'a> Lowerer<'a> {
         let name = format!("lambda${}", self.module.funcs.len());
         let id = self.add_func(&name);
         let mut w = Cx::new(1 + params.len() as u32);
+        w.wrap = cx.wrap;
         w.ret = (**ret).clone();
         for (i, (captured, ty)) in captures.iter().enumerate() {
             let v = w.load(Op::V(0), 24 + 8 * i as i64, 8);
@@ -1776,6 +1842,7 @@ impl<'a> Lowerer<'a> {
         let name = format!("each${}", self.module.funcs.len());
         let id = self.add_func(&name);
         let mut w = Cx::new(3);
+        w.wrap = cx.wrap;
         let (ctxv, lo, hi) = (Op::V(0), 1, Op::V(2));
         for (i, c) in captured.iter().enumerate() {
             let r = w.reg();

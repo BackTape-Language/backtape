@@ -147,7 +147,8 @@ class Gen:
         out.append('print! "' + " ".join("{%s}" % v for v in ints) + '"')
         out.append('print! "' + " ".join("{int(%s)} {bits(%s) == bits(%s)}" % (g, g, g) for g in floats) + '"')
         out.append("print! sum(xs)")
-        return "\n".join(out) + "\n"
+        # These programs test what the machine does when whole numbers wrap.
+        return "// bt: wrapping\n" + "\n".join(out) + "\n"
 
 def run(cmd, cwd):
     p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=60)

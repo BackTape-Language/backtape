@@ -21,6 +21,7 @@ pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Resul
         let mut p = Parser { toks: lex(src, 1, 1)?, pos: 0, prelude, nest: 0, names: Names::default() };
         return p.items(prog, os, false);
     }
+    prog.wrapping |= src.starts_with("// Translated from ") || src.starts_with("// Decompiled from ") || src.starts_with("// bt: wrapping\n");
     for section in modules::split(src) {
         let toks = lex(section.text, section.line, 1)?;
         ours(&toks)?;
