@@ -8,34 +8,56 @@ const I64: u8 = 0x7E;
 const F64: u8 = 0x7C;
 /// Where the constants go; the zeroed memory follows.
 const DATA: u32 = 1024;
+// The globals that hold where the constants, the zeroed memory and the functions start.
+const CONSTANTS: u8 = 0;
+const ZEROED: u8 = 1;
+const TABLE: u8 = 2;
 
-/// What the host calls one export with and gets from it. Inside, both are `i64`.
+/// How the host passes one value, and how it widens to the `i64` used inside.
+#[derive(Clone, Copy)]
+enum Value {
+    Int,
+    Float,
+    Bool,
+    Pointer,
+}
+
+impl Value {
+    fn kind(self) -> u8 {
+        match self {
+            Value::Int => I64,
+            Value::Float => F64,
+            Value::Bool | Value::Pointer => I32,
+        }
+    }
+}
+
+/// What the host calls one export with and gets from it: what C on 32-bit WebAssembly would.
 pub struct Signature {
-    pub params: Vec<u8>,
-    pub result: Option<u8>,
+    params: Vec<Value>,
+    result: Option<Value>,
 }
 
 impl Signature {
     /// From the letters of a library's table: what it gives and what it takes, as in `clib`.
     pub fn of(ret: char, params: &str) -> Signature {
+        let value = |c| match c {
+            'i' => Value::Int,
+            'f' => Value::Float,
+            'b' => Value::Bool,
+            _ => Value::Pointer,
+        };
         let mut words = Vec::new();
-        for c in params.chars() {
+        for c in params.chars().filter(|&c| c != '-') {
             match c {
-                'i' => words.push(I64),
-                'f' => words.push(F64),
-                'I' | 'F' => words.extend([I32, I32]),
-                _ => words.push(I32),
+                'I' | 'F' => words.extend([Value::Pointer, Value::Int]),
+                _ => words.push(value(c)),
             }
         }
         if matches!(ret, 'I' | 'F') {
-            words.push(I32);
+            words.push(Value::Pointer);
         }
-        let result = match ret {
-            'v' => None,
-            'i' => Some(I64),
-            'f' => Some(F64),
-            _ => Some(I32),
-        };
+        let result = (ret != 'v').then(|| value(ret));
         Signature { params: words, result }
     }
 }
@@ -97,14 +119,19 @@ const WASI: &[(&str, &[u8], Option<u8>)] = &[
     ("proc_exit", &[I32], None),
 ];
 
+/// An imported function: its number, parameters and result.
+type Imported = (u32, &'static [u8], Option<u8>);
+
 struct Writer<'a> {
     types: Vec<Vec<u8>>,
     module: &'a Module,
     /// For each import: its function number and signature, or `None` for `memory.grow`.
-    imports: Vec<Option<(u32, &'static [u8], Option<u8>)>>,
+    imports: Vec<Option<Imported>>,
     /// The number of the first of the module's own functions.
     first: u32,
     bss: u32,
+    /// Something is thrown, so the module declares the one tag it throws.
+    throws: bool,
 }
 
 impl Writer<'_> {
@@ -244,6 +271,14 @@ impl Writer<'_> {
         }
     }
 
+    /// A base global plus `offset`: how an address is told from a number when reading back.
+    fn based(&self, out: &mut Vec<u8>, base: u8, offset: i64, d: V) {
+        out.extend_from_slice(&[0x23, base]);
+        self.get(out, Op::C(offset));
+        out.push(0x7C);
+        Self::set(out, d);
+    }
+
     fn instruction(&mut self, out: &mut Vec<u8>, i: &Inst) {
         match i {
             Inst::Mov(d, a) => {
@@ -330,21 +365,15 @@ impl Writer<'_> {
                     }
                 }
             },
-            Inst::FuncAddr(d, f) => {
-                // Entry 0 of the table stays empty, so that no function is "null".
-                self.get(out, Op::C(*f as i64 + 1));
-                Self::set(out, *d);
-            }
-            Inst::Data(d, offset) => {
-                self.get(out, Op::C((DATA + offset) as i64));
-                Self::set(out, *d);
-            }
-            Inst::Bss(d, offset) => {
-                self.get(out, Op::C((self.bss + offset) as i64));
-                Self::set(out, *d);
-            }
-            // There is no way to unwind: a protected call runs plainly, and an escape traps.
+            // Entry 0 of the table stays empty, so that no function is "null".
+            Inst::FuncAddr(d, f) => self.based(out, TABLE, *f as i64, *d),
+            Inst::Data(d, offset) => self.based(out, CONSTANTS, *offset as i64, *d),
+            Inst::Bss(d, offset) => self.based(out, ZEROED, *offset as i64, *d),
+            // The result is 1 unless the call comes back: an escape lands after the block.
             Inst::Protect(d, f, a, ..) => {
+                self.get(out, Op::C(1));
+                Self::set(out, *d);
+                out.extend_from_slice(&[0x02, 0x40, 0x1F, 0x40, 1, 0, 0, 0]);
                 self.get(out, *a);
                 self.get(out, *f);
                 out.extend_from_slice(&[0xA7, 0x11]);
@@ -353,8 +382,15 @@ impl Writer<'_> {
                 out.extend_from_slice(&[0, 0x1A]);
                 self.get(out, Op::C(0));
                 Self::set(out, *d);
+                out.extend_from_slice(&[0x0B, 0x0B]);
             }
-            Inst::Escape(_) | Inst::Syscall(..) | Inst::Clone(..) => out.push(0x00),
+            // The area is of no use to `throw`, but reading back needs it.
+            Inst::Escape(area) => {
+                self.throws = true;
+                self.get(out, *area);
+                out.extend_from_slice(&[0x1A, 0x08, 0]);
+            }
+            Inst::Syscall(..) | Inst::Clone(..) => out.push(0x00),
         }
     }
 
@@ -500,11 +536,11 @@ pub enum Kind<'a> {
     Program,
     /// A library: each of the module's exports, with what the host passes and gets; and the table
     /// `bt decompile` reads, when `bt` is to translate it later.
-    Library(&'a [Signature], &'a str),
+    Library(&'a [Signature], &'a [u8]),
 }
 
 pub fn write(module: &Module, kind: Kind) -> Result<Vec<u8>, String> {
-    let mut w = Writer { types: Vec::new(), module, imports: Vec::new(), first: 0, bss: 0 };
+    let mut w = Writer { types: Vec::new(), module, imports: Vec::new(), first: 0, bss: 0, throws: false };
     w.bss = (DATA + module.data.len() as u32).next_multiple_of(16);
     let mut imports = Vec::new();
     for import in &module.imports {
@@ -549,6 +585,11 @@ pub fn write(module: &Module, kind: Kind) -> Result<Vec<u8>, String> {
         add(&mut w, &mut functions, two, body);
     }
 
+    if let Kind::Library(..) = kind
+        && let Some((taken, _)) = module.exports.iter().find(|e| e.0 == "memory")
+    {
+        return Err(format!("'{taken}' is a name WebAssembly already uses, so call it something else"));
+    }
     let mut exports = Vec::new();
     let export = |label: &str, what: u8, number: u32, exports: &mut Vec<Vec<u8>>| {
         let mut entry = Vec::new();
@@ -574,22 +615,24 @@ pub fn write(module: &Module, kind: Kind) -> Result<Vec<u8>, String> {
                     body.push(0x20);
                     uleb(&mut body, i as u64);
                     match t {
-                        I32 => body.push(0xAC),
-                        F64 => body.push(0xBD),
-                        _ => {}
+                        Value::Bool => body.push(0xAC),
+                        Value::Pointer => body.push(0xAD),
+                        Value::Float => body.push(0xBD),
+                        Value::Int => {}
                     }
                 }
                 body.push(0x10);
                 uleb(&mut body, (w.first as usize + func) as u64);
                 match signature.result {
                     None => body.push(0x1A),
-                    Some(I32) => body.push(0xA7),
-                    Some(F64) => body.push(0xBF),
-                    _ => {}
+                    Some(Value::Bool | Value::Pointer) => body.push(0xA7),
+                    Some(Value::Float) => body.push(0xBF),
+                    Some(Value::Int) => {}
                 }
                 body.push(0x0B);
-                let results: Vec<u8> = signature.result.into_iter().collect();
-                let shape = w.kind(&signature.params, &results);
+                let results: Vec<u8> = signature.result.map(Value::kind).into_iter().collect();
+                let params: Vec<u8> = signature.params.iter().map(|v| v.kind()).collect();
+                let shape = w.kind(&params, &results);
                 let number = add(&mut w, &mut functions, shape, body);
                 export(label, 0, number, &mut exports);
             }
@@ -605,6 +648,11 @@ pub fn write(module: &Module, kind: Kind) -> Result<Vec<u8>, String> {
 
     let mut memory = vec![0];
     uleb(&mut memory, (w.bss as u64 + module.bss as u64).div_ceil(65536) + 1);
+    let tag = w.throws.then(|| {
+        let mut tag = vec![0];
+        uleb(&mut tag, w.kind(&[], &[]) as u64);
+        tag
+    });
     let mut data = vec![0, 0x41];
     sleb(&mut data, DATA as i64);
     data.push(0x0B);
@@ -616,6 +664,18 @@ pub fn write(module: &Module, kind: Kind) -> Result<Vec<u8>, String> {
     section(&mut out, 3, &functions);
     section(&mut out, 4, &[table]);
     section(&mut out, 5, &[memory]);
+    if let Some(tag) = tag {
+        section(&mut out, 13, &[tag]);
+    }
+    let global = |value: i64| {
+        let mut g = vec![I64, 0, 0x42];
+        sleb(&mut g, value);
+        g.push(0x0B);
+        g
+    };
+    // The last is how much zeroed memory there is, which only reading back asks.
+    let zeroed = module.bss as i64;
+    section(&mut out, 6, &[global(DATA as i64), global(w.bss as i64), global(1), global(zeroed)]);
     section(&mut out, 7, &exports);
     section(&mut out, 9, &[elements]);
     section(&mut out, 10, &bodies);
@@ -623,7 +683,7 @@ pub fn write(module: &Module, kind: Kind) -> Result<Vec<u8>, String> {
     if let Kind::Library(_, table) = kind {
         let mut custom = Vec::new();
         name(&mut custom, "backtape.lib");
-        custom.extend_from_slice(table.as_bytes());
+        custom.extend_from_slice(table);
         out.push(0);
         sized(&mut out, &custom);
     }

@@ -63,7 +63,7 @@ pub struct Function {
 }
 
 /// The table `bt build --lib` leaves in a library, with addresses from where `code` starts.
-fn library(file: &[u8], code: u64) -> Option<Library> {
+pub fn library(file: &[u8], code: u64) -> Option<Library> {
     let mark = crate::clib::TABLE_MARK;
     let from = file.windows(mark.len()).rposition(|w| w == mark)? + mark.len();
     let text = file.get(from..)?;

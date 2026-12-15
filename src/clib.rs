@@ -67,6 +67,18 @@ pub fn table(exports: &[(String, usize)], signatures: &[String], starts: &[usize
     out
 }
 
+/// The BackTape type behind a letter of the table.
+pub fn bt_type(letter: char) -> &'static str {
+    match letter {
+        'f' => "float",
+        'b' => "bool",
+        's' => "str",
+        'I' => "[int]",
+        'F' => "[float]",
+        _ => "int",
+    }
+}
+
 fn letter(t: &Ty) -> char {
     match t {
         Ty::Unit => 'v',
@@ -106,7 +118,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
 
 pub fn exports(name: &str, prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> {
     let mut out: Vec<Export> = Vec::new();
-    let mut taken: HashSet<String> = [format!("{name}_error"), format!("{name}_free")].into();
+    let mut taken: HashSet<String> = ["alloc", "error", "free"].map(|own| format!("{name}_{own}")).into();
     let runtime = crate::compile::runtime_externs();
     for f in prog.funcs.iter().filter(|f| f.exported && !f.prelude) {
         let symbol = f.name.trim_end_matches('!').to_string();
@@ -159,15 +171,16 @@ pub fn exports(name: &str, prog: &Program, checked: &Checked) -> Result<Vec<Expo
     Ok(out)
 }
 
-/// The functions C calls, in the order of `exports`, and then `error` and `free`.
-pub fn signatures(exports: &[Export]) -> Vec<String> {
-    let own = ["s - 0".to_string(), "v i 0".to_string()];
+/// The functions C calls, in the order of `exports`; for WebAssembly `alloc`; then `error` and
+/// `free`.
+pub fn signatures(exports: &[Export], alloc: bool) -> Vec<String> {
+    let own = alloc.then(|| "s i 0".to_string()).into_iter().chain(["s - 0".to_string(), "v s 0".to_string()]);
     exports.iter().map(Export::signature).chain(own).collect()
 }
 
 pub fn glue(exports: &[Export], stack: i64) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "fn __lib_stack_size() -> int {{ {} }}", stack + (2 << 20));
+    let _ = writeln!(s, "fn __lib_stack_size() -> int {{ {stack} }}");
     for (i, e) in exports.iter().enumerate() {
         let lists = matches!(e.ret, Ty::List(_));
         let n = e.params.iter().map(|p| words(&p.1)).sum::<usize>() + usize::from(lists);
@@ -242,7 +255,8 @@ pub fn names(header: &str) -> String {
     declared.filter_map(|l| l.split('(').next()?.rsplit([' ', '*']).next()).map(|n| format!("{n}\n")).collect()
 }
 
-pub fn header(name: &str, exports: &[Export]) -> String {
+/// `alloc`: a WebAssembly library, whose caller cannot make memory the library reads by itself.
+pub fn header(name: &str, exports: &[Export], alloc: bool) -> String {
     let guard = format!("BT_{}_H", name.to_uppercase());
     let mut s = format!(
         "/* {name}: a BackTape library. Calls run one at a time.\n\
@@ -253,6 +267,10 @@ pub fn header(name: &str, exports: &[Export]) -> String {
          #ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n\
          const char *{name}_error(void);\nvoid {name}_free(void *result);\n\n"
     );
+    if alloc {
+        let _ = writeln!(s, "/* Memory for a str or an array to pass in; free it with {name}_free. */");
+        let _ = writeln!(s, "void *{name}_alloc(int64_t bytes);\n");
+    }
     for e in exports {
         let mut values = Vec::new();
         for (i, (p, t)) in e.params.iter().enumerate() {

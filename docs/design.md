@@ -179,6 +179,17 @@ function holding the registers, memory and an emulation stack are `$ bytes` bloc
 is an `export fn` that places its values as C would and runs the machine. Embedding the IR instead
 would have mirrored it in all but name.
 
+## WebAssembly (1.5.4)
+
+`--target wasm` writes the IR straight out (`wasm.rs`): every value is an `i64`, a function with
+several blocks is a loop around a `br_table`, and `os "wasm"` in the runtime talks WASI. Errors in a
+library are exceptions (`try_table`), since WebAssembly has no other way to unwind. The engine's own
+stack overflow cannot be caught from inside, so recursion depth is the host's.
+
+Reading back (`unwasm.rs`) inverts exactly those shapes into IR and refuses any other module; the
+IR writer of `.btb` does the rest. Addresses are written as a base global plus an offset, which is
+what tells them from numbers.
+
 ## Python modules (v2)
 
 `bt build FILE --python` writes a CPython extension module (`NAME.abi3.so`, `NAME.pyd`): a Mach-O

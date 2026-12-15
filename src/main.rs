@@ -24,6 +24,7 @@ mod pe;
 mod polyglot;
 mod python;
 mod sha256;
+mod unwasm;
 mod vm;
 mod wasm;
 mod x64;
@@ -76,14 +77,14 @@ const HELP: &str = "BackTape
   bt run FILE [ARGS...]      run a .bt or .btb file (FILE alone works too)
   bt build FILE [options]    compile to a program for this computer
       -o NAME                where to write it
-      --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64
+      --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, wasm
       --btb                  write portable BackTape Binary instead (also: -o NAME.btb)
       --polyglot             one script that runs on macOS, Linux and Windows
       --strip                leave the source out of the output
       --python               a Python module of the functions marked 'export fn'
       --lib [--mirror]       a C library of them, with its header; --mirror puts the source inside
   bt check FILE              report mistakes without building
-  bt decompile PROGRAM       turn an executable, .btb or bt library back into BackTape
+  bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
   bt shader FILE             print the WGSL for each 'gpu each' loop
   bt --version
@@ -124,6 +125,9 @@ fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// A Python extension module for `target`. `keep_source` tucks the source inside.
 fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_source: bool) -> Result<Vec<u8>, String> {
+    if target == Target::Wasm {
+        return Err("Python modules are not built for wasm".into());
+    }
     let mut module = compile::compile_module(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
     if keep_source {
@@ -147,6 +151,22 @@ fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, 
     if mirror {
         module.data.extend(btb::embed(source));
     }
+    if target == Target::Wasm {
+        // Where a function starts is its number; the table travels beside the code.
+        let numbers: Vec<usize> = (0..module.funcs.len()).collect();
+        let table = clib::table(&module.exports, &signatures, &numbers, name);
+        let shapes: Vec<wasm::Signature> = signatures
+            .iter()
+            .map(|s| {
+                let mut words = s.split(' ');
+                let ret = words.next().and_then(|w| w.chars().next()).unwrap_or('v');
+                wasm::Signature::of(ret, words.next().unwrap_or("-"))
+            })
+            .collect();
+        let bytes = wasm::write(&module, wasm::Kind::Library(&shapes, &table))
+            .map_err(|why| format!("{}: {why}", path.display()))?;
+        return Ok((bytes, header));
+    }
     let arm = matches!(target, Target::MacArm | Target::LinuxArm);
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
@@ -165,9 +185,10 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
     let extension = match target {
         Target::WindowsX64 => "dll",
         Target::MacArm | Target::MacX64 => "dylib",
+        Target::Wasm => "wasm",
         _ => "so",
     };
-    let prefix = if target == Target::WindowsX64 { "" } else { "lib" };
+    let prefix = if matches!(target, Target::WindowsX64 | Target::Wasm) { "" } else { "lib" };
     // `-o dir/demo` and `-o dir/libdemo.so` both make the library called demo.
     let base = out.clone().unwrap_or_else(|| input.to_path_buf());
     let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
