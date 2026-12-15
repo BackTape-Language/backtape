@@ -1744,6 +1744,8 @@ impl Checker<'_> {
             ("__cast_floats", [Int]) if self.prelude => List(Box::new(Float)),
             ("__cast_bools", [Int]) if self.prelude => List(Box::new(Bool)),
             ("__cast_strs", [Int]) if self.prelude => List(Box::new(Str)),
+            ("__cast_int_rows", [Int]) if self.prelude => List(Box::new(List(Box::new(Int)))),
+            ("__cast_float_rows", [Int]) if self.prelude => List(Box::new(List(Box::new(Float)))),
             ("__callptr3" | "__clone" | "__protect", _) if self.prelude => Int,
             ("__escape", [Int]) if self.prelude => Unit,
             ("ushr" | "udiv" | "urem" | "umulh" | "mulh", [Int, Int]) => Int,

@@ -1,5 +1,7 @@
 """Imports the module `bt` built beside this file and checks the groups named on the command line."""
 import array
+import random
+import struct
 import subprocess
 import sys
 import threading
@@ -75,6 +77,7 @@ def top_level_crash():
 
 
 def data():
+    arrays()
     a = array.array("q", [1, 2, 3])
     out = array.array("q", [0, 0, 0])
     fast.doubled(a, out)
@@ -83,7 +86,7 @@ def data():
     assert list(a) == [2, 4, 6]  # aliased
     assert fast.total(array.array("d", [1.5, 2.0])) == 3.5 == fast.total([1.5, 2.0])
     assert fast.total([]) == 0.0 == fast.total(array.array("d"))  # empty
-    raises(TypeError, lambda: fast.total(array.array("f", [1.0])))  # wrong item size
+    raises(TypeError, lambda: fast.total(array.array("h", [1])))  # wrong item size
     raises(TypeError, lambda: fast.total([1.0, "x", 2.0]))
     assert fast.total([1.0]) == 1.0  # still usable
     ro = memoryview(array.array("d", [1.0])).toreadonly()
@@ -121,6 +124,56 @@ def data():
     raises(RuntimeError, lambda: fast.doubled(a, short))  # index out of bounds inside
     a.append(7)  # nothing is still borrowed after an error
     short.append(1)
+
+
+def grid(code, rows, cols, values):
+    a = array.array(code, values)
+    return a, memoryview(a).cast("B").cast(code, [rows, cols])
+
+
+def arrays():
+    # float32 is copied in and back; Python's own rounding is the judge.
+    special = [0.0, -0.0, 1.5, -2.25, 0.1, float("inf"), float("-inf"), float("nan"), 1e-45, 1e-46, 7.1e-46,
+               1.1754942e-38, 1.1754944e-38, 3.4028235e38, 3.4028236e38, 1e39, -1e39, 1e300, 5e-324,
+               1.0000000596046448, 1.0000001788139343, 2.0 - 2**-24, 2**-149, 2**-150, 3 * 2**-151]
+    some = random.Random(1)
+    values = special + [struct.unpack("d", some.randbytes(8))[0] for _ in range(5000)]
+    values += [struct.unpack("f", some.randbytes(4))[0] * (1 + some.randrange(-3, 4) * 2**-25) for _ in range(5000)]
+    values = [v if v == v else float("nan") for v in values]
+    narrow = array.array("f", [0.0]) * len(values)
+    fast.copy_floats(array.array("d", values), narrow)
+    assert narrow.tobytes() == array.array("f", values).tobytes()
+    singles = array.array("f", [struct.unpack("f", some.randbytes(4))[0] for _ in range(5000)] + special)
+    singles = array.array("f", [v if v == v else float("nan") for v in singles])
+    wide = array.array("d", [0.0]) * len(singles)
+    fast.copy_floats(singles, wide)
+    assert wide.tobytes() == array.array("d", singles).tobytes()
+    f = array.array("f", [1.5, 2.0, 0.25])
+    assert fast.total(f) == 3.75 == fast.total(memoryview(f).toreadonly())
+    raises(RuntimeError, lambda: fast.write_then_fail(f))
+    assert f[0] == 9.0  # what ran before the error reached the array, as with float64
+
+    for code in ("d", "f"):
+        a, m = grid(code, 2, 3, range(6))
+        assert fast.grid_sum(m) == 15.0 == fast.grid_sum(m.toreadonly())
+        fast.grid_scale(m, 2.0)
+        assert list(a) == [0, 2, 4, 6, 8, 10]
+        fast.grid_first(m)
+        assert list(a) == [0, 2, 4, 0, 8, 10]
+        raises(TypeError, lambda: fast.grid_scale(m.toreadonly(), 2.0))
+        raises(TypeError, lambda: fast.grid_first(m.toreadonly()))
+    assert fast.grid_sum([[1.0, 2.0], [3.0]]) == 6.0 and fast.grid_sum([]) == 0.0
+    plain = [[1.0]]
+    fast.grid_scale(plain, 2.0)
+    assert plain == [[1.0]]  # lists are copied
+    q, m = grid("q", 3, 2, range(6))
+    assert fast.grid_rows(m) == [1, 5, 9] and fast.grid_shape(m) == [3, 2]
+    assert fast.grid_shape([]) == [0, 0] and fast.grid_shape([[]]) == [1, 0]
+    e = raises(TypeError, lambda: fast.grid_sum(array.array("d", [1.0])))  # one dimension
+    assert "ascontiguousarray" in str(e), e
+    raises(TypeError, lambda: fast.total(grid("d", 1, 1, [1.0])[1]))  # two
+    raises(TypeError, lambda: fast.grid_sum([1.0]))
+    raises(TypeError, lambda: fast.grid_rows([["a"]]))
 
 
 def two_modules():

@@ -40,3 +40,17 @@ export fn poke(xs: [int]) {
 }
 export fn swap_ends(xs: [int]) { xs[0], xs[len(xs) - 1] = xs[len(xs) - 1], xs[0] }
 export fn over(xs: [float], low: float) -> [float] { filter(xs, fn(x: float) -> bool { x > low }) }
+
+// float32 and 2-D arrays
+export fn copy_floats(src: [float], out: [float]) { for i in 0..len(src) { out[i] = src[i] } }
+export fn write_then_fail(xs: [float]) { xs[0] = 9.0
+    xs[100] = 0.0 }
+export fn grid_sum(m: [[float]]) -> float {
+    t := 0.0
+    for i in 0..len(m) { for j in 0..len(m[i]) { t += m[i][j] } }
+    t
+}
+export fn grid_scale(m: [[float]], k: float) { for i in 0..len(m) { for j in 0..len(m[i]) { m[i][j] *= k } } }
+export fn grid_first(m: [[float]]) { for row in m { row[0] = 0.0 } }
+export fn grid_rows(m: [[int]]) -> [int] { each i in 0..len(m) -> sum(m[i]) }
+export fn grid_shape(m: [[int]]) -> [int] { [len(m), if len(m) > 0 { len(m[0]) } else { 0 }] }

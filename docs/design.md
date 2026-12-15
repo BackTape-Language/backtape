@@ -180,6 +180,12 @@ changes is who owns the process:
 
 Spec: `docs/superpowers/specs/2026-12-11-python-extension-design.md`.
 
+**float32 and 2-D arrays (1.5.1).** BackTape has no 32-bit float, so a float32 buffer is widened into
+memory of the call's own and narrowed back afterwards (halves to even, done on the bits), also when the
+call ends in an error. A 2-D buffer becomes a list of lists whose rows point into it. Because a row is
+the caller's memory, the analysis that decides whether to ask for a writable buffer follows rows too,
+using each expression's type: a row that is kept, looped over or copied out counts as written.
+
 ## Approaches considered
 
 1. Emit C or LLVM: fastest output, but needs a C toolchain and breaks "small compiler" and

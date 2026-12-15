@@ -55,6 +55,15 @@ fn supported(t: &Ty) -> bool {
     }
 }
 
+/// A parameter may also be rows of numbers, which a 2-D array becomes without copying.
+fn takes(t: &Ty) -> bool {
+    supported(t) || nested(t)
+}
+
+fn nested(t: &Ty) -> bool {
+    matches!(t, Ty::List(row) if matches!(&**row, Ty::List(item) if matches!(**item, Ty::Int | Ty::Float)))
+}
+
 pub fn exports(prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> {
     let mut out: Vec<Export> = Vec::new();
     for f in prog.funcs.iter().filter(|f| f.exported && !f.prelude) {
@@ -68,7 +77,7 @@ pub fn exports(prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> 
         }
         let sig = &checked.sigs[&f.name];
         let shown = |t: &Ty| crate::check::type_name(t, &checked.records);
-        if let Some(t) = sig.params.iter().find(|t| !supported(t)) {
+        if let Some(t) = sig.params.iter().find(|t| !takes(t)) {
             return fail(format!("'{}' cannot take {} from Python yet", f.name, shown(t)));
         }
         if sig.ret != Ty::Unit && !supported(&sig.ret) {
@@ -90,7 +99,8 @@ pub fn exports(prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> 
 
 /// Bit `i` is set unless every use of list parameter `i` of `func` only reads it: an index read, the
 /// source of `for` or `each`, `len sum min max contains join copy filter`, or an argument to a function
-/// whose own bit for that place is clear. Python then lends read-only arrays without a writable
+/// whose own bit for that place is clear. A row of a 2-D array shares its memory, so rows are
+/// followed the same way, and anything that keeps one counts as a write. Python then lends read-only arrays without a writable
 /// request. Recursion starts clear and the whole thing repeats until nothing changes.
 pub fn written_params(prog: &Program, func: &str) -> u32 {
     let funcs: Vec<&Func> = prog.funcs.iter().filter(|f| !f.prelude).collect();
@@ -134,6 +144,15 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
     walk_expr(
         &body,
         &mut |e| match &e.kind {
+            // A row taken out of a list of lists is that list's memory too.
+            ExprKind::Index(base, _) if matches!(e.ty, Ty::List(_)) && !safe.borrow().contains(&(e as *const Expr)) => {
+                if let ExprKind::Var(n) = &base.kind
+                    && let Some((i, _)) = lists.iter().find(|(_, p)| p == n)
+                {
+                    *bad.borrow_mut() |= 1 << i;
+                }
+                mark(base);
+            }
             ExprKind::Var(n) => {
                 if let Some((i, _)) = lists.iter().find(|(_, p)| p == n)
                     && !safe.borrow().contains(&(e as *const Expr))
@@ -142,9 +161,11 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
                 }
             }
             ExprKind::Index(base, _) if !targets.borrow().contains(&(e as *const Expr)) => mark(base),
-            ExprKind::Each { source: Iter::List(source), .. } => mark(source),
+            ExprKind::Each { source: Iter::List(source), .. } if !nested(&source.ty) => mark(source),
             ExprKind::Call(name, args) => {
-                if matches!(name.as_str(), "len" | "sum" | "min" | "max" | "contains" | "join" | "copy" | "filter") {
+                // A copy of a list of lists still holds the same rows.
+                let shallow = matches!(name.as_str(), "copy" | "filter") && args.first().is_some_and(|a| nested(&a.ty));
+                if matches!(name.as_str(), "len" | "sum" | "min" | "max" | "contains" | "join" | "copy" | "filter") && !shallow {
                     args.first().map(mark);
                 } else if let Some(callee) = bits.get(name.as_str()) {
                     for (i, a) in args.iter().enumerate() {
@@ -163,7 +184,7 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
             Stmt::Unpack { targets: many, .. } => {
                 targets.borrow_mut().extend(many.iter().map(|t| t as *const Expr));
             }
-            Stmt::For { iter: Iter::List(source), .. } => mark(source),
+            Stmt::For { iter: Iter::List(source), .. } if !nested(&source.ty) => mark(source),
             _ => {}
         },
     );
@@ -180,11 +201,12 @@ fn most_views(exports: &[Export]) -> usize {
     exports.iter().map(|e| e.params.iter().filter(|t| buffer_kind(t).is_some()).count()).max().unwrap_or(0)
 }
 
-/// Lists of ints and floats can come from an array without copying: 0 for ints, 1 for floats.
+/// Lists of ints and floats, and lists of those, can come from an array: 0 for ints, 1 for floats.
 fn buffer_kind(t: &Ty) -> Option<u8> {
     match t {
         Ty::List(item) if **item == Ty::Int => Some(0),
         Ty::List(item) if **item == Ty::Float => Some(1),
+        Ty::List(row) if nested(t) => buffer_kind(row),
         _ => None,
     }
 }
@@ -232,7 +254,12 @@ pub fn glue(name: &str, exports: &[Export], stack: i64) -> String {
                 Ty::Str => format!("__py_str({o})"),
                 Ty::List(item) => match buffer_kind(t) {
                     Some(kind) => {
-                        let f = if kind == 0 { "__py_ints" } else { "__py_floats" };
+                        let f = match (kind, nested(t)) {
+                            (0, false) => "__py_ints",
+                            (_, false) => "__py_floats",
+                            (0, true) => "__py_int_rows",
+                            (_, true) => "__py_float_rows",
+                        };
                         view += 1;
                         format!("{f}({o}, __py_view({}), {write})", view - 1)
                     }
@@ -253,7 +280,12 @@ pub fn glue(name: &str, exports: &[Export], stack: i64) -> String {
             };
             let _ = writeln!(s, "    poke64(block + {}, {word})", 8 * k);
         }
-        let _ = writeln!(s, "    if __py_body(__funcptr(\"__py_b{i}\"), block) {{ return 0 }}");
+        let _ = writeln!(s, "    failed := __py_body(__funcptr(\"__py_b{i}\"), block)");
+        // Arrays that were copied in get what was written to them, however the call ended.
+        if view > 0 {
+            s.push_str("    __py_write_back()\n");
+        }
+        s.push_str("    if failed { return 0 }\n");
         let back = format!("peek64(block + {})", 8 * n);
         let result = match &e.ret {
             Ty::Unit => "__py_none()".to_string(),
@@ -273,6 +305,10 @@ pub fn glue(name: &str, exports: &[Export], stack: i64) -> String {
                 Ty::Float => format!("frombits({word})"),
                 Ty::Bool => format!("{word} != 0"),
                 Ty::Str => format!("__cast_str({word})"),
+                Ty::List(_) if nested(t) => {
+                    let kind = if buffer_kind(t) == Some(0) { "int" } else { "float" };
+                    format!("__cast_{kind}_rows({word})")
+                }
                 Ty::List(item) => format!(
                     "__cast_{}({word})",
                     match **item {

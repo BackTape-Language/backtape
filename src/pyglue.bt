@@ -5,7 +5,7 @@
 //   0 lock   1 thread holding it   2 stack low   3 stack top   4 error (0 none, 1 error, 2 exit)
 //   5 error text (a C string at 200..), or exit code   6 where an error escapes to   7 result of the call
 //   8..39 area outside the program   40..71 area inside it   72 jobs of a running `each`
-//   73 how many   74 buffer views (80 bytes each)   75 how many
+//   73 how many   74 buffer views (96 bytes each)   75 how many
 //   100.. Python objects: True, False, None, RuntimeError, TypeError, SystemExit, ImportError
 //
 // A call takes the lock, then builds arguments with the GIL held (outer area), then lets the
@@ -138,6 +138,7 @@ fn __py_outer(func: int, arg: int, kind: int) -> int {
     v := 0
     while v < __py_get(75) {
         poke64(__py_view(v) + 8, 0)
+        poke64(__py_view(v) + 80, 0)
         v += 1
     }
     __protect(func, arg, 0, __py_slot(8))
@@ -197,7 +198,7 @@ fn __py_init() -> int {
     __py_set(0, __Py_new_lock())
     __py_set(75, __py_views())
     if __py_views() > 0 {
-        views := __os_alloc(80 * __py_views())
+        views := __os_alloc(96 * __py_views())
         if views == 0 {
             __py_raise(3, "out of memory")
             return 0
@@ -226,7 +227,8 @@ fn __py_init() -> int {
 
 // ---- text, lists and arrays ------------------------------------------------------------------
 
-fn __py_view(i: int) -> int { __py_get(74) + 80 * i }
+// A Py_buffer (80 bytes), then the copy made of it and how many numbers that holds.
+fn __py_view(i: int) -> int { __py_get(74) + 96 * i }
 
 // A BackTape str from a Python str, or 0 with the exception raised.
 fn __py_str(o: int) -> int {
@@ -238,46 +240,181 @@ fn __py_str(o: int) -> int {
 
 fn __py_from_str(s: int) -> int { __Py_from_utf8(s + 16, peek64(s + 8)) }
 
-fn __py_expected(kind: int) -> str {
+fn __py_expected(kind: int, ndim: int) -> str {
+    if ndim == 2 {
+        if kind == 0 { return "expected a list of lists of ints or a C-contiguous 2-D array of int64 (np.ascontiguousarray)" }
+        return "expected a list of lists of floats or a C-contiguous 2-D array of float64 or float32 (np.ascontiguousarray)"
+    }
     if kind == 0 { return "expected a list of ints or an array of 8-byte integers (typecode 'q')" }
-    "expected a list of floats or an array of 8-byte floats (typecode 'd')"
+    "expected a list of floats or an array of floats (typecode 'd' or 'f')"
 }
 
-// The array behind `o`, as a list that shares its memory. Kind 0 wants integers, 1 floats.
-fn __py_buffer(o: int, view: int, write: int, kind: int) -> int {
+// A float32's bits as the float64 bits of the same number.
+fn __f32_widen(b: int) -> int {
+    sign := ushr(b, 31) << 63
+    e := ushr(b, 23) & 255
+    m := b & 8388607
+    if e == 255 { return sign | (2047 << 52) | (m << 29) }
+    if e == 0 {
+        if m == 0 { return sign }
+        e = 1
+        while m & 8388608 == 0 {
+            m = m << 1
+            e -= 1
+        }
+        m &= 8388607
+    }
+    sign | ((e + 896) << 52) | (m << 29)
+}
+
+// The bits of the float32 nearest to a float64, halves going to the even one.
+fn __f32_narrow(b: int) -> int {
+    sign := ushr(b, 63) << 31
+    e := ushr(b, 52) & 2047
+    m := b & 4503599627370495
+    if e == 2047 {
+        if m == 0 { return sign | 2139095040 }
+        return sign | 2143289344 | ushr(m, 29)
+    }
+    // The exponent as float32 counts it.
+    small := e - 896
+    if small >= 255 { return sign | 2139095040 }
+    shift := 29
+    full := m
+    head := small << 23
+    if small <= 0 {
+        // Below the normal range: the hidden bit becomes part of the number.
+        if e != 0 { full = m | 4503599627370496 }
+        shift = 30 - small
+        head = 0
+        if shift > 54 { return sign }
+    }
+    r := head + ushr(full, shift)
+    rest := full & ((1 << shift) - 1)
+    half := 1 << (shift - 1)
+    // A carry runs into the exponent, which is right, up to infinity.
+    if rest > half or rest == half and r & 1 == 1 { r += 1 }
+    sign | r
+}
+
+// Borrows the array behind `o` and gives its numbers as 8-byte words: the array's own memory, or
+// for float32 a copy that is written back after the call. -1 means an exception is raised.
+fn __py_open(o: int, view: int, write: int, kind: int, ndim: int) -> int {
     flags := 60
     if write != 0 { flags = 61 }
     if (__Py_get_buffer(o, view, flags) & 4294967295) != 0 {
         __Py_clear()
-        __py_raise(4, __py_expected(kind))
-        return 0
+        __py_raise(4, __py_expected(kind, ndim))
+        return -1
     }
     f := peek64(view + 40)
-    ok := f != 0 and peek32(view + 36) == 1 and peek64(view + 24) == 8
+    size := peek64(view + 24)
+    ok := f != 0 and (peek32(view + 36) & 4294967295) == ndim
     if ok {
         c := peek8(f)
         if c == 64 or c == 61 or c == 60 {
             f += 1
             c = peek8(f)
         }
-        want := 100
-        if kind == 0 { want = 113 }
-        ok = (c == want or kind == 0 and c == 108) and peek8(f + 1) == 0
+        if kind == 0 {
+            ok = size == 8 and (c == 113 or c == 108)
+        } else {
+            ok = size == 8 and c == 100 or size == 4 and c == 102
+        }
+        ok = ok and peek8(f + 1) == 0
     }
     if not ok {
         __Py_release_buffer(view)
-        __py_raise(4, __py_expected(kind))
-        return 0
+        __py_raise(4, __py_expected(kind, ndim))
+        return -1
     }
-    n := peek64(view + 16) / 8
+    data := peek64(view)
+    if size == 8 { return data }
+    n := peek64(view + 16) / 4
+    wide := __alloc(n * 8 + 8)
+    i := 0
+    while i < n {
+        poke64(wide + i * 8, __f32_widen(peek32(data + i * 4) & 4294967295))
+        i += 1
+    }
+    if write != 0 {
+        poke64(view + 80, wide)
+        poke64(view + 88, n)
+    }
+    wide
+}
+
+fn __py_write_back() {
+    v := 0
+    while v < __py_get(75) {
+        view := __py_view(v)
+        wide := peek64(view + 80)
+        if wide != 0 {
+            data := peek64(view)
+            n := peek64(view + 88)
+            i := 0
+            while i < n {
+                poke32(data + i * 4, __f32_narrow(peek64(wide + i * 8)))
+                i += 1
+            }
+            poke64(view + 80, 0)
+        }
+        v += 1
+    }
+}
+
+// A list over numbers that are already there.
+fn __py_over(data: int, n: int) -> int {
     if n == 0 { return __list_new(0) }
     list := __alloc(32)
     poke64(list, __depth())
     poke64(list + 8, n)
     poke64(list + 16, n)
-    poke64(list + 24, peek64(view))
+    poke64(list + 24, data)
     list
 }
+
+// The array behind `o`, as a list that shares its memory. Kind 0 wants integers, 1 floats.
+fn __py_buffer(o: int, view: int, write: int, kind: int) -> int {
+    data := __py_open(o, view, write, kind, 1)
+    if data == -1 { return 0 }
+    size := peek64(view + 24)
+    __py_over(data, peek64(view + 16) / size)
+}
+
+// The rows of a 2-D array, or of a list of lists, which is copied.
+fn __py_rows(o: int, view: int, write: int, kind: int) -> int {
+    rows := __Py_list_size(o)
+    if rows >= 0 {
+        out := __list_sized(rows)
+        r := 0
+        while r < rows {
+            item := __Py_list_get(o, r)
+            if item == 0 { return 0 }
+            row := __py_items(item, kind)
+            if row == 0 { return 0 }
+            poke64(peek64(out + 24) + r * 8, row)
+            r += 1
+        }
+        return out
+    }
+    __Py_clear()
+    data := __py_open(o, view, write, kind, 2)
+    if data == -1 { return 0 }
+    shape := peek64(view + 48)
+    rows = peek64(shape)
+    cols := peek64(shape + 8)
+    out := __list_sized(rows)
+    r := 0
+    while r < rows {
+        poke64(peek64(out + 24) + r * 8, __py_over(data + r * cols * 8, cols))
+        r += 1
+    }
+    out
+}
+
+fn __py_int_rows(o: int, view: int, write: int) -> int { __py_rows(o, view, write, 0) }
+fn __py_float_rows(o: int, view: int, write: int) -> int { __py_rows(o, view, write, 1) }
 
 // Python lists become BackTape lists with one word per item; 0 means an exception is raised.
 // Kind 0 ints, 1 floats, 2 bools, 3 strs.
