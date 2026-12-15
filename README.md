@@ -301,7 +301,8 @@ python3 -c "import speed, array; print(speed.total(array.array('d', [1, 2, 3.5])
 
 - **Arrays are not copied.** The function reads and writes the caller's memory, so an array you pass in is
   changed in place; each row of a 2-D array is a view of it. A plain list is copied in and never changed.
-- **float32 is copied** to float64 on the way in, and copied back if the function writes to it.
+- **float32 is copied** to float64 on the way in, and copied back if the function writes to it. The same float32
+  array passed for two parameters is two copies, so a write through one is not seen through the other.
 - **Writing into `m[i][j]` reaches a 2-D array; replacing a whole row with `m[i] = ...` does not.** A
   function that loops `for row in m`, or keeps a row, counts as writing, so it needs a writable array.
 - A slice such as `a[:, ::2]` is not C-contiguous: pass `np.ascontiguousarray(it)`.
