@@ -295,11 +295,17 @@ python3 -c "import speed, array; print(speed.total(array.array('d', [1, 2, 3.5])
 | In BackTape | In Python |
 |---|---|
 | `int`, `float`, `bool`, `str` | `int`, `float`, `bool`, `str` |
-| `[int]`, `[float]` | a list, or an `array` or `memoryview` of 64-bit ints or doubles |
+| `[int]`, `[float]` | a list, or an `array`, `memoryview` or NumPy array of 64-bit ints or doubles (`[float]` also takes float32) |
+| `[[int]]`, `[[float]]` | a list of lists, or a C-contiguous 2-D array of the same (arguments only) |
 | `[bool]`, `[str]` | a list |
 
-- **Arrays are not copied.** The function reads and writes the caller's memory, so an `array` or `memoryview`
-  you pass in is changed in place. A plain list is copied in and never changed.
+- **Arrays are not copied.** The function reads and writes the caller's memory, so an array you pass in is
+  changed in place; each row of a 2-D array is a view of it. A plain list is copied in and never changed.
+- **float32 is copied** to float64 on the way in, and copied back if the function writes to it. The same float32
+  array passed for two parameters is two copies, so a write through one is not seen through the other.
+- **Writing into `m[i][j]` reaches a 2-D array; replacing a whole row with `m[i] = ...` does not.** A
+  function that loops `for row in m`, or keeps a row, counts as writing, so it needs a writable array.
+- A slice such as `a[:, ::2]` is not C-contiguous: pass `np.ascontiguousarray(it)`.
 - **Mistakes are Python exceptions.** A wrong type or argument count is a `TypeError`; a crash such as
   `index 3 is out of bounds (length 3)` is a `RuntimeError` with that text; `exit! 3` is
   `SystemExit(3)`. The module stays usable afterwards.
@@ -307,13 +313,14 @@ python3 -c "import speed, array; print(speed.total(array.array('d', [1, 2, 3.5])
   Inside a call, `each` still uses every core.
 - **Output goes to file descriptor 1**, not to `sys.stdout`, so it can come out ahead of Python's
   own buffered output.
-- Records, enums, `T?`, tuples, maps, closures and lists of lists cannot cross, and `bytes()` is refused: `bt` says so when it builds.
+- Records, enums, `T?`, tuples, maps, closures and deeper or other lists of lists cannot cross, and `bytes()` is refused: `bt` says so when it builds.
 - Needs Python 3.11 or newer. `bt decompile speed.abi3.so` gives the source back.
 - `--target` builds for other systems, as for programs.
 
 Measured on the same Apple M5 (Python 3.15; `benches/python.py`): a call to `add(1, 2)` takes 42 ns, and
 the same function through `ctypes` takes 163 ns. Summing 10 million floats in an `array` takes 5.0 ms,
-against 63.6 ms for Python's `sum`.
+against 63.6 ms for Python's `sum`. The same numbers as float32 take 18 ms, against 137 ms when turned into
+a list first; as a 10,000 x 1,000 array they take 5.2 ms, against 141 ms.
 
 ## Speed and size
 

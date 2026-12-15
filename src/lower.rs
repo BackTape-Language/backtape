@@ -1478,7 +1478,7 @@ impl<'a> Lowerer<'a> {
             }
             "bytes" => self.call(cx, "__bytes", a, true)?,
             "addr" | "bits" | "frombits" | "__cast_str" | "__cast_ints" | "__cast_floats" | "__cast_bools"
-            | "__cast_strs" => a[0],
+            | "__cast_strs" | "__cast_int_rows" | "__cast_float_rows" => a[0],
             "__top_level" => {
                 let d = cx.reg();
                 cx.emit(Inst::Call(Some(d), self.module.main, vec![]));
