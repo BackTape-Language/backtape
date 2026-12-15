@@ -4,6 +4,7 @@
   "description": "Syntax highlighting for BackTape (.bt)",
   "version": "1.6.0",
   "publisher": "BackTape-Language",
+  "icon": "icon.png",
   "license": "BSD-3-Clause",
   "repository": { "type": "git", "url": "https://github.com/BackTape-Language/backtape" },
   "engines": { "vscode": "^1.60.0" },

@@ -24,13 +24,17 @@ manifest = f"""<?xml version="1.0" encoding="utf-8"?>
   </Metadata>
   <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
   <Dependencies/>
-  <Assets><Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/></Assets>
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/icon.png" Addressable="true"/>
+  </Assets>
 </PackageManifest>
 """
 types = """<?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="json" ContentType="application/json"/>
   <Default Extension="md" ContentType="text/markdown"/>
+  <Default Extension="png" ContentType="image/png"/>
   <Default Extension="vsixmanifest" ContentType="text/xml"/>
 </Types>
 """
@@ -40,5 +44,5 @@ with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("[Content_Types].xml", types)
     z.writestr("extension/package.json", json.dumps(package, indent=2))
     for path in sorted(source.rglob("*")):
-        if path.is_file() and path.name != "package.json":
+        if path.is_file() and path.name != "package.json" and path.suffix != ".vsix":
             z.write(path, f"extension/{path.relative_to(source).as_posix()}")
