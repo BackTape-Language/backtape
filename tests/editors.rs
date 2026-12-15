@@ -26,3 +26,30 @@ fn highlighting_knows_every_word() {
         assert!(missing.is_empty(), "{path} misses {missing:?}");
     }
 }
+
+/// Asks Vim what it colours each declared name as.
+#[cfg(unix)]
+#[test]
+fn vim_tells_a_type_name_from_a_function_name() {
+    if std::process::Command::new("vim").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("bt-vim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.bt"), "type node { x: int }\nenum Shape { Empty }\nfn area!() { }\n").unwrap();
+    let syntax = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("editors/vim/syntax/backtape.vim");
+    // The name starts after "type ", "enum " and "fn ".
+    let script = format!(
+        "syntax on\nsource {}\ncall writefile(map([[1, 6], [2, 6], [3, 4]], {{_, at -> synIDattr(synIDtrans(synID(at[0], at[1], 1)), 'name')}}), 'out')\nqa!\n",
+        syntax.display()
+    );
+    std::fs::write(dir.join("ask.vim"), script).unwrap();
+    let status = std::process::Command::new("vim")
+        .args(["-N", "-u", "NONE", "-i", "NONE", "-es", "p.bt", "-c", "source ask.vim"])
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    assert_eq!(std::fs::read_to_string(dir.join("out")).unwrap(), "Type\nType\nFunction\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
