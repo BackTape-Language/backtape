@@ -23,6 +23,7 @@ pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Resul
     }
     for section in modules::split(src) {
         let toks = lex(section.text, section.line, 1)?;
+        ours(&toks)?;
         let mut names = Names::default();
         names.imports = modules::imports(&toks).iter().map(|i| modules::name_of(&i.1).to_string()).collect();
         if let Some(spec) = section.spec {
@@ -37,6 +38,16 @@ pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Resul
             prog.sections.push((section.line, spec.to_string()));
         }
         Parser { toks, pos: 0, prelude, nest: 0, names }.items(prog, os, false)?;
+    }
+    Ok(())
+}
+
+/// Programs cannot name the runtime's functions: some touch files without ending in `!`.
+fn ours(toks: &[Token]) -> Result<(), Error> {
+    for t in toks {
+        if matches!(&t.tok, Tok::Ident(n) if n.starts_with("__")) {
+            return Err(Error::new(t.line, t.col, "names starting with '__' belong to the runtime".into()));
+        }
     }
     Ok(())
 }
@@ -837,7 +848,11 @@ impl Parser {
                         Part::Lit(s) => StrPart::Lit(s),
                         Part::Code(code, l, c) => {
                             let names = self.names.clone();
-                            let mut sub = Parser { toks: lex(&code, l, c)?, pos: 0, prelude: self.prelude, nest: self.nest, names };
+                            let toks = lex(&code, l, c)?;
+                            if !self.prelude {
+                                ours(&toks)?;
+                            }
+                            let mut sub = Parser { toks, pos: 0, prelude: self.prelude, nest: self.nest, names };
                             let mut e = sub.expr()?;
                             if sub.eat(":") {
                                 e = sub.decimals(e)?;

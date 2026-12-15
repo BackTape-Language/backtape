@@ -7,6 +7,7 @@ mod check;
 mod compile;
 mod decompile;
 mod elf;
+mod git;
 mod image;
 mod ir;
 mod lex;

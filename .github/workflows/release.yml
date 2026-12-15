@@ -45,6 +45,7 @@ jobs:
           (cd out && sha256sum bt-* > SHA256SUMS)
           dist/manifests.sh "${GITHUB_REF_NAME#v}" out/SHA256SUMS manifests
           cp manifests/backtape.rb manifests/backtape.json out/
+          python3 dist/vsix.py "${GITHUB_REF_NAME#v}" out/backtape.vsix
       - run: gh release create "$GITHUB_REF_NAME" out/* --title "$GITHUB_REF_NAME" --notes "See the README for install commands."
         env:
           GH_TOKEN: ${{ github.token }}

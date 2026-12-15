@@ -1,6 +1,7 @@
 //! `import`: every file a program uses is appended to its source, each behind a marker line, so
 //! that one text is the whole program. That text is what gets compiled, embedded and decompiled.
 
+use crate::git::{self, HOST};
 use crate::lex::{Part, Tok, lex};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -42,9 +43,18 @@ pub fn locate(source: &str, line: u32) -> (Option<&str>, u32) {
         .map_or((None, line), |s| (s.spec, line - s.line + 1))
 }
 
+/// Path and version. Only an address has one.
+fn versioned(spec: &str) -> (&str, Option<&str>) {
+    match spec.split_once('@') {
+        Some((path, version)) if path.starts_with(HOST) => (path, Some(version)),
+        _ => (spec, None),
+    }
+}
+
 /// What a module is called in code: the last part of its path.
 pub fn name_of(spec: &str) -> &str {
-    spec.rsplit('/').next().unwrap_or(spec)
+    let path = versioned(spec).0;
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// The `import "..."` statements among these tokens: line and path.
@@ -57,10 +67,40 @@ pub fn imports(toks: &[crate::lex::Token]) -> Vec<(u32, String)> {
             && let Tok::Str(parts) = &w[1].tok
             && let [Part::Lit(path)] = &parts[..]
         {
-            out.push((w[0].line, path.strip_suffix(".bt").unwrap_or(path).to_string()));
+            let (file, version) = versioned(path);
+            let file = file.strip_suffix(".bt").unwrap_or(file);
+            out.push((w[0].line, version.map_or_else(|| file.to_string(), |v| format!("{file}@{v}"))));
         }
     }
     out
+}
+
+/// A file still to be looked through for imports.
+struct Pending {
+    /// Folder it is in, as imports from it are written: from the main file's, or an address.
+    folder: String,
+    /// Its name for messages.
+    label: String,
+    line: u32,
+    text: String,
+    /// For a fetched file: its repository's address and the folder holding it.
+    fence: Option<(String, PathBuf)>,
+}
+
+/// `spec` with `.` and `..` worked out; `None` when it climbs out of `repo`.
+fn within(repo: &str, spec: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for p in spec.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(p),
+        }
+    }
+    let out = parts.join("/");
+    out.strip_prefix(repo)?.starts_with('/').then_some(out)
 }
 
 /// `source`, read from `path`, with everything it imports appended.
@@ -69,45 +109,87 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
     // Module name to the file it was read from; `None` when the text already carries it.
     let mut seen: HashMap<String, Option<PathBuf>> =
         split(&source).iter().filter_map(|s| s.spec).map(|s| (name_of(s).to_string(), None)).collect();
-    // Folder of the importing file (from the main file's), its name for messages, its text.
-    let mut queue: VecDeque<(String, String, u32, String)> = split(&source)
+    let mut queue: VecDeque<Pending> = split(&source)
         .iter()
         .map(|s| {
             let folder = s.spec.and_then(|s| s.rsplit_once('/')).map_or("", |s| s.0);
             let label = s.spec.map_or_else(|| path.display().to_string(), |s| root.join(format!("{s}.bt")).display().to_string());
-            (folder.to_string(), label, s.line, s.text.to_string())
+            Pending { folder: folder.to_string(), label, line: s.line, text: s.text.to_string(), fence: None }
         })
         .collect();
     let mut out = source;
-    while let Some((folder, from, start, text)) = queue.pop_front() {
+    while let Some(Pending { folder, label: from, line: start, text, fence }) = queue.pop_front() {
         // A file that does not lex is reported by the compiler.
         let Ok(toks) = lex(&text, 1, 1) else { continue };
         for (line, import) in imports(&toks) {
             let fail = |why: String| Err(format!("{from}:{}: error: {why}", start + line - 1));
-            if Path::new(&import).is_absolute() {
+            let (import, version) = versioned(&import);
+            if Path::new(import).is_absolute() {
                 return fail("an import path starts from the importing file's folder".into());
             }
-            let spec = if folder.is_empty() { import } else { format!("{folder}/{import}") };
+            // Text that already carries a module needs nothing read or fetched for it.
+            if seen.get(name_of(import)) == Some(&None) {
+                continue;
+            }
+            let address = import.starts_with(HOST);
+            if !address && import.rsplit('/').next().is_some_and(|last| last.contains('@')) {
+                return fail(format!("'{import}': only an address has a version, as in {HOST}user/repo/file@v1"));
+            }
+            // What the module is called in the whole text, and for a fetched one the repository
+            // it belongs to.
+            let (spec, fence) = if address {
+                let (repo, _) = match git::split(import) {
+                    Ok(parts) => parts,
+                    Err(why) => return fail(why),
+                };
+                let Some(version) = version else {
+                    return fail(format!("'{import}' needs a version: add @ and a tag, a branch or a commit"));
+                };
+                match git::checkout(&root.join("bt.lock"), &repo, version) {
+                    Ok(dir) => (import.to_string(), Some((format!("{HOST}{repo}"), dir))),
+                    Err(why) => return fail(why),
+                }
+            } else if let Some((repo, dir)) = &fence {
+                if import.contains(['\\', ':']) {
+                    return fail("an import path starts from the importing file's folder".into());
+                }
+                let Some(spec) = within(repo, &format!("{folder}/{import}")) else {
+                    return fail(format!("'{import}' is outside its repository"));
+                };
+                (spec, Some((repo.clone(), dir.clone())))
+            } else if folder.is_empty() {
+                (import.to_string(), None)
+            } else {
+                (format!("{folder}/{import}"), None)
+            };
             let name = name_of(&spec).to_string();
             let word = !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_alphanumeric() || c == '_');
             if name.is_empty() || !word || matches!(name.as_str(), "int" | "float" | "bool" | "str") {
                 return fail(format!("'{name}' cannot be a module name: use letters, digits and '_'"));
             }
-            let file = root.join(format!("{spec}.bt"));
-            match seen.get(&name) {
-                Some(None) => continue,
-                Some(Some(other)) => {
-                    if std::fs::canonicalize(other).ok() != std::fs::canonicalize(&file).ok() {
-                        return fail(format!("two different modules are called '{name}'"));
-                    }
-                    continue;
+            let file = match &fence {
+                Some((repo, dir)) => dir.join(format!("{}.bt", &spec[repo.len() + 1..])),
+                None => root.join(format!("{spec}.bt")),
+            };
+            if let Some(other) = seen.get(&name) {
+                if other.as_ref().and_then(|o| std::fs::canonicalize(o).ok()) != std::fs::canonicalize(&file).ok() {
+                    return fail(format!("two different modules are called '{name}'"));
                 }
-                None => {}
+                continue;
             }
             let module = match std::fs::read_to_string(&file) {
                 Ok(module) => module,
                 Err(e) => return fail(format!("cannot read {}: {e}", file.display())),
             };
+            if let Some((_, dir)) = &fence {
+                let inside = std::fs::canonicalize(&file).ok().zip(std::fs::canonicalize(dir).ok()).is_some_and(|(f, d)| f.starts_with(d));
+                if !inside {
+                    return fail(format!("'{spec}' is outside its repository"));
+                }
+                if module.lines().any(|l| l.starts_with(MARK)) {
+                    return fail(format!("'{spec}' holds a '//bt:module' line, which a fetched module cannot"));
+                }
+            }
             seen.insert(name, Some(file.clone()));
             if !out.ends_with('\n') {
                 out.push('\n');
@@ -115,7 +197,7 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
             let start = out.lines().count() as u32 + 2;
             out.push_str(&format!("{MARK}{spec}\n{module}"));
             let folder = spec.rsplit_once('/').map_or("", |s| s.0).to_string();
-            queue.push_back((folder, file.display().to_string(), start, module));
+            queue.push_back(Pending { folder, label: file.display().to_string(), line: start, text: module, fence });
         }
     }
     Ok(out)

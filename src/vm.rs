@@ -36,6 +36,8 @@ pub struct Vm<'a> {
     files: Vec<Option<File>>,
     /// `$ read!` paths are relative to the source file.
     pub dir: PathBuf,
+    /// Set while a fetched module's `$` runs: it may not open anything.
+    pub no_files: bool,
     start: std::time::Instant,
 }
 
@@ -56,6 +58,7 @@ impl<'a> Vm<'a> {
             bss_at,
             files: Vec::new(),
             dir: PathBuf::new(),
+            no_files: false,
             start: std::time::Instant::now(),
         };
         // argv: an array of pointers to C strings, as an operating system would give it.
@@ -150,6 +153,9 @@ impl<'a> Vm<'a> {
                 got.map_or(-1, |n| n as i64)
             }
             "open" => {
+                if self.no_files {
+                    return fault("a fetched module cannot open files while it is compiled");
+                }
                 let path = self.path(arg(0))?;
                 let file = if arg(1) != 0 { File::create(path) } else { File::open(path) };
                 match file {
