@@ -375,6 +375,8 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 - A `$` constant cannot be written through its own name. Another name for it can: after
   `ys := cubes`, `push(ys, 1)` changes what every function reads. `copy` it first.
 - No package registry: `import` takes files you have, or files in a public GitHub repository.
+- Module names are shared by the whole program. A fetched `util` and your own `util.bt` collide; rename
+  yours.
 - `remove` from a map moves every later entry, so removing many keys from a big map is slow.
 - On systems with no code generator (32-bit, BSD, RISC-V) `bt run` interprets. Untested there.
 - A `--polyglot` script unpacks a program into a cache folder and runs it. Some antivirus tools

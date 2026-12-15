@@ -99,6 +99,12 @@ pub fn checkout(lock: &Path, repo: &str, version: &str) -> Result<PathBuf, Strin
         Ok(got) => got,
         Err(why) => {
             let _ = std::fs::remove_dir_all(&part);
+            // Usually a `url.insteadOf` setting that sends https://github.com/ somewhere else.
+            let why = if why.contains("not allowed") {
+                format!("{why} (your git settings rewrite https://{HOST}, and bt fetches over https only)")
+            } else {
+                why
+            };
             return Err(fail(why));
         }
     };

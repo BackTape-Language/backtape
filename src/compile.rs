@@ -174,7 +174,8 @@ fn evaluate_comptime(source: &str, name: &str, dir: &Path) -> Result<HashMap<(u3
         // `$ read!` paths start beside the file they are written in.
         let section = base.sections.iter().rev().find(|s| s.0 <= key.0);
         // Someone else's code must not put this machine's files into the program.
-        if section.is_some_and(|s| s.1.starts_with(crate::git::HOST)) {
+        let fetched = section.is_some_and(|s| s.1.starts_with(crate::git::HOST));
+        if fetched {
             for_each_in_expr(&mut (**inner).clone(), &mut |x| match &x.kind {
                 ExprKind::Call(name, _) if name == "read!" => Err(fail("a fetched module cannot use '$ read!'".into())),
                 _ => Ok(()),
@@ -187,6 +188,8 @@ fn evaluate_comptime(source: &str, name: &str, dir: &Path) -> Result<HashMap<(u3
         let mut vm = Vm::new(&module, &[]);
         let folder = section.and_then(|s| s.1.rsplit_once('/')).map_or("", |s| s.0);
         vm.dir = dir.join(folder);
+        // The check above explains; this one holds whatever the reading is called.
+        vm.no_files = fetched;
         let value = match vm.run() {
             Ok(v) => v,
             Err(Stop::Exit(code)) => return Err(fail(format!("stopped with code {code}"))),

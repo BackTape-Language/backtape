@@ -184,7 +184,8 @@ Spec: `docs/superpowers/specs/2026-12-11-python-extension-design.md`.
 https, with hooks off and links kept as plain files; `bt.lock` pins it. A fetched module is fenced:
 its relative imports are resolved inside its repository, it cannot hold a `//bt:module` line (which
 would pass its code off as local), and `$ read!` in it is refused, so building never copies this
-machine's files into the program. The fetched text is carried in the output like any module, so a
+machine's files into the program. The compile-time machine also opens nothing for it, and no program may
+name a `__` function, since the runtime's readers do not end in `!`. The fetched text is carried in the output like any module, so a
 decompiled program builds without fetching.
 
 **float32 and 2-D arrays (1.5.1).** BackTape has no 32-bit float, so a float32 buffer is widened into

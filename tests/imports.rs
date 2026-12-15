@@ -196,6 +196,9 @@ fn fetched_code_stays_in_its_repository() {
     hub.put("away.bt", &format!("import \"{path}\"\nfn f() -> int {{ 1 }}\n"));
     hub.put("marker.bt", "fn f() -> int { 1 }\n//bt:module local\nfn g() -> str { $ read!(\"data.txt\") }\n");
     hub.put("syscall.bt", "x := $ syscall!(0, 0, 0, 0)\n");
+    hub.put("outside.bt", "extern \"libc\" \"getpid\" fn pid() -> int\nx := $ pid()\n");
+    hub.put("sneaks.bt", "x := $ __read_file(addr(\"data.txt\"))\n");
+    hub.put("maybe.bt", "x := $ read!(\"data.txt\") ?? \"\"\n");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&secret, hub.lib().join("link.bt")).unwrap();
     hub.release("v1");
@@ -207,6 +210,12 @@ fn fetched_code_stays_in_its_repository() {
     hub.stops(&import("away"), "an import path starts from");
     hub.stops(&import("marker"), "bt:module");
     hub.stops(&import("syscall"), "syscall!");
+    hub.stops(&import("outside"), "only available in compiled programs");
+    hub.stops(&import("sneaks"), "belong to the runtime");
+    hub.stops(&import("maybe"), "a fetched module cannot use '$ read!'");
+    // The same by the program's own code: nothing but '!' functions may touch files.
+    hub.stops("fn f() -> int { __read_file(addr(\"x\")) }\n", "belong to the runtime");
+    hub.stops("g := __read_file\n", "belong to the runtime");
     #[cfg(unix)]
     {
         let err = hub.stops(&format!("{}print! link.token()\n", import("link")), "link.bt");
