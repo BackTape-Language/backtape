@@ -373,6 +373,8 @@ impl Writer<'_> {
             Inst::Protect(d, f, a, ..) => {
                 self.get(out, Op::C(1));
                 Self::set(out, *d);
+                // It names the tag, whether or not anything throws it.
+                self.throws = true;
                 out.extend_from_slice(&[0x02, 0x40, 0x1F, 0x40, 1, 0, 0, 0]);
                 self.get(out, *a);
                 self.get(out, *f);

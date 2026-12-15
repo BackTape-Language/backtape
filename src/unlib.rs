@@ -48,11 +48,19 @@ impl Writer {
             if c == 'f' {
                 mask |= 1 << words.len();
             }
+            // Handing over `addr` of an array would count as writing it: one that is only read
+            // goes as a copy, so that the header keeps its `const`.
+            let list = if f.writes >> i & 1 == 0 && matches!(c, 'I' | 'F') {
+                let _ = writeln!(out, "    c{i} := copy(p{i})");
+                format!("c{i}")
+            } else {
+                format!("p{i}")
+            };
             match c {
                 'f' => words.push(format!("bits(p{i})")),
                 'b' => words.push(format!("if p{i} {{ 1 }} else {{ 0 }}")),
                 's' => words.push(format!("addr(p{i}) + 16")),
-                'I' | 'F' => words.extend([format!("peek64(addr(p{i}) + 24)"), format!("len(p{i})")]),
+                'I' | 'F' => words.extend([format!("peek64(addr({list}) + 24)"), format!("len(p{i})")]),
                 _ => words.push(format!("p{i}")),
             }
             // So that the header of the rebuilt library says `const` where the first one did.

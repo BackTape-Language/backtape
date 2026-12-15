@@ -42,6 +42,27 @@ fn read(path: PathBuf) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+/// The ids of a module's sections.
+fn sections(module: &[u8]) -> Vec<u8> {
+    let (mut at, mut ids) = (8, Vec::new());
+    while at < module.len() {
+        ids.push(module[at]);
+        at += 1;
+        let (mut size, mut shift) = (0, 0);
+        loop {
+            let b = module[at];
+            at += 1;
+            size |= usize::from(b & 0x7F) << shift;
+            shift += 7;
+            if b < 0x80 {
+                break;
+            }
+        }
+        at += size;
+    }
+    ids
+}
+
 #[test]
 fn programs_print_the_same_and_come_back() {
     if !node() {
@@ -58,6 +79,8 @@ fn programs_print_the_same_and_come_back() {
         let again = dir.join("again.wasm").display().to_string();
 
         ok(run(&programs, BT, &["build", &file, "--target", "wasm", "-o", &module]));
+        // Only libraries need exception handling: a program declares no tag (section 13).
+        assert!(!sections(&std::fs::read(&module).unwrap()).contains(&13), "{name}");
         assert_eq!(ok(script(&programs, "run.mjs", &module)), expected, "{name}");
         assert_eq!(ok(run(&dir, BT, &["decompile", &module])), read(programs.join(format!("{name}.bt"))), "{name}");
 
@@ -94,6 +117,8 @@ fn a_library_answers_a_javascript_host_and_comes_back() {
     ok(run(&dir, BT, &["decompile", "demo.wasm", "-o", "back/demo.bt"]));
     ok(run(&dir, BT, &["build", "back/demo.bt", "--lib", "--target", "wasm"]));
     call("back/demo.wasm");
+    // The translation's header promises not to write the same arrays.
+    assert_eq!(read(dir.join("back/demo.h")).matches("const ").count(), read(dir.join("demo.h")).matches("const ").count());
 
     ok(run(&dir, BT, &["build", "demo.bt", "--lib", "--mirror", "--target", "wasm", "-o", "exact.wasm"]));
     assert_eq!(ok(run(&dir, BT, &["decompile", "exact.wasm"])), read(dir.join("demo.bt")));

@@ -44,6 +44,11 @@ fn python() -> Option<String> {
     None
 }
 
+/// How many promises not to write the header beside `dir`'s library makes.
+fn consts(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("demo.h")).unwrap().matches("const ").count()
+}
+
 const LIBRARY: &str = if cfg!(windows) {
     "demo.dll"
 } else if cfg!(target_os = "macos") {
@@ -148,12 +153,14 @@ fn library_mistakes_are_explained() {
 fn a_library_without_its_source_translates_into_one_that_answers_the_same() {
     let dir = scratch("translate");
     ok(run(&dir, BT, &["build", "demo.bt", "--lib"]));
+    let promised = consts(&dir);
     let text = ok(run(&dir, BT, &["decompile", LIBRARY]));
     assert!(!text.contains("SECRET-COMMENT"));
     std::fs::write(dir.join("back.bt"), text).unwrap();
     std::fs::remove_file(dir.join(LIBRARY)).unwrap();
     std::fs::remove_file(dir.join("demo.h")).unwrap();
     ok(run(&dir, BT, &["build", "back.bt", "--lib", "-o", LIBRARY]));
+    assert_eq!(consts(&dir), promised);
     call(&dir);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -144,7 +144,8 @@ fn hosted(source: &str, target: Target, fixed: &str, glue: &str, what: &str) -> 
 /// A C library: the module and its header.
 pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Result<(Module, String, Vec<String>), Error> {
     let (first, checked) = front(source, target)?;
-    let exports = crate::clib::exports(name, &first, &checked)?;
+    let wasm = target == Target::Wasm;
+    let exports = crate::clib::exports(name, &first, &checked, wasm)?;
     // Nothing would run top-level code at a moment the caller could rely on.
     let constant = |s: &&Stmt| matches!(s, Stmt::Let { name, .. } if checked.consts.iter().any(|c| c.0 == *name));
     if let Some(s) = first.main.iter().find(|s| !constant(s)) {
@@ -157,7 +158,6 @@ pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Re
         return Err(Error::new(line, 1, "a library only defines things: move this into a function".into()));
     }
     // WebAssembly's stack is the engine's own, not memory the library can provide.
-    let wasm = target == Target::Wasm;
     let stack = if wasm { 0 } else { crate::native::stack_budget(target) + (2 << 20) };
     let glue = crate::clib::glue(&exports, stack);
     let (prog, checked) = hosted(source, target, CGLUE, &glue, "library glue")?;

@@ -394,7 +394,7 @@ same target. Build with `--mirror` to put the exact source inside instead.
 
 ```sh
 bt build tool.bt --target wasm           # tool.wasm, a WASI program
-node --no-warnings run.mjs tool.wasm     # or any host with WASI preview1
+node --no-warnings run.mjs tool.wasm     # a WASI preview1 host; tested with Node
 bt build speed.bt --lib --target wasm    # speed.wasm and speed.h
 ```
 
@@ -420,7 +420,8 @@ const loud = lib.shout(at);                  // export fn shout(s: str) -> str
 ```
 
 Errors work as in the other libraries: the call gives 0, and `speed_error()` points at why. A library
-needs WebAssembly exception handling: Node 25 or later, or a current browser.
+needs WebAssembly exception handling (`try_table`), which Node 26 has; that and Node's WASI are what
+is tested.
 [`tests/wasm/call.mjs`](tests/wasm/call.mjs) shows every kind of value.
 
 `bt decompile` reads both. A program carries its source unless you `--strip` it, a library only with
@@ -461,7 +462,7 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 - `remove` from a map moves every later entry, so removing many keys from a big map is slow.
 - On systems with no code generator (32-bit, BSD, RISC-V) `bt run` interprets. Untested there.
 - WebAssembly: how deep calls may go is the host's to say, about 5,000 in Node by default (native
-  programs go a million), and running out is the host's `RangeError`, not a BackTape message.
+  programs go far deeper), and running out is the host's `RangeError`, not a BackTape message.
   `node --stack-size=8000` goes further.
 - A `--polyglot` script unpacks a program into a cache folder and runs it. Some antivirus tools
   object to that.

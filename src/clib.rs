@@ -116,9 +116,12 @@ pub fn check_name(name: &str) -> Result<(), String> {
     Err(format!("'{name}' cannot name a library: use letters, digits and '_', or give another name with -o"))
 }
 
-pub fn exports(name: &str, prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> {
+pub fn exports(name: &str, prog: &Program, checked: &Checked, alloc: bool) -> Result<Vec<Export>, Error> {
     let mut out: Vec<Export> = Vec::new();
-    let mut taken: HashSet<String> = ["alloc", "error", "free"].map(|own| format!("{name}_{own}")).into();
+    let mut taken: HashSet<String> = [format!("{name}_error"), format!("{name}_free")].into();
+    if alloc {
+        taken.insert(format!("{name}_alloc"));
+    }
     let runtime = crate::compile::runtime_externs();
     for f in prog.funcs.iter().filter(|f| f.exported && !f.prelude) {
         let symbol = f.name.trim_end_matches('!').to_string();
