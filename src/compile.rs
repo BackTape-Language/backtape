@@ -23,6 +23,7 @@ pub enum Target {
     LinuxX64,
     LinuxArm,
     WindowsX64,
+    Wasm,
 }
 
 pub const NATIVE: [Target; 5] =
@@ -37,11 +38,12 @@ impl Target {
             Target::LinuxX64 => "linux-x64",
             Target::LinuxArm => "linux-arm64",
             Target::WindowsX64 => "windows-x64",
+            Target::Wasm => "wasm",
         }
     }
 
     pub fn parse(s: &str) -> Option<Target> {
-        NATIVE.iter().copied().find(|t| t.name() == s)
+        NATIVE.iter().copied().chain([Target::Wasm]).find(|t| t.name() == s)
     }
 
     pub fn host() -> Option<Target> {
@@ -70,6 +72,7 @@ impl Target {
             Target::LinuxX64 => &["linux-x64", "linux-exe", "exe"],
             Target::LinuxArm => &["linux-arm64", "linux-exe", "exe"],
             Target::WindowsX64 => &["windows", "windows-exe", "exe"],
+            Target::Wasm => &["wasm", "exe"],
         }
     }
 
@@ -141,7 +144,8 @@ fn hosted(source: &str, target: Target, fixed: &str, glue: &str, what: &str) -> 
 /// A C library: the module and its header.
 pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Result<(Module, String, Vec<String>), Error> {
     let (first, checked) = front(source, target)?;
-    let exports = crate::clib::exports(name, &first, &checked)?;
+    let wasm = target == Target::Wasm;
+    let exports = crate::clib::exports(name, &first, &checked, wasm)?;
     // Nothing would run top-level code at a moment the caller could rely on.
     let constant = |s: &&Stmt| matches!(s, Stmt::Let { name, .. } if checked.consts.iter().any(|c| c.0 == *name));
     if let Some(s) = first.main.iter().find(|s| !constant(s)) {
@@ -153,15 +157,20 @@ pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Re
         };
         return Err(Error::new(line, 1, "a library only defines things: move this into a function".into()));
     }
-    let glue = crate::clib::glue(&exports, crate::native::stack_budget(target));
+    // WebAssembly's stack is the engine's own, not memory the library can provide.
+    let stack = if wasm { 0 } else { crate::native::stack_budget(target) + (2 << 20) };
+    let glue = crate::clib::glue(&exports, stack);
     let (prog, checked) = hosted(source, target, CGLUE, &glue, "library glue")?;
     let mut offered: Vec<(String, String)> =
         exports.iter().enumerate().map(|(i, e)| (e.symbol.clone(), format!("__lib_w{i}"))).collect();
+    if wasm {
+        offered.push((format!("{name}_alloc"), "__lib_malloc".into()));
+    }
     offered.push((format!("{name}_error"), format!("__lib_w{}", exports.len())));
     offered.push((format!("{name}_free"), format!("__lib_w{}", exports.len() + 1)));
     let mut module = finish(source, file, prog, checked, Some(&offered))?;
     module.floats = exports.iter().map(|e| e.floats()).collect();
-    Ok((module, crate::clib::header(name, &exports), crate::clib::signatures(&exports)))
+    Ok((module, crate::clib::header(name, &exports, wasm), crate::clib::signatures(&exports, wasm)))
 }
 
 pub fn compile(source: &str, file: &Path, target: Target) -> Result<Module, Error> {

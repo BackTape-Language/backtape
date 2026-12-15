@@ -17,6 +17,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.os == 'ubuntu-latest' && '3.11' || '3.x' }}
+      # WebAssembly exception handling, which libraries use, needs a recent Node.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
       - name: Which Python, and what its extension modules are called
         shell: bash
         run: |
@@ -25,6 +29,7 @@ jobs:
         env:
           BT_REQUIRE_PYTHON: "1"
           BT_REQUIRE_CC: "1"
+          BT_REQUIRE_NODE: "1"
       - name: Random programs, interpreter against compiled and translated
         shell: bash
         run: |

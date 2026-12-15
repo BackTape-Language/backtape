@@ -26,6 +26,47 @@ os "linux-x64" "linux-arm64" {
     extern "libc" "free" fn __lib_release(p: int)
     fn __lib_me() -> int { __lib_thread() }
 }
+// One thread, so no lock. What the host holds comes from blocks whose sizes are powers of two,
+// with the power kept in the word before; a freed one waits in the list for its size (58..86),
+// and new ones are cut from the chunk between words 90 and 91.
+os "wasm" {
+    fn __lib_os_lock(l: int) { }
+    fn __lib_os_unlock(l: int) { }
+    fn __lib_me() -> int { 1 }
+
+    fn __lib_malloc(n: int) -> int {
+        if n < 0 or n > 1073741824 { return 0 }
+        power := 4
+        while (1 << power) < n + 8 { power += 1 }
+        head := __lib_slot(54 + power)
+        block := peek64(head)
+        if block != 0 {
+            poke64(head, peek64(block + 8))
+        } else {
+            size := 1 << power
+            if __lib_get(90) + size > __lib_get(91) {
+                chunk := size
+                if chunk < 65536 { chunk = 65536 }
+                got := __os_alloc(chunk)
+                if got == 0 { return 0 }
+                __lib_set(90, got)
+                __lib_set(91, got + chunk)
+            }
+            block = __lib_get(90)
+            __lib_set(90, block + size)
+        }
+        poke64(block, power)
+        block + 8
+    }
+
+    fn __lib_release(p: int) {
+        if p == 0 { return }
+        head := __lib_slot(54 + peek64(p - 8))
+        poke64(p, peek64(head))
+        poke64(head, p - 8)
+    }
+}
+
 os "windows" {
     extern "kernel32" "AcquireSRWLockExclusive" fn __lib_os_lock(l: int)
     extern "kernel32" "ReleaseSRWLockExclusive" fn __lib_os_unlock(l: int)
@@ -98,6 +139,8 @@ fn __lib_failed() {
 
 // Runs `func(0)` on the library's stack. True when it came back the ordinary way.
 fn __lib_run(func: int) -> bool {
+    // A call the host cut short (WebAssembly out of stack) left its levels behind.
+    while __depth() > 0 { __leave() }
     start := __depth()
     __lib_set(4, 0)
     __lib_set(6, __lib_slot(8))
@@ -125,7 +168,7 @@ fn __lib_ready() -> bool {
         if table == 0 { return false }
         __lib_set(41, table)
     }
-    if __lib_get(2) == 0 {
+    if __lib_get(2) == 0 and __lib_stack_size() > 0 {
         size := __lib_stack_size()
         low := __os_alloc(size)
         if low == 0 { return false }

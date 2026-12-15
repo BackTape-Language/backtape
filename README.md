@@ -270,7 +270,7 @@ import "github.com/user/repo/path/shapes@v1"      // user/repo, the file path/sh
 bt run FILE [ARGS...]      run a .bt or .btb file (--interpret skips compiling)
 bt build FILE [options]    compile
     -o NAME                where to write it
-    --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64
+    --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, wasm
     --btb                  portable BackTape Binary, runs anywhere bt does
     --polyglot             one script that runs on macOS, Linux and Windows
     --strip                leave the source out
@@ -351,7 +351,8 @@ a list first; as a 10,000 x 1,000 array they take 5.2 ms, against 141 ms.
 
 ## Libraries for C and everything that calls C
 
-Build the same `export fn` functions into a `.dylib`, `.so` or `.dll`, with no C compiler:
+Build the same `export fn` functions into a `.dylib`, `.so` or `.dll`, with no C compiler (for
+`.wasm`, see [WebAssembly](#webassembly)):
 
 ```sh
 bt build speed.bt --lib            # libspeed.dylib (.so, or speed.dll) and speed.h
@@ -389,6 +390,43 @@ machine code, with the same exports, into BackTape that builds back into a libra
 `bt build translated.bt --lib -o libspeed.dylib`. The translation is long and builds only for the
 same target. Build with `--mirror` to put the exact source inside instead.
 
+## WebAssembly
+
+```sh
+bt build tool.bt --target wasm           # tool.wasm, a WASI program
+node --no-warnings run.mjs tool.wasm     # a WASI preview1 host; tested with Node
+bt build speed.bt --lib --target wasm    # speed.wasm and speed.h
+```
+
+[`tests/wasm/run.mjs`](tests/wasm/run.mjs) is a ten-line Node host for programs. Programs see the
+files under the directory the host opens first. There is one thread, so `each` and `gpu each` run in
+order, and `extern` reaches only WASI.
+
+A library is called as C on 32-bit WebAssembly would be: `speed.h` is the list of its functions.
+An `int` is a `BigInt` in JavaScript, a `bool` is 0 or 1, and a `str` or array is a place in the
+library's memory, which `speed_alloc` hands out and `speed_free` takes back:
+
+```js
+const wasi = new WASI({ version: 'preview1' });
+const module = await WebAssembly.compile(fs.readFileSync('speed.wasm'));
+const instance = await WebAssembly.instantiate(module, wasi.getImportObject());
+wasi.initialize(instance);
+const lib = instance.exports;
+
+const text = new TextEncoder().encode('tape\0');
+const at = lib.speed_alloc(BigInt(text.length));
+new Uint8Array(lib.memory.buffer).set(text, at);
+const loud = lib.shout(at);                  // export fn shout(s: str) -> str
+```
+
+Errors work as in the other libraries: the call gives 0, and `speed_error()` points at why. A library
+needs WebAssembly exception handling (`try_table`), which Node 26 has; that and Node's WASI are what
+is tested.
+[`tests/wasm/call.mjs`](tests/wasm/call.mjs) shows every kind of value.
+
+`bt decompile` reads both. A program carries its source unless you `--strip` it, a library only with
+`--mirror`; otherwise you get a translation that builds back with `--target wasm`.
+
 ## Speed and size
 
 Apple M5, best of three, seconds. `clang -O2` is the yardstick.
@@ -404,7 +442,7 @@ Apple M5, best of three, seconds. `clang -O2` is the yardstick.
 So: about 1.5 times the time of optimised C on one core, and ahead only where it can use more cores.
 Building a "hello" takes 3 ms (clang: 32 ms). The compiler is under 1 MB with no dependencies.
 
-A stripped "hi" is 1.4 KB on Linux x86-64, 1.5 KB on Linux arm64, 3 KB on Windows, 8.5 KB on Intel
+A stripped "hi" is 2 KB as WebAssembly, 1.4 KB on Linux x86-64, 1.5 KB on Linux arm64, 3 KB on Windows, 8.5 KB on Intel
 macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `benches/run.sh`.
 
 ## Limits
@@ -423,6 +461,9 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   yours.
 - `remove` from a map moves every later entry, so removing many keys from a big map is slow.
 - On systems with no code generator (32-bit, BSD, RISC-V) `bt run` interprets. Untested there.
+- WebAssembly: how deep calls may go is the host's to say, about 5,000 in Node by default (native
+  programs go far deeper), and running out is the host's `RangeError`, not a BackTape message.
+  `node --stack-size=8000` goes further.
 - A `--polyglot` script unpacks a program into a cache folder and runs it. Some antivirus tools
   object to that.
 

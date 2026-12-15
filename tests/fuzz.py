@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Differential testing: random programs must print the same under the interpreter, every native
-target this machine can run, and a stripped binary translated back and rebuilt."""
-import os, random, subprocess, sys, tempfile, platform
+target this machine can run, WebAssembly under Node, and a stripped binary translated back and rebuilt."""
+import os, random, shutil, subprocess, sys, tempfile, platform
+
+NODE = shutil.which("node")
+WASM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasm", "run.mjs")
 
 BT = os.path.abspath(os.environ.get("BT", "target/release/bt" + (".exe" if os.name == "nt" else "")))
 INTS = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]
@@ -155,6 +158,7 @@ def main():
     host = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
     cpu = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
     targets = [f"{host}-{cpu}"] + (["macos-x64"] if host == "macos" and cpu == "arm64" else [])
+    targets += ["wasm"] if NODE else []
     failures = 0
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
@@ -166,11 +170,12 @@ def main():
                 problems.append(f"interpreter failed: {want[2][:300]}")
             for t in targets:
                 exe = os.path.join(d, t + (".exe" if os.name == "nt" else ""))
+                how = [NODE, "--no-warnings", WASM] if t == "wasm" else []
                 got = run([BT, "build", src, "--target", t, "--strip", "-o", exe], d)
                 if got[0] != 0:
                     problems.append(f"{t} build: {got[2][:300]}")
                     continue
-                got = run([exe], d)
+                got = run(how + [exe], d)
                 if got[:2] != want[:2]:
                     problems.append(f"{t} differs (exit {got[0]}) {got[2][:200]}")
                 back = os.path.join(d, "back.bt")
@@ -180,7 +185,7 @@ def main():
                 if step[0] != 0:
                     problems.append(f"{t} round trip: {step[2][:300]}")
                     continue
-                got = run([exe + "2"], d)
+                got = run(how + [exe + "2"], d)
                 if got[:2] != want[:2]:
                     problems.append(f"{t} translated differs (exit {got[0]}) {got[1][-200:]!r}")
             if problems:

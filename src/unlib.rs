@@ -2,6 +2,8 @@
 //! registers, and each function the library offered becomes an `export fn` that puts its values
 //! where C would, runs the machine from there and takes the result out.
 
+use crate::clib::bt_type;
+use crate::decompile::LIFTED_TEXT;
 use crate::image::{Arch, Function, Library, Os};
 use crate::native::{Place, places};
 use std::fmt::Write;
@@ -27,17 +29,6 @@ pub(super) fn registers(arch: Arch, os: Os) -> Vec<String> {
     ints.into_iter().chain(floats).chain(result.into_iter().map(String::from)).collect()
 }
 
-fn kind(letter: char) -> &'static str {
-    match letter {
-        'f' => "float",
-        'b' => "bool",
-        's' => "str",
-        'I' => "[int]",
-        'F' => "[float]",
-        _ => "int",
-    }
-}
-
 struct Writer {
     arch: Arch,
     os: Os,
@@ -46,8 +37,8 @@ struct Writer {
 impl Writer {
     fn stub(&self, out: &mut String, f: &Function) {
         let (ints, floats, shadow) = convention(self.arch, self.os);
-        let params: Vec<String> = f.params.chars().enumerate().map(|(i, c)| format!("p{i}: {}", kind(c))).collect();
-        let arrow = if f.ret == 'v' { String::new() } else { format!(" -> {}", kind(f.ret)) };
+        let params: Vec<String> = f.params.chars().enumerate().map(|(i, c)| format!("p{i}: {}", bt_type(c))).collect();
+        let arrow = if f.ret == 'v' { String::new() } else { format!(" -> {}", bt_type(f.ret)) };
         let _ = writeln!(out, "\nexport fn {}!({}){arrow} {{\n    lifted_ready()", f.symbol, params.join(", "));
 
         // What C would pass, and which of it is floating point.
@@ -57,11 +48,19 @@ impl Writer {
             if c == 'f' {
                 mask |= 1 << words.len();
             }
+            // Handing over `addr` of an array would count as writing it: one that is only read
+            // goes as a copy, so that the header keeps its `const`.
+            let list = if f.writes >> i & 1 == 0 && matches!(c, 'I' | 'F') {
+                let _ = writeln!(out, "    c{i} := copy(p{i})");
+                format!("c{i}")
+            } else {
+                format!("p{i}")
+            };
             match c {
                 'f' => words.push(format!("bits(p{i})")),
                 'b' => words.push(format!("if p{i} {{ 1 }} else {{ 0 }}")),
                 's' => words.push(format!("addr(p{i}) + 16")),
-                'I' | 'F' => words.extend([format!("peek64(addr(p{i}) + 24)"), format!("len(p{i})")]),
+                'I' | 'F' => words.extend([format!("peek64(addr({list}) + 24)"), format!("len(p{i})")]),
                 _ => words.push(format!("p{i}")),
             }
             // So that the header of the rebuilt library says `const` where the first one did.
@@ -111,8 +110,7 @@ pub(super) fn exports(arch: Arch, os: Os, library: &Library) -> String {
     let mut out = format!(
         "\nfn lifted_values() -> [int] {{\n    [{zeros}]\n}}\n\
          \nfn lifted_ready() {{\n    if peek64(lifted_state) == 0 {{\n        lifted_load()\n        poke64(lifted_state, 1)\n    }}\n}}\n\
-         \nfn lifted_text(p: int) -> str {{\n    parts: [str] := []\n    i := 0\n    while peek8(p + i) != 0 {{\n        push(parts, chr(peek8(p + i)))\n        i += 1\n    }}\n    join(parts, \"\")\n}}\n\
-         \n// The library's own last error, passed on as this one's.\nfn lifted_check!() {{\n    r := lifted_machine!({:#x}, lifted_values())\n    if r[0] != 0 {{\n        message := lifted_text(r[0])\n        if slice(message, 0, 5) == \"exit \" {{\n            code := 0\n            for i in 5..len(message) {{\n                code = code * 10 + ord(slice(message, i, i + 1)) - 48\n            }}\n            exit! code\n        }}\n        assert(false, message)\n    }}\n}}\n\
+         {LIFTED_TEXT}\n// The library's own last error, passed on as this one's.\nfn lifted_check!() {{\n    r := lifted_machine!({:#x}, lifted_values())\n    if r[0] != 0 {{\n        message := lifted_text(r[0])\n        if slice(message, 0, 5) == \"exit \" {{\n            code := 0\n            for i in 5..len(message) {{\n                code = code * 10 + ord(slice(message, i, i + 1)) - 48\n            }}\n            exit! code\n        }}\n        assert(false, message)\n    }}\n}}\n\
          \nfn lifted_free!(given: int) {{\n    values := lifted_values()\n    values[0] = given\n    lifted_machine!({:#x}, values)\n}}\n",
         error.at, free.at
     );

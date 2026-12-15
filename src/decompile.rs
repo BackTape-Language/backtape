@@ -5,7 +5,20 @@ use crate::btb;
 use crate::image;
 use crate::ir::*;
 use crate::lift;
+use crate::unwasm;
 use std::fmt::Write;
+
+/// A str from a zero-ended one in raw memory.
+pub const LIFTED_TEXT: &str = "\nfn lifted_text(p: int) -> str {
+    parts: [str] := []
+    i := 0
+    while peek8(p + i) != 0 {
+        push(parts, chr(peek8(p + i)))
+        i += 1
+    }
+    join(parts, \"\")
+}
+";
 
 pub fn decompile(file: &[u8], name: &str) -> Result<String, String> {
     if btb::is_btb(file) {
@@ -14,6 +27,9 @@ pub fn decompile(file: &[u8], name: &str) -> Result<String, String> {
     }
     if let Some(source) = btb::embedded_source(file) {
         return Ok(source);
+    }
+    if file.starts_with(b"\0asm") {
+        return unwasm::decompile(file, name);
     }
     lift::lift(&image::load(file)?, name)
 }
@@ -85,8 +101,20 @@ fn unary(k: UnK, a: Op) -> String {
 
 /// Each function keeps its shape: numbered values, and a block number to jump with.
 fn from_ir(m: &Module, name: &str) -> String {
+    let mut out = header(name);
+    functions(&mut out, m, "");
+    start(&mut out, m, true);
+    out
+}
+
+pub fn header(name: &str) -> String {
     let mut out = format!("// Decompiled from {name} by bt {}.\n", env!("CARGO_PKG_VERSION"));
     out.push_str("// 'm' is the program's memory: variables first, then its constants.\n");
+    out
+}
+
+/// The imports and the functions. `prefix` keeps their names clear of a library's own.
+pub fn functions(out: &mut String, m: &Module, prefix: &str) {
     for (index, x) in m.imports.iter().enumerate() {
         if x.symbol != "spawn" {
             let signature = match x.symbol.as_str() {
@@ -97,7 +125,8 @@ fn from_ir(m: &Module, name: &str) -> String {
                 _ => "() -> int",
             };
             let mut signature = signature.to_string();
-            if x.float_params != 0 || x.float_ret {
+            // A WebAssembly import, like a float one, says how many values it takes by its calls.
+            if x.float_params != 0 || x.float_ret || x.lib.starts_with("wasi") || x.lib == "wasm" {
                 // A library function of the program's own: its calls say how many values it takes.
                 let arity = m.funcs.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.insts).find_map(|i| match i {
                     Inst::CallExt(_, n, args) if *n == index => Some(args.len()),
@@ -119,22 +148,24 @@ fn from_ir(m: &Module, name: &str) -> String {
         match i {
             Inst::FuncAddr(_, f) if !pointed.contains(f) => pointed.push(*f),
             Inst::CallPtr(_, _, a) if !arities.contains(&a.len()) => arities.push(a.len()),
+            // In a library the call that is guarded is one more call through a pointer.
+            Inst::Protect(..) if !arities.contains(&1) => arities.push(1),
             _ => {}
         }
     }
     for &n in &arities {
         let params: String = (0..n).map(|i| format!(", p{i}: int")).collect();
         let pass: String = (0..n).map(|i| format!(", p{i}")).collect();
-        let _ = write!(out, "\nfn call{n}!(m: int, f: int{params}) -> int {{\n    match f {{\n");
+        let _ = write!(out, "\nfn {prefix}call{n}!(m: int, f: int{params}) -> int {{\n    match f {{\n");
         for &f in pointed.iter().filter(|&&f| m.funcs[f].params as usize == n) {
-            let _ = writeln!(out, "        {f} => return f{f}!(m{pass})");
+            let _ = writeln!(out, "        {f} => return {prefix}f{f}!(m{pass})");
         }
         out.push_str("        else => exit! 70\n    }\n    0\n}\n");
     }
 
     for (id, f) in m.funcs.iter().enumerate() {
         let params: String = (0..f.params).map(|i| format!(", p{i}: int")).collect();
-        let _ = write!(out, "\nfn f{id}!(m: int{params}) -> int {{\n");
+        let _ = write!(out, "\nfn {prefix}f{id}!(m: int{params}) -> int {{\n");
         for v in 0..f.nvregs {
             let from = if v < f.params { format!("p{v}") } else { "0".into() };
             let _ = writeln!(out, "    v{v} := {from}");
@@ -143,7 +174,7 @@ fn from_ir(m: &Module, name: &str) -> String {
         for (b, block) in f.blocks.iter().enumerate() {
             let _ = writeln!(out, "            {b} => {{");
             for i in &block.insts {
-                let line = statement(m, i);
+                let line = statement(m, i, prefix);
                 let _ = writeln!(out, "                {line}");
             }
             let end = match &block.term {
@@ -160,26 +191,38 @@ fn from_ir(m: &Module, name: &str) -> String {
         }
         out.push_str("            else => exit! 70\n        }\n    }\n}\n");
     }
+}
 
-    let bss = m.bss.next_multiple_of(16);
-    let _ = write!(out, "\n// ---- start ----\nm := bytes({})\n", bss as usize + m.data.len() + 8);
+/// How many words `data` needs behind the variables.
+pub fn size(m: &Module) -> usize {
+    m.bss.next_multiple_of(16) as usize + m.data.len() + 8
+}
+
+/// The lines that put the constants into `memory`.
+pub fn constants(out: &mut String, m: &Module, memory: &str) {
+    let bss = m.bss.next_multiple_of(16) as usize;
     for (i, word) in m.data.chunks(8).enumerate() {
         let mut b = [0; 8];
         b[..word.len()].copy_from_slice(word);
         if u64::from_le_bytes(b) != 0 {
-            let _ = writeln!(out, "poke64(m + {}, {:#x})", bss as usize + i * 8, u64::from_le_bytes(b));
+            let _ = writeln!(out, "poke64({memory} + {}, {:#x})", bss + i * 8, u64::from_le_bytes(b));
         }
     }
-    // The arguments, as the operating system would hand them over.
-    let _ = write!(
-        out,
-        "words := args!()\nargv := bytes((len(words) + 2) * 8)\npoke64(argv, addr(\"program\") + 16)\nfor i in 0..len(words) {{\n    poke64(argv + (i + 1) * 8, addr(words[i]) + 16)\n}}\npoke64(m + 8, len(words) + 1)\npoke64(m + 16, argv)\nf{}!(m)\n",
-        m.main
-    );
-    out
 }
 
-fn statement(m: &Module, i: &Inst) -> String {
+/// The top-level code of a program. `arguments`: hand them over as a native system would.
+pub fn start(out: &mut String, m: &Module, arguments: bool) {
+    let _ = write!(out, "\n// ---- start ----\nm := bytes({})\n", size(m));
+    constants(out, m, "m");
+    if arguments {
+        out.push_str(
+            "words := args!()\nargv := bytes((len(words) + 2) * 8)\npoke64(argv, addr(\"program\") + 16)\nfor i in 0..len(words) {\n    poke64(argv + (i + 1) * 8, addr(words[i]) + 16)\n}\npoke64(m + 8, len(words) + 1)\npoke64(m + 16, argv)\n",
+        );
+    }
+    let _ = writeln!(out, "f{}!(m)", m.main);
+}
+
+fn statement(m: &Module, i: &Inst, prefix: &str) -> String {
     let bss = m.bss.next_multiple_of(16);
     let args = |a: &[Op]| a.iter().map(|o| operand(*o)).collect::<Vec<_>>().join(", ");
     let more = |a: &[Op]| a.iter().map(|o| format!(", {}", operand(*o))).collect::<String>();
@@ -190,8 +233,8 @@ fn statement(m: &Module, i: &Inst) -> String {
         Inst::Un(k, d, a) => format!("v{d} = {}", unary(*k, *a)),
         Inst::Load(d, a, off, size) => format!("v{d} = peek{}({} + {off})", size * 8, operand(*a)),
         Inst::Store(a, off, v, size) => format!("poke{}({} + {off}, {})", size * 8, operand(*a), operand(*v)),
-        Inst::Call(d, f, a) => assign(d, format!("f{f}!(m{})", more(a))),
-        Inst::CallPtr(d, p, a) => assign(d, format!("call{}!(m, {}{})", a.len(), operand(*p), more(a))),
+        Inst::Call(d, f, a) => assign(d, format!("{prefix}f{f}!(m{})", more(a))),
+        Inst::CallPtr(d, p, a) => assign(d, format!("{prefix}call{}!(m, {}{})", a.len(), operand(*p), more(a))),
         Inst::CallExt(d, x, a) => {
             let symbol = &m.imports[*x].symbol;
             // No threads here: reporting failure makes the runtime do that share itself.
@@ -218,7 +261,12 @@ fn statement(m: &Module, i: &Inst) -> String {
         Inst::Data(d, off) => format!("v{d} = m + {}", bss + off),
         Inst::Bss(d, off) => format!("v{d} = m + {off}"),
         Inst::Clone(d, ..) => format!("v{d} = -11"),
+        // Only a library has these: the call runs plainly, and an escape ends it with the message.
+        Inst::Protect(d, f, a, ..) if !prefix.is_empty() => {
+            format!("{prefix}call1!(m, {}, {})\n                v{d} = 0", operand(*f), operand(*a))
+        }
         Inst::Protect(d, ..) => format!("v{d} = 1"),
+        Inst::Escape(area) if !prefix.is_empty() => format!("{prefix}escaped!({})", operand(*area)),
         Inst::Escape(..) => "exit! 70".to_string(),
     }
 }
