@@ -190,6 +190,59 @@ Reading back (`unwasm.rs`) inverts exactly those shapes into IR and refuses any 
 IR writer of `.btb` does the rest. Addresses are written as a base global plus an offset, which is
 what tells them from numbers.
 
+## Whole numbers, maths, bytes, errors (1.6)
+
+Six holes found by playing with 1.5.5 like a new user. Rule for all of them: no new IR operation;
+each lives in the lowerer, the prelude or the glue, so the code generators, the interpreter, the
+decompiler and the web build did not change.
+
+**Overflow stops.** `arith()` in `lower.rs` checks every `+ - *` and unary minus with operations that
+already exist: for `a + c` with a constant `c >= 0` the answer is fine when `a <= r`; for two unknowns
+`0 <= (a ^ r) & (b ^ r)` is the sign test; a product is fine when `MulH(a, b) == Sar(r, 63)`. A failed
+check goes through `require(..., "integer overflow")`, so it has the file and line like any crash.
+Constants make most checks one compare. The cost measured between 0 and 20% on call-heavy
+arithmetic (fib: 30 → 31 ms quiet, 96 → 116 ms on a loaded machine), nothing on memory-bound code. Three things turn it off, because they mean wrapping: `Cx.wrap` is set for the
+prelude (hashes, random numbers), for decompiled and translated programs (the pragma at the top of
+their text), and for `gpu each` loops that get a shader (a shader cannot stop, so the CPU copy must
+agree with it). `wadd wsub wmul` are the explicit forms. `-9223372036854775808` is written as a minus
+and the literal `9223372036854775808`, which the lexer accepts only after a minus. `int(1e30)` still
+saturates: it is a conversion, not arithmetic, and breaking it would break every parser of numbers.
+
+**Maths in BackTape.** `exp log sin cos tan atan asin acos atan2 pow ceil round` are prelude code, so
+a WebAssembly build, an Intel build and a Mac give the same bits (a libm call would not exist on a
+bare executable). Argument reduction for `sin cos tan` carries a quarter turn as three doubles with
+exact products (`__two_prod_tail`), good to `|x| < 1e15`; `pow` takes a double-double logarithm for
+non-integer exponents; whole exponents up to 32 are repeated squaring, which is exact for floats that
+fit. `tests/math_accuracy.py` compares 400 random arguments per function with Python's `math`
+and fails above 4 units in the last place; the measured worst is 3. `**` is `power()` in the parser,
+between unary and postfix, right-associative, and becomes `pow(a, b)`; `x **= n` becomes
+`x = pow(x, n)`. For `int ** int` the result is an `int`, checked for overflow like `*`.
+
+**Bytes for bools.** `[bool]` stores a byte per item (`element()` in the lowerer picks byte or word
+addressing from the static type). Everything that touches a list's data has a byte version in the
+prelude (`__list_bnew`, `__list_bpush`, ...), kept apart so ordinary lists did not slow down. Maps
+keep word lists inside, even for bool values. The C ABI is unchanged (`int64_t` words, converted at
+the boundary) and Python reads and writes bytes directly.
+
+**Every mistake.** `Error` holds `more`. The parser skips to the next statement on a mistake
+(indentation-aware: it stops at a line that starts less deep than the broken statement, and an error
+at a line start resumes there). The checker recovers per statement, per function and per top-level
+statement: a name that failed to declare is declared with its written type, or poisoned so uses of it
+stay quiet, and a block whose last line failed has type `Never` so its function does not also fail
+on the result. Output stops at 20. Declarations stay first-error because everything after them
+depends on them.
+
+**Shaders say no.** `msl.rs` returns `Result<String, String>`; each refusal has a reason
+("it uses a float", "it calls ..."). `bt shader` prints `file:line: this loop runs on the CPU,
+because ...`. Floats stay CPU-only: the answers would differ.
+
+**Python.** Lists copy in by reading the list object's item array directly and a float's value from
+its object (`type == float` is checked against the type pointer found at load), so the common case
+makes no C call per item (1.5.5: 10.5 ms for 1,000,000 floats, now 4.0 ms; Python's `sum`: 6.0 ms).
+`T?` results come back as the value or `None` (the optional is a record: tag at +8, payload at +16).
+`ml_doc` is the signature, then the `//` lines directly above `export fn`; the module's `__doc__` is the
+comment at the top of the file.
+
 ## Python modules (v2)
 
 `bt build FILE --python` writes a CPython extension module (`NAME.abi3.so`, `NAME.pyd`): a Mach-O
