@@ -12,3 +12,9 @@ print! tally.first([7, 8]), $ shapes.square(1.0)
 print! shapes.unit, shapes.scaled(2), shapes.sides[0], tally.cheer(), tally.loud
 h: shapes.Held<shapes.Held<int>> := shapes.held(shapes.Held { item: 5 })
 print! h
+k: shapes.Kind := shapes.Kind.Solid(3)
+print! k, shapes.kind(0), shapes.flat, k == shapes.Kind.Flat
+match shapes.kind(2) {
+    Flat => print! "flat"
+    Solid(n) => print! "solid {n}"
+}

@@ -8,9 +8,22 @@ use std::collections::{HashMap, HashSet};
 pub struct RecInfo {
     pub name: String,
     pub fields: Vec<(String, Ty)>,
+    /// An enum's variants and what each holds, in the order of their numbers. Empty for a record.
+    /// `T?` is the enum `none`, `some(T)`; a tuple is a record named like `(int, str)`.
+    pub variants: Vec<(String, Vec<Ty>)>,
     /// For a copy of a generic type: its name and what its parameters stand for.
     base: String,
     args: Vec<Ty>,
+}
+
+impl RecInfo {
+    pub fn is_optional(&self) -> bool {
+        !self.variants.is_empty() && self.name.ends_with('?')
+    }
+
+    pub fn is_tuple(&self) -> bool {
+        self.variants.is_empty() && self.name.starts_with('(')
+    }
 }
 
 pub struct Sig {
@@ -140,6 +153,14 @@ impl Types {
                 };
                 Ty::Fn(params, Box::new(ret))
             }
+            TyExpr::Opt(t) => {
+                let inner = self.resolve(t, bound)?;
+                Ty::Rec(self.optional(inner, line_of(t))?)
+            }
+            TyExpr::Tuple(parts) => {
+                let parts = parts.iter().map(|p| self.resolve(p, bound)).collect::<R<Vec<_>>>()?;
+                Ty::Rec(self.tuple(parts, line_of(t))?)
+            }
             TyExpr::Apply(n, args, line) => {
                 if !self.templates.contains_key(n) {
                     let plain = self.names.contains_key(n) || matches!(n.as_str(), "int" | "float" | "bool" | "str");
@@ -170,9 +191,57 @@ impl Types {
         let i = self.records.len();
         let bound = template.generics.iter().cloned().zip(args.iter().cloned()).collect();
         self.names.insert(name.clone(), i);
-        self.records.push(RecInfo { name, fields: Vec::new(), base: base.to_string(), args });
+        self.records.push(RecInfo { name, fields: Vec::new(), variants: Vec::new(), base: base.to_string(), args });
         self.records[i].fields = self.fields(&template, &bound)?;
+        self.records[i].variants = self.variants(&template, &bound)?;
         Ok(i)
+    }
+
+    fn variants(&mut self, r: &Record, bound: &HashMap<String, Ty>) -> R<Vec<(String, Vec<Ty>)>> {
+        let mut variants = Vec::new();
+        for (v, holds) in &r.variants {
+            variants.push((v.clone(), holds.iter().map(|t| self.resolve(t, bound)).collect::<R<Vec<_>>>()?));
+        }
+        Ok(variants)
+    }
+
+    /// A type the language makes itself, known by how it is written.
+    fn made(&mut self, name: String, base: &str, args: Vec<Ty>, line: u32) -> R<usize> {
+        if let Some(i) = self.names.get(&name) {
+            return Ok(*i);
+        }
+        if args.iter().any(|a| nesting(a, &self.records) > 16) || self.records.len() > MAX_COPIES {
+            return err_at(line, "this keeps making new types: each one asks for a deeper one");
+        }
+        let i = self.records.len();
+        self.names.insert(name.clone(), i);
+        self.records.push(RecInfo { name, fields: Vec::new(), variants: Vec::new(), base: base.to_string(), args });
+        Ok(i)
+    }
+
+    /// `T?`
+    fn optional(&mut self, inner: Ty, line: u32) -> R<usize> {
+        let shown = type_name(&inner, &self.records);
+        let name = if matches!(inner, Ty::Fn(..)) { format!("({shown})?") } else { format!("{shown}?") };
+        let i = self.made(name, "?", vec![inner.clone()], line)?;
+        self.records[i].variants = vec![("none".into(), Vec::new()), ("some".into(), vec![inner])];
+        Ok(i)
+    }
+
+    /// `(A, B)`
+    fn tuple(&mut self, parts: Vec<Ty>, line: u32) -> R<usize> {
+        let shown: Vec<String> = parts.iter().map(|a| type_name(a, &self.records)).collect();
+        let i = self.made(format!("({})", shown.join(", ")), "()", parts.clone(), line)?;
+        self.records[i].fields = parts.into_iter().enumerate().map(|(i, t)| (i.to_string(), t)).collect();
+        Ok(i)
+    }
+
+    /// The `T` of a type `T?`.
+    fn inner(&self, t: &Ty) -> Option<Ty> {
+        match t {
+            Ty::Rec(i) if self.records[*i].is_optional() => Some(self.records[*i].args[0].clone()),
+            _ => None,
+        }
     }
 
     fn fields(&mut self, r: &Record, bound: &HashMap<String, Ty>) -> R<Vec<(String, Ty)>> {
@@ -204,6 +273,23 @@ impl Types {
                 }
                 true
             }
+            // A plain value fits where one that may be missing is wanted.
+            (TyExpr::Opt(w), _) => {
+                let got = self.inner(got).unwrap_or_else(|| got.clone());
+                self.unify(w, &got, generics, bound)?
+            }
+            (TyExpr::Tuple(parts), Ty::Rec(i)) => {
+                let rec = &self.records[*i];
+                if !rec.is_tuple() || rec.args.len() != parts.len() {
+                    return Ok(false);
+                }
+                for (w, g) in parts.iter().zip(rec.args.clone()) {
+                    if !self.unify(w, &g, generics, bound)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
             (TyExpr::Fn(params, ret, _), Ty::Fn(got_params, got_ret)) => {
                 if params.len() != got_params.len() {
                     return Ok(false);
@@ -226,7 +312,8 @@ impl Types {
 fn line_of(t: &TyExpr) -> u32 {
     match t {
         TyExpr::Name(_, line) | TyExpr::Apply(_, _, line) | TyExpr::Fn(_, _, line) => *line,
-        TyExpr::List(t) | TyExpr::Map(t, _) => line_of(t),
+        TyExpr::List(t) | TyExpr::Map(t, _) | TyExpr::Opt(t) => line_of(t),
+        TyExpr::Tuple(parts) => line_of(&parts[0]),
     }
 }
 
@@ -236,6 +323,8 @@ fn written(t: &TyExpr) -> String {
         TyExpr::List(t) => format!("[{}]", written(t)),
         TyExpr::Map(k, v) => format!("{{{}: {}}}", written(k), written(v)),
         TyExpr::Name(n, _) => n.clone(),
+        TyExpr::Opt(t) => format!("{}?", written(t)),
+        TyExpr::Tuple(parts) => format!("({})", parts.iter().map(written).collect::<Vec<_>>().join(", ")),
         TyExpr::Apply(n, args, _) => format!("{n}<{}>", args.iter().map(written).collect::<Vec<_>>().join(", ")),
         TyExpr::Fn(params, ret, _) => {
             let ret = ret.as_ref().map_or_else(String::new, |r| format!(" -> {}", written(r)));
@@ -246,7 +335,8 @@ fn written(t: &TyExpr) -> String {
 
 fn mentions(t: &TyExpr, name: &str) -> bool {
     match t {
-        TyExpr::List(t) => mentions(t, name),
+        TyExpr::List(t) | TyExpr::Opt(t) => mentions(t, name),
+        TyExpr::Tuple(parts) => parts.iter().any(|p| mentions(p, name)),
         TyExpr::Map(k, v) => mentions(k, name) || mentions(v, name),
         TyExpr::Name(n, _) => n == name,
         TyExpr::Apply(_, args, _) => args.iter().any(|a| mentions(a, name)),
@@ -283,9 +373,20 @@ pub fn check(prog: &mut Program) -> R<Checked> {
                 return err_at(r.line, format!("field '{f}' appears twice in '{}'", r.name));
             }
         }
+        for (i, (v, _)) in r.variants.iter().enumerate() {
+            if r.variants[..i].iter().any(|(n, _)| n == v) {
+                return err_at(r.line, format!("variant '{v}' appears twice in '{}'", r.name));
+            }
+        }
         if r.generics.is_empty() {
             types.names.insert(r.name.clone(), types.records.len());
-            types.records.push(RecInfo { name: r.name.clone(), fields: Vec::new(), base: String::new(), args: Vec::new() });
+            types.records.push(RecInfo {
+                name: r.name.clone(),
+                fields: Vec::new(),
+                variants: Vec::new(),
+                base: String::new(),
+                args: Vec::new(),
+            });
         } else {
             types.templates.insert(r.name.clone(), r.clone());
         }
@@ -295,15 +396,17 @@ pub fn check(prog: &mut Program) -> R<Checked> {
             if r.generics[..i].contains(t) || types.names.contains_key(t) || types.templates.contains_key(t) {
                 return err_at(r.line, format!("'{t}' is already a type here"));
             }
-            if !r.fields.iter().any(|f| mentions(&f.1, t)) {
+            if !r.fields.iter().any(|f| mentions(&f.1, t)) && !r.variants.iter().any(|v| v.1.iter().any(|x| mentions(x, t))) {
                 return err_at(r.line, format!("cannot tell what '{t}' is: no field uses it"));
             }
         }
     }
     for r in prog.records.iter().filter(|r| r.generics.is_empty()) {
         let fields = types.fields(r, &HashMap::new())?;
+        let variants = types.variants(r, &HashMap::new())?;
         let i = types.names[&r.name];
         types.records[i].fields = fields;
+        types.records[i].variants = variants;
     }
 
     let ordered = order_consts(std::mem::take(&mut prog.module_consts), &prog.funcs);
@@ -454,6 +557,8 @@ fn expr_diverges(e: &Expr) -> bool {
         ExprKind::Call(n, _) => n == "exit!",
         ExprKind::If(_, a, Some(b)) => diverges(a) && diverges(b),
         ExprKind::Match(_, arms, other) => diverges(other) && arms.iter().all(|a| diverges(&a.1)),
+        // The checker makes sure the arms cover everything.
+        ExprKind::Cases(_, cases, other) => other.as_deref().is_none_or(diverges) && cases.iter().all(|c| diverges(&c.body)),
         ExprKind::Rewind(b) => diverges(b),
         _ => false,
     }
@@ -465,6 +570,7 @@ fn has_break(body: &[Stmt]) -> bool {
         Stmt::Expr(e) => match &e.kind {
             ExprKind::If(_, a, b) => has_break(a) || b.as_deref().is_some_and(has_break),
             ExprKind::Match(_, arms, other) => has_break(other) || arms.iter().any(|a| has_break(&a.1)),
+            ExprKind::Cases(_, cases, other) => other.as_deref().is_some_and(has_break) || cases.iter().any(|c| has_break(&c.body)),
             ExprKind::Rewind(b) => has_break(b),
             _ => false,
         },
@@ -529,6 +635,15 @@ impl Checker<'_> {
         }
         if let Some(g) = t.generics.iter().find(|g| !bound.contains_key(*g)) {
             return fail(format!("cannot tell what '{g}' is here"));
+        }
+        for (a, (_, want)) in args.iter_mut().zip(&t.params) {
+            if matches!(want, TyExpr::Opt(_)) {
+                let want = self.types.resolve(want, &bound)?;
+                self.coerce(a, &want);
+                if a.ty != want && a.ty != Ty::Never {
+                    return err(a, format!("expected {}, found {}", self.name_of(&want), self.name_of(&a.ty)));
+                }
+            }
         }
         if bound.values().any(|b| nesting(b, &self.types.records) > 16) {
             return fail(format!("'{}' keeps making new types: each call asks for a deeper one", t.name));
@@ -661,40 +776,7 @@ impl Checker<'_> {
                 self.scopes.last_mut().unwrap().push(Var { name: name.clone(), ty, constant, shared });
             }
             Stmt::Assign { target, op, value, line } => {
-                if let ExprKind::Var(name) = &mut target.kind {
-                    self.qualify(name);
-                }
-                let ty = if let ExprKind::Var(name) = &target.kind {
-                    let Some((depth, var)) = self.lookup(name) else {
-                        return err(target, format!("'{name}' does not exist; use ':=' to create it"));
-                    };
-                    if var.constant {
-                        return err(target, format!("'{name}' is a $ constant and cannot change"));
-                    }
-                    if self.lambdas.last().is_some_and(|l| depth < l.0) {
-                        return err(target, format!("a closure has its own copy of '{name}' and cannot change it"));
-                    }
-                    if depth < self.each_floor {
-                        return err(target, "an 'each' body cannot change variables from outside it");
-                    }
-                    let ty = var.ty.clone();
-                    target.ty = ty.clone();
-                    ty
-                } else {
-                    if self.each_floor > 0 {
-                        return err_at(*line, "an 'each' body cannot change lists or records");
-                    }
-                    let ty = self.expr(target, None)?;
-                    if let ExprKind::Index(base, _) = &target.kind
-                        && base.ty == Ty::Str
-                    {
-                        return err(target, "text cannot be changed in place");
-                    }
-                    if let Some(n) = self.shared_root(target) {
-                        return err(target, constant_message(n));
-                    }
-                    ty
-                };
+                let ty = self.target(target, *line)?;
                 self.expect(value, &ty)?;
                 if let Some(op) = op {
                     let ok = match op {
@@ -707,6 +789,7 @@ impl Checker<'_> {
                     }
                 }
             }
+            Stmt::Unpack { targets, declare, value, line } => self.unpack(targets, *declare, value, *line)?,
             Stmt::Expr(e) => {
                 self.expr(e, None)?;
             }
@@ -749,6 +832,86 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Checks what an assignment writes to and gives its type.
+    fn target(&mut self, target: &mut Expr, line: u32) -> R<Ty> {
+        if let ExprKind::Var(name) = &mut target.kind {
+            self.qualify(name);
+        }
+        if let ExprKind::Var(name) = &target.kind {
+            let Some((depth, var)) = self.lookup(name) else {
+                return err(target, format!("'{name}' does not exist; use ':=' to create it"));
+            };
+            if var.constant {
+                return err(target, format!("'{name}' is a $ constant and cannot change"));
+            }
+            if self.lambdas.last().is_some_and(|l| depth < l.0) {
+                return err(target, format!("a closure has its own copy of '{name}' and cannot change it"));
+            }
+            if depth < self.each_floor {
+                return err(target, "an 'each' body cannot change variables from outside it");
+            }
+            let ty = var.ty.clone();
+            target.ty = ty.clone();
+            return Ok(ty);
+        }
+        if self.each_floor > 0 {
+            return err_at(line, "an 'each' body cannot change lists or records");
+        }
+        // Not `expr`: writing to `xs[i]` still stops the program when `i` is out of range.
+        let ty = self.expr(target, None)?;
+        if let ExprKind::Index(base, _) = &target.kind
+            && base.ty == Ty::Str
+        {
+            return err(target, "text cannot be changed in place");
+        }
+        if let Some(n) = self.shared_root(target) {
+            return err(target, constant_message(n));
+        }
+        Ok(ty)
+    }
+
+    /// `a, b := value` and `a, b = value`.
+    fn unpack(&mut self, targets: &mut [Expr], declare: bool, value: &mut Expr, line: u32) -> R<()> {
+        let want = if declare {
+            None
+        } else {
+            let mut types = Vec::new();
+            for t in targets.iter_mut() {
+                types.push(self.target(t, line)?);
+            }
+            Some(Ty::Rec(self.types.tuple(types, line)?))
+        };
+        // A value of the wrong size is reported as such, not as a type mismatch.
+        let size_fits = !matches!(&value.kind, ExprKind::Tuple(items) if items.len() != targets.len());
+        let ty = self.value(value, want.as_ref().filter(|_| size_fits))?;
+        let parts = match &ty {
+            Ty::Rec(i) if self.types.records[*i].is_tuple() => self.types.records[*i].args.clone(),
+            t => return err(value, format!("cannot unpack {}: it is not several values", self.name_of(t))),
+        };
+        if parts.len() != targets.len() {
+            return err(value, format!("this has {} values, not {}", parts.len(), targets.len()));
+        }
+        if let Some(want) = &want
+            && ty != *want
+        {
+            return err(value, format!("expected {}, found {}", self.name_of(want), self.name_of(&ty)));
+        }
+        if declare {
+            for (t, ty) in targets.iter_mut().zip(parts) {
+                let ExprKind::Var(name) = &t.kind else { return err(t, "cannot declare this") };
+                // `_` throws a value away, so it may come back.
+                if name != "_" && self.scopes.last().unwrap().iter().any(|v| v.name == *name) {
+                    return err(t, format!("'{name}' already exists here; use '=' to change it"));
+                }
+                // Never a `$` constant: only `name := $ value` is one.
+                let var = Var { name: name.clone(), ty: ty.clone(), constant: false, shared: false };
+                self.scopes.last_mut().unwrap().push(var);
+                t.ty = ty;
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the element type.
     fn iter(&mut self, iter: &mut Iter) -> R<Ty> {
         match iter {
@@ -767,20 +930,262 @@ impl Checker<'_> {
                     e.ty = Ty::List(k.clone());
                     Ok(*k)
                 }
+                // A text is walked one character at a time.
+                Ty::Str => {
+                    let (line, col) = (e.line, e.col);
+                    let text = std::mem::replace(&mut **e, Expr::new(ExprKind::Bool(false), line, col));
+                    **e = Expr::new(ExprKind::Call("__chars".into(), vec![text]), line, col);
+                    e.ty = Ty::List(Box::new(Ty::Str));
+                    Ok(Ty::Str)
+                }
                 t => err(e, format!("can only loop over a list or a range, not {}", self.name_of(&t))),
             },
         }
     }
 
     fn expr(&mut self, e: &mut Expr, want: Option<&Ty>) -> R<Ty> {
+        if let Some(opt) = want
+            && let Some(inner) = self.types.inner(opt)
+        {
+            // These pass what is wanted on to their own branches.
+            let whole = matches!(
+                e.kind,
+                ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Cases(..) | ExprKind::Rewind(_) | ExprKind::Else(..) | ExprKind::Comptime(_)
+            ) || self.is_none(e);
+            let ty = self.expr_kind(e, Some(if whole { opt } else { &inner }))?;
+            e.ty = ty;
+            self.coerce(e, opt);
+            return Ok(e.ty.clone());
+        }
         let ty = self.expr_kind(e, want)?;
         e.ty = ty.clone();
         Ok(ty)
     }
 
+    fn is_none(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Var(n) if n == "none" && self.lookup(n).is_none())
+    }
+
+    /// Could this stop the program, where a missing value could be given instead?
+    fn fallible(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Index(base, _) => matches!(base.ty, Ty::List(_) | Ty::Str | Ty::Map(..)),
+            ExprKind::Call(n, args) if !(self.visible(n) && self.sigs.contains_key(n)) => match n.as_str() {
+                "int" | "float" => args.first().is_some_and(|a| a.ty == Ty::Str),
+                "read!" | "pop" => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Makes a value of `T`, or something that can fail to give one, into the `T?` wanted.
+    fn coerce(&mut self, e: &mut Expr, opt: &Ty) {
+        let inner = self.types.inner(opt);
+        let plain = inner.as_ref() == Some(&e.ty);
+        let missing_able = (plain || e.ty == *opt) && self.fallible(e);
+        if !missing_able && !plain {
+            return;
+        }
+        let (line, col) = (e.line, e.col);
+        let value = std::mem::replace(e, Expr::new(ExprKind::Bool(false), line, col));
+        e.kind = if missing_able { ExprKind::Try(Box::new(value)) } else { ExprKind::Variant(1, vec![value]) };
+        e.ty = opt.clone();
+    }
+
+    /// Checks a value that has to be one that may be missing, and gives its `T?` type.
+    fn maybe(&mut self, e: &mut Expr, what: &str) -> R<Ty> {
+        let ty = self.value(e, None)?;
+        if self.fallible(e) {
+            let opt = if self.types.inner(&ty).is_some() { ty } else { Ty::Rec(self.types.optional(ty, e.line)?) };
+            self.coerce(e, &opt);
+            return Ok(opt);
+        }
+        if self.types.inner(&ty).is_none() {
+            return err(e, format!("{what} needs a value that may be missing on its left, found {}", self.name_of(&ty)));
+        }
+        Ok(ty)
+    }
+
+    /// The enum `name` refers to here, by its full name.
+    fn enum_named(&self, name: &str) -> Option<String> {
+        if self.lookup(name).is_some() {
+            return None;
+        }
+        let own = (!self.module.is_empty()).then(|| format!("{}.{name}", self.module));
+        own.into_iter().chain([name.to_string()]).find(|n| {
+            self.types.templates.get(n).is_some_and(|t| !t.variants.is_empty())
+                || self.types.names.get(n).is_some_and(|i| !self.types.records[*i].variants.is_empty())
+        })
+    }
+
+    /// `Shape.Circle(2.0)` and `Shape.Empty`: makes the node and gives its type.
+    fn variant(&mut self, e: &mut Expr, name: &str, want: Option<&Ty>) -> R<Ty> {
+        let (line, col) = (e.line, e.col);
+        let fail = |msg: String| Err::<Ty, _>(Error::new(line, col, msg));
+        let (variant, mut args) = match std::mem::replace(&mut e.kind, ExprKind::Bool(false)) {
+            ExprKind::Field(_, v) => (v, Vec::new()),
+            ExprKind::Method { name, mut args, .. } => {
+                args.remove(0);
+                (name, args)
+            }
+            _ => return fail("internal: not a variant".into()),
+        };
+        let template = self.types.templates.get(name).cloned();
+        let decided = match (&template, want) {
+            (Some(_), Some(Ty::Rec(i))) if self.types.records[*i].base == name => Some(*i),
+            (Some(_), _) => None,
+            (None, _) => self.types.names.get(name).copied(),
+        };
+        let declared: Vec<(String, usize)> = match (&template, decided) {
+            (Some(t), None) => t.variants.iter().map(|v| (v.0.clone(), v.1.len())).collect(),
+            (_, i) => self.types.records[i.expect("an enum")].variants.iter().map(|v| (v.0.clone(), v.1.len())).collect(),
+        };
+        let Some(tag) = declared.iter().position(|v| v.0 == variant) else {
+            return fail(format!("'{name}' has no variant '{variant}'"));
+        };
+        let n = declared[tag].1;
+        if n != args.len() {
+            let s = if n == 1 { "" } else { "s" };
+            return fail(format!("'{variant}' holds {n} value{s}, given {}", args.len()));
+        }
+        let index = match decided {
+            Some(i) => i,
+            None => {
+                let t = template.expect("generic");
+                let holds = &t.variants[tag].1;
+                let mut bound = HashMap::new();
+                // Values that do not say their own type go last.
+                let mut order: Vec<usize> = (0..args.len()).collect();
+                order.sort_by_key(|&i| self.says_nothing(&args[i]));
+                for i in order {
+                    if t.generics.iter().any(|g| !bound.contains_key(g) && mentions(&holds[i], g)) {
+                        let got = self.value(&mut args[i], None)?;
+                        if got != Ty::Never && !self.types.unify(&holds[i], &got, &t.generics, &mut bound)? {
+                            return err(&args[i], format!("expected {}, found {}", written(&holds[i]), self.name_of(&got)));
+                        }
+                    } else {
+                        let want = self.types.resolve(&holds[i], &bound)?;
+                        self.expect(&mut args[i], &want)?;
+                    }
+                }
+                if let Some(g) = t.generics.iter().find(|g| !bound.contains_key(*g)) {
+                    return fail(format!("cannot tell what '{g}' is here; write the type: 'x: {name}<...> := ...'"));
+                }
+                let types = t.generics.iter().map(|g| bound[g].clone()).collect();
+                self.types.instance(name, types, line)?
+            }
+        };
+        let holds = self.types.records[index].variants[tag].1.clone();
+        for (a, t) in args.iter_mut().zip(&holds) {
+            self.expect(a, t)?;
+        }
+        e.kind = ExprKind::Variant(tag, args);
+        Ok(Ty::Rec(index))
+    }
+
+    /// An empty list, `none` and a variant holding nothing fit many types.
+    fn says_nothing(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::List(x) => x.is_empty(),
+            ExprKind::Map(x) => x.is_empty(),
+            ExprKind::Field(base, _) => matches!(&base.kind, ExprKind::Var(n) if self.enum_named(n).is_some()),
+            _ => self.is_none(e),
+        }
+    }
+
+    fn cases(&mut self, value: &mut Expr, cases: &mut [Case], other: &mut Option<Vec<Stmt>>, want: Option<&Ty>, at: (u32, u32)) -> R<Ty> {
+        let fail = |line: u32, col: u32, msg: String| Err::<Ty, _>(Error::new(line, col, msg));
+        let ty = if cases.iter().any(|c| c.name == "none" && c.binds.is_empty()) {
+            self.maybe(value, "'none =>'")?
+        } else {
+            self.value(value, None)?
+        };
+        let index = match &ty {
+            Ty::Rec(i) if !self.types.records[*i].variants.is_empty() => *i,
+            t => return fail(at.0, at.1, format!("cannot match names against {}", self.name_of(t))),
+        };
+        let rec = &self.types.records[index];
+        let (name, optional, variants) = (rec.name.clone(), rec.is_optional(), rec.variants.clone());
+        let mut seen = vec![false; variants.len()];
+        let mut result = Ty::Never;
+        let mut same = true;
+        for case in cases.iter_mut() {
+            // On `T?` any name but `none` stands for the value that is there.
+            let (tag, binds) = if optional && case.name != "none" {
+                if !case.binds.is_empty() && case.binds != [case.name.clone()] {
+                    return fail(case.line, 1, format!("write '{} =>': the name stands for the value", case.binds[0]));
+                }
+                (1, vec![case.name.clone()])
+            } else {
+                match variants.iter().position(|v| v.0 == case.name) {
+                    Some(tag) => (tag, case.binds.clone()),
+                    None => return fail(case.line, 1, format!("'{name}' has no variant '{}'", case.name)),
+                }
+            };
+            if std::mem::replace(&mut seen[tag], true) {
+                return fail(case.line, 1, format!("'{}' is matched twice", case.name));
+            }
+            let holds = &variants[tag].1;
+            if !binds.is_empty() && binds.len() != holds.len() {
+                let s = if holds.len() == 1 { "" } else { "s" };
+                return fail(case.line, 1, format!("'{}' holds {} value{s}, not {}", case.name, holds.len(), binds.len()));
+            }
+            case.tag = tag;
+            case.binds = binds.clone();
+            let vars = binds.iter().zip(holds).map(|(n, t)| Var { name: n.clone(), ty: t.clone(), constant: false, shared: false });
+            self.scopes.push(vars.collect());
+            let hint = (result != Ty::Never).then(|| result.clone());
+            let t = self.block(&mut case.body, hint.as_ref().or(want))?;
+            self.scopes.pop();
+            if result == Ty::Never {
+                result = t;
+            } else if t != Ty::Never && t != result {
+                same = false;
+            }
+        }
+        match other {
+            Some(other) => {
+                let hint = (result != Ty::Never).then(|| result.clone());
+                let t = self.block(other, hint.as_ref().or(want))?;
+                if result == Ty::Never {
+                    result = t;
+                } else if t != Ty::Never && t != result {
+                    same = false;
+                }
+            }
+            None => {
+                let missing: Vec<&str> = variants.iter().zip(&seen).filter(|v| !*v.1).map(|v| v.0.0.as_str()).collect();
+                if !missing.is_empty() {
+                    let missing = if optional && missing == ["some"] { "a value".to_string() } else { missing.join(", ") };
+                    return fail(at.0, at.1, format!("'match' does not cover {missing}; add arms or 'else'"));
+                }
+            }
+        }
+        Ok(if same { result } else { Ty::Unit })
+    }
+
     fn expr_kind(&mut self, e: &mut Expr, want: Option<&Ty>) -> R<Ty> {
         let (line, col) = (e.line, e.col);
         let fail = |msg: String| Err::<Ty, _>(Error::new(line, col, msg));
+        if self.is_none(e) {
+            let Some(opt) = want.filter(|w| self.types.inner(w).is_some()) else {
+                return fail("cannot tell what type this 'none' is; write it as 'x: int? := none'".into());
+            };
+            e.kind = ExprKind::Variant(0, Vec::new());
+            return Ok(opt.clone());
+        }
+        // `Shape.Circle(..)` and `Shape.Empty`
+        let named = match &e.kind {
+            ExprKind::Field(base, _) => Some(&**base),
+            ExprKind::Method { args, .. } => args.first(),
+            _ => None,
+        };
+        if let Some(Expr { kind: ExprKind::Var(n), .. }) = named
+            && let Some(name) = self.enum_named(n)
+        {
+            return self.variant(e, &name, want);
+        }
         Ok(match &mut e.kind {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Float,
@@ -831,8 +1236,29 @@ impl Checker<'_> {
                     self.expect(b, &Ty::Bool)?;
                     return Ok(Ty::Bool);
                 }
+                if matches!(op, BinOp::Eq | BinOp::Ne) && self.is_none(b) {
+                    let opt = self.maybe(a, "'== none'")?;
+                    b.kind = ExprKind::Variant(0, Vec::new());
+                    b.ty = opt;
+                    return Ok(Ty::Bool);
+                }
                 let ta = self.value(a, None)?;
                 let tb = self.value(b, Some(&ta))?;
+                // An enum compares against one of its empty variants, or against its own kind when
+                // none of its variants holds anything.
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && ta == tb
+                    && let Ty::Rec(i) = ta
+                    && !self.types.records[i].is_optional()
+                    && !self.types.records[i].variants.is_empty()
+                    && (matches!(&b.kind, ExprKind::Variant(_, x) if x.is_empty())
+                        || self.types.records[i].variants.iter().all(|v| v.1.is_empty()))
+                {
+                    return Ok(Ty::Bool);
+                }
+                if let Some(t) = [&ta, &tb].into_iter().find(|t| self.types.inner(t).is_some()) {
+                    return fail(format!("this is {}, which may be missing: use '??' or 'match' first", self.name_of(t)));
+                }
                 if ta != tb && ta != Ty::Never && tb != Ty::Never {
                     return fail(format!(
                         "both sides must have the same type, found {} and {} (use float(), int() or str())",
@@ -875,6 +1301,43 @@ impl Checker<'_> {
                 },
                 t => return fail(format!("{} has no field '{field}'", self.name_of(&t))),
             },
+            ExprKind::Tuple(items) => {
+                let wanted = match want {
+                    Some(Ty::Rec(i)) if self.types.records[*i].is_tuple() && self.types.records[*i].args.len() == items.len() => {
+                        Some(self.types.records[*i].args.clone())
+                    }
+                    _ => None,
+                };
+                let mut parts = Vec::new();
+                for (i, item) in items.iter_mut().enumerate() {
+                    parts.push(match &wanted {
+                        Some(w) => {
+                            self.expect(item, &w[i])?;
+                            w[i].clone()
+                        }
+                        None => self.value(item, None)?,
+                    });
+                }
+                Ty::Rec(self.types.tuple(parts, line)?)
+            }
+            ExprKind::Else(a, b) => {
+                let opt = self.maybe(a, "'??'")?;
+                let inner = self.types.inner(&opt).expect("may be missing");
+                // `b` is a plain value, or one more that may be missing.
+                if want == Some(&opt) || self.is_none(b) {
+                    self.expect(b, &opt)?;
+                    opt
+                } else {
+                    match self.value(b, Some(&inner))? {
+                        t if t == inner || t == Ty::Never => inner,
+                        t if t == opt => opt,
+                        t => return err(b, format!("expected {}, found {}", self.name_of(&inner), self.name_of(&t))),
+                    }
+                }
+            }
+            ExprKind::Cases(value, cases, other) => self.cases(value, cases, other, want, (line, col))?,
+            // Made by the checker, which may look at an expression twice.
+            ExprKind::Variant(_, _) | ExprKind::Try(_) => e.ty.clone(),
             ExprKind::List(items) => {
                 let mut elem = match want {
                     Some(Ty::List(t)) => Some((**t).clone()),
@@ -936,7 +1399,15 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Match(value, arms, other) => {
-                self.expect(value, &Ty::Int)?;
+                let ty = self.value(value, Some(&Ty::Int))?;
+                if let Ty::Rec(i) = &ty
+                    && !self.types.records[*i].variants.is_empty()
+                {
+                    return err(value, format!("match arms for '{}' are its variants", self.types.records[*i].name));
+                }
+                if ty != Ty::Int && ty != Ty::Never {
+                    return err(value, format!("expected int, found {}", self.name_of(&ty)));
+                }
                 // Like 'if': it has a value when 'else' is there and every arm agrees.
                 let exhaustive = !other.is_empty();
                 let mut result = Ty::Never;
@@ -1066,6 +1537,10 @@ impl Checker<'_> {
     fn record(&mut self, name: &str, fields: &mut [(String, Expr)], want: Option<&Ty>, line: u32, col: u32) -> R<Ty> {
         let fail = |msg: String| Err::<Ty, _>(Error::new(line, col, msg));
         let template = self.types.templates.get(name).cloned();
+        let made = self.types.names.get(name).map(|i| &self.types.records[*i]);
+        if template.as_ref().is_some_and(|t| !t.variants.is_empty()) || made.is_some_and(|r| !r.variants.is_empty()) {
+            return fail(format!("'{name}' is an enum; write one of its variants, as in {name}.Variant(..)"));
+        }
         // A generic type is already decided when the place it goes to says which copy it wants.
         let decided = match (&template, want) {
             (Some(_), Some(Ty::Rec(i))) if self.types.records[*i].base == name => Some(*i),
@@ -1125,7 +1600,16 @@ impl Checker<'_> {
             return fail(format!("cannot tell what '{g}' is here; write the type: 'x: {name}<...> := ...'"));
         }
         let args = t.generics.iter().map(|g| bound[g].clone()).collect();
-        Ok(Ty::Rec(self.types.instance(name, args, line)?))
+        let i = self.types.instance(name, args, line)?;
+        // A plain value given for a field that may be missing.
+        for (f, v) in fields.iter_mut() {
+            let t = self.types.records[i].fields.iter().find(|d| d.0 == *f).expect("declared").1.clone();
+            self.coerce(v, &t);
+            if v.ty != t && v.ty != Ty::Never {
+                return err(v, format!("expected {}, found {}", self.name_of(&t), self.name_of(&v.ty)));
+            }
+        }
+        Ok(Ty::Rec(i))
     }
 
     /// A module's own functions were given their full names; a bare one in it is the main file's.
@@ -1228,6 +1712,11 @@ impl Checker<'_> {
             ("int", [Int | Float | Str | Bool]) => Int,
             ("float", [Int | Float | Str]) => Float,
             ("sort", [List(a)]) if matches!(**a, Int | Float | Str) => Unit,
+            ("filter", [List(a), Fn(p, r)]) if p[..] == [(**a).clone()] && **r == Bool => list((**a).clone()),
+            ("sort", [List(a), Fn(p, r)]) if p[..] == [(**a).clone(), (**a).clone()] && **r == Bool => Unit,
+            ("__chars", [Str]) => list(Str),
+            ("__fixed", [Int | Float, Int]) => Str,
+            ("__fixed", _) => return fail("only numbers have decimals".into()),
             ("split", [Str, Str]) => list(Str),
             ("lines" | "words", [Str]) => list(Str),
             ("join", [List(a), Str]) if **a == Str => Str,
@@ -1266,7 +1755,7 @@ impl Checker<'_> {
                 if self.lookup(name).is_some() {
                     return fail(format!("'{name}' is a variable, not a function"));
                 }
-                let known = ["print!", "show!", "read!", "write!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values"];
+                let known = ["print!", "show!", "read!", "write!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
                 if known.contains(&name) {
                     return fail(format!("'{name}' does not work with ({})", given.join(", ")));
                 }
@@ -1305,9 +1794,23 @@ pub fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt))
             walk_expr(a, f, g);
             walk_expr(b, f, g);
         }
-        ExprKind::Call(_, args) | ExprKind::List(args) => {
+        ExprKind::Call(_, args) | ExprKind::List(args) | ExprKind::Tuple(args) | ExprKind::Variant(_, args) => {
             for a in args {
                 walk_expr(a, f, g);
+            }
+        }
+        ExprKind::Try(a) => walk_expr(a, f, g),
+        ExprKind::Else(a, b) => {
+            walk_expr(a, f, g);
+            walk_expr(b, f, g);
+        }
+        ExprKind::Cases(v, cases, other) => {
+            walk_expr(v, f, g);
+            for c in cases {
+                body(&c.body, f, g);
+            }
+            if let Some(b) = other {
+                body(b, f, g);
             }
         }
         ExprKind::Record(_, fields) => {
@@ -1374,6 +1877,12 @@ fn walk(body: &[Stmt], f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
                 walk_expr(value, f, g);
             }
             Stmt::Expr(e) => walk_expr(e, f, g),
+            Stmt::Unpack { targets, value, .. } => {
+                for t in targets {
+                    walk_expr(t, f, g);
+                }
+                walk_expr(value, f, g);
+            }
             Stmt::While { cond, body } => {
                 walk_expr(cond, f, g);
                 walk(body, f, g);
@@ -1419,12 +1928,24 @@ pub fn const_reads(e: &Expr, module: &str, funcs: &[Func], known: &HashSet<&str>
             &mut |x| match &x.kind {
                 ExprKind::Lambda { params, .. } => declared.borrow_mut().extend(params.iter().map(|p| p.0.clone())),
                 ExprKind::Each { var, .. } => declared.borrow_mut().push(var.clone()),
+                ExprKind::Cases(_, cases, _) => {
+                    for c in cases {
+                        // On `T?` the arm's name is itself the variable.
+                        declared.borrow_mut().extend(c.binds.iter().cloned().chain([c.name.clone()]));
+                    }
+                }
                 _ => {}
             },
-            &mut |s| {
-                if let Stmt::Let { name, .. } | Stmt::For { var: name, .. } = s {
-                    declared.borrow_mut().push(name.clone());
+            &mut |s| match s {
+                Stmt::Let { name, .. } | Stmt::For { var: name, .. } => declared.borrow_mut().push(name.clone()),
+                Stmt::Unpack { targets, declare: true, .. } => {
+                    for t in targets {
+                        if let ExprKind::Var(n) = &t.kind {
+                            declared.borrow_mut().push(n.clone());
+                        }
+                    }
                 }
+                _ => {}
             },
         );
         locals.extend(declared.into_inner());
@@ -1497,6 +2018,7 @@ pub fn expr_unshareable(e: &Expr, user: &HashSet<String>, bad: &HashSet<String>)
         &mut |x| match &x.kind {
             ExprKind::Str(parts) if parts.iter().any(|p| matches!(p, StrPart::Expr(_))) => found = true,
             ExprKind::List(_) | ExprKind::Map(_) | ExprKind::Record(..) | ExprKind::Rewind(_) | ExprKind::Each { .. } => found = true,
+            ExprKind::Tuple(_) | ExprKind::Variant(..) | ExprKind::Try(_) => found = true,
             // What a closure does when called is not known here.
             ExprKind::Lambda { .. } | ExprKind::Invoke(..) | ExprKind::Method { .. } => found = true,
             ExprKind::Binary(BinOp::Add, ..) if x.ty.is_heap() => found = true,
@@ -1510,7 +2032,13 @@ pub fn expr_unshareable(e: &Expr, user: &HashSet<String>, bad: &HashSet<String>)
 }
 
 fn writes_memory(s: &Stmt) -> bool {
-    matches!(s, Stmt::Assign { target, .. } if !matches!(target.kind, ExprKind::Var(_)))
+    let memory = |t: &Expr| !matches!(t.kind, ExprKind::Var(_));
+    match s {
+        Stmt::Assign { target, .. } => memory(target),
+        // It also builds the tuple it takes apart.
+        Stmt::Unpack { .. } => true,
+        _ => false,
+    }
 }
 
 fn unshareable(prog: &Program) -> HashSet<String> {

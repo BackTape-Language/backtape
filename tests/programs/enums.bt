@@ -1,0 +1,100 @@
+// A value that is one of several shapes.
+enum Shape {
+    Circle(float)
+    Rect(float, float)
+    Empty
+}
+
+fn area(s: Shape) -> float {
+    match s {
+        Circle(r) => 3.0 * r * r
+        Rect(w, h) => w * h
+        Empty => 0.0
+    }
+}
+
+shapes := [Shape.Circle(1.0), Shape.Rect(2.0, 5.0), Shape.Empty]
+for s in shapes { print! s, area(s) }
+print! shapes
+
+enum Color { Red, Green, Blue }
+fn warm(c: Color) -> bool {
+    match c {
+        Red => true
+        else => false
+    }
+}
+print! warm(Color.Red), warm(Color.Blue), Color.Green
+c := Color.Green
+d := Color.Green
+print! c == Color.Green, c != Color.Green, c == d, c == Color.Red
+print! Shape.Empty == Shape.Empty, shapes[0] == Shape.Empty
+match c {
+    Red, Green => print! "warm or go"
+    Blue => print! "blue"
+}
+
+enum Tree<T> {
+    Leaf,
+    Node(Tree<T>, T, Tree<T>)
+}
+
+fn insert(t: Tree<int>, v: int) -> Tree<int> {
+    match t {
+        Leaf => Tree.Node(Tree.Leaf, v, Tree.Leaf)
+        Node(left, x, right) => {
+            if v < x { return Tree.Node(insert(left, v), x, right) }
+            Tree.Node(left, x, insert(right, v))
+        }
+    }
+}
+
+fn walk<T>(t: Tree<T>, out: [T]) {
+    match t {
+        Leaf => return
+        Node(left, x, right) => {
+            walk(left, out)
+            push(out, x)
+            walk(right, out)
+        }
+    }
+}
+
+tree: Tree<int> := Tree.Leaf
+for v in [5, 2, 8, 1, 9] { tree = insert(tree, v) }
+sorted: [int] := []
+walk(tree, sorted)
+print! sorted
+
+enum Expr {
+    Num(int)
+    Add(Expr, Expr)
+    Name(str)
+}
+fn eval(e: Expr, vars: {str: int}) -> int {
+    match e {
+        Num(n) => n
+        Add(a, b) => eval(a, vars) + eval(b, vars)
+        Name(n) => get(vars, n, 0)
+    }
+}
+e := Expr.Add(Expr.Num(2), Expr.Add(Expr.Name("x"), Expr.Num(3)))
+print! eval(e, {"x": 40})
+print! e
+
+type Box { shape: Shape, color: Color }
+b := Box { shape: Shape.Rect(1.0, 2.0), color: Color.Blue }
+print! b
+
+// Built in a rewind arena and copied out.
+big := [< Expr.Add(Expr.Name("y" + "z"), Expr.Num(1)) >]
+print! big
+
+picked: Shape? := Shape.Circle(2.0)
+match picked {
+    none => print! "none"
+    s => print! "area {area(s)}"
+}
+
+made := $ [Shape.Circle(3.0), Shape.Empty]
+print! made

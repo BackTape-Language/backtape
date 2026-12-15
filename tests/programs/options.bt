@@ -1,0 +1,79 @@
+// Values that may be missing.
+print! int("42") ?? -1, int("abc") ?? -1, int("") ?? -1, int("-7") ?? 0
+print! float("2.5") ?? 0.0, float("x") ?? 1.5, float("1e") ?? -1.0
+a: int? := int("12")
+b: int? := int("twelve")
+print! a, b
+print! a == none, b == none, a != none, b != none
+match a {
+    none => print! "no a"
+    n => print! "a is {n}"
+}
+match int("?") {
+    n => print! "got {n}"
+    none => print! "nothing"
+}
+xs := [1, 2, 3]
+print! xs[1] ?? 0, xs[3] ?? 0, xs[-1] ?? 0, "hi"[5] ?? 63
+m := {"a": 1}
+print! m["a"] ?? 0, m["b"] ?? 9
+print! pop(xs) ?? 0, pop(xs) ?? 0, pop(xs) ?? 0, pop(xs) ?? 100
+print! read!("no/such/file") ?? "missing"
+print! read!("no/such/file", 3) ?? [7]
+
+fn half(n: int) -> int? {
+    if n % 2 != 0 { return none }
+    n / 2
+}
+print! half(8), half(7), half(half(8) ?? 1) ?? -1
+
+fn parse(s: str) -> int? { int(s) }
+print! parse("5"), parse("five")
+
+fn last(xs: [int]) -> int? { xs[len(xs) - 1] }
+none_of: [int] := []
+print! last([4, 5]), last(none_of)
+
+// '??' evaluates its right side only when it has to.
+fn loud!(n: int) -> int {
+    print! "evaluated {n}"
+    n
+}
+print! int("1") ?? loud!(2)
+print! int("no") ?? loud!(3)
+print! int("no") ?? int("also no") ?? 4
+print! a ?? 0 > 5
+
+list: [int?] := [1, none, 3]
+print! list
+total := 0
+for item in list { total += item ?? 10 }
+print! total
+print! list[0] ?? 0, list[1] ?? 0, list[9] ?? 0
+
+type Node { value: int, next: Node? }
+chain: Node? := none
+for i in 0..4 { chain = Node { value: i, next: chain } }
+fn sum(node: Node?) -> int {
+    match node {
+        none => return 0
+        n => return n.value + sum(n.next)
+    }
+}
+print! sum(chain)
+
+fn first<T>(xs: [T]) -> T? { xs[0] }
+words: [str] := []
+print! first([9, 8]), first(words)
+
+// What a rewind arena hands back survives it.
+kept := [< x: str? := "ab" + "cd"
+    x >]
+print! kept
+count := 0
+i := 0
+while i < 100000 {
+    count += int("3") ?? 0
+    i += 1
+}
+print! count

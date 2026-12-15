@@ -99,6 +99,11 @@ def data():
     fast.poke(z)
     assert z[0] == 7
     raises(TypeError, lambda: fast.poke(memoryview(z).toreadonly()))     # through a closure
+    w = array.array("q", [1, 2, 3])
+    fast.swap_ends(w)
+    assert list(w) == [3, 2, 1]
+    raises(TypeError, lambda: fast.swap_ends(memoryview(w).toreadonly()))  # through 'a, b = b, a'
+    assert fast.over(memoryview(array.array("d", [1.0, 3.0])).toreadonly(), 2.0) == [3.0]
     assert fast.shout("é\0a") == "é\0A"
     assert fast.grown(a) == 4 and len(a) == 3
     assert fast.squares(list(range(100_000))) == [i * i for i in range(100_000)]

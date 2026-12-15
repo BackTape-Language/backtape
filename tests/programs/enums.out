@@ -1,0 +1,15 @@
+Circle(1.0) 3.0
+Rect(2.0, 5.0) 10.0
+Empty 0.0
+[Circle(1.0), Rect(2.0, 5.0), Empty]
+true false Green
+true false true false
+true false
+warm or go
+[1, 2, 5, 8, 9]
+45
+Add(Num(2), Add(Name("x"), Num(3)))
+Box { shape: Rect(1.0, 2.0), color: Blue }
+Add(Name("yz"), Num(1))
+area 12.0
+[Circle(3.0), Empty]

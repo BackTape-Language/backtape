@@ -30,7 +30,7 @@ pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Resul
             names.own = toks
                 .windows(2)
                 .filter_map(|w| match (&w[0].tok, &w[1].tok) {
-                    (Tok::Ident(k), Tok::Ident(n)) if k == "fn" || k == "type" => Some(n.clone()),
+                    (Tok::Ident(k), Tok::Ident(n)) if k == "fn" || k == "type" || k == "enum" => Some(n.clone()),
                     _ => None,
                 })
                 .collect();
@@ -215,6 +215,8 @@ impl Parser {
                 prog.funcs.push(f);
             } else if self.is_kw("type") {
                 prog.records.push(self.record()?);
+            } else if self.is_kw("enum") && matches!(self.peek_at(1), Tok::Ident(_)) {
+                prog.records.push(self.enum_()?);
             } else if self.is_kw("extern") {
                 let e = self.extern_()?;
                 prog.externs.push(e);
@@ -364,7 +366,46 @@ impl Parser {
         }
         self.names.generics.clear();
         let name = self.full(name);
-        Ok(Record { name, fields, line, generics })
+        Ok(Record { name, fields, variants: Vec::new(), line, generics })
+    }
+
+    /// `enum Name { A, B(int, str) }`
+    fn enum_(&mut self) -> R<Record> {
+        let line = self.here().0;
+        self.bump();
+        let name = self.name("a type name")?;
+        if !name.starts_with(|c: char| c.is_uppercase()) {
+            return self.err(format!("type names start with a capital letter: '{name}'"));
+        }
+        let generics = self.type_params()?;
+        self.names.generics = generics.clone();
+        self.expect("{")?;
+        let mut variants = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat("}") {
+                break;
+            }
+            let v = self.name("a variant name")?;
+            let mut holds = Vec::new();
+            if self.eat("(") {
+                loop {
+                    holds.push(self.type_expr()?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect(")")?;
+            }
+            variants.push((v, holds));
+            self.eat(",");
+        }
+        if variants.is_empty() {
+            return Err(Error::new(line, 1, "an enum needs at least one variant".into()));
+        }
+        self.names.generics.clear();
+        let name = self.full(name);
+        Ok(Record { name, fields: Vec::new(), variants, line, generics })
     }
 
     /// `extern "lib" "symbol" fn name(a: int, b: int) -> int`
@@ -407,6 +448,27 @@ impl Parser {
     }
 
     fn type_expr(&mut self) -> R<TyExpr> {
+        let mut t = self.plain_type()?;
+        if self.eat("?") {
+            t = TyExpr::Opt(Box::new(t));
+        }
+        Ok(t)
+    }
+
+    fn plain_type(&mut self) -> R<TyExpr> {
+        if self.eat("(") {
+            self.nest += 1;
+            if self.nest > MAX_NEST {
+                return self.err("code is nested too deeply");
+            }
+            let mut parts = vec![self.type_expr()?];
+            while self.eat(",") {
+                parts.push(self.type_expr()?);
+            }
+            self.expect(")")?;
+            self.nest -= 1;
+            return Ok(if parts.len() == 1 { parts.remove(0) } else { TyExpr::Tuple(parts) });
+        }
         if self.eat("[") {
             let inner = self.type_expr()?;
             self.expect("]")?;
@@ -505,7 +567,7 @@ impl Parser {
         if self.eat_kw("return") {
             let value = match self.peek() {
                 Tok::Newline | Tok::Eof | Tok::Punct(";" | "}" | ">]") => None,
-                _ => Some(self.expr()?),
+                _ => Some(self.values()?),
             };
             return Ok(Stmt::Return(value, line));
         }
@@ -521,6 +583,9 @@ impl Parser {
             return Ok(Stmt::Let { name, ann, value, line });
         }
         let e = self.expr()?;
+        if self.is(",") {
+            return self.unpack(e, line);
+        }
         let op = match self.peek() {
             Tok::Punct("=") => None,
             Tok::Punct("+=") => Some(BinOp::Add),
@@ -538,6 +603,44 @@ impl Parser {
             return Err(Error::new(e.line, e.col, "cannot assign to this".into()));
         }
         Ok(Stmt::Assign { target: e, op, value: self.expr()?, line })
+    }
+
+    /// `a, b := value` and `a, b = x, y`, after the first target.
+    fn unpack(&mut self, first: Expr, line: u32) -> R<Stmt> {
+        let mut targets = vec![first];
+        while self.eat(",") {
+            targets.push(self.expr()?);
+        }
+        let declare = self.eat(":=");
+        if !declare {
+            self.expect("=")?;
+        }
+        for t in &targets {
+            let ok = match &t.kind {
+                ExprKind::Var(n) => !n.ends_with('!'),
+                ExprKind::Index(..) | ExprKind::Field(..) => !declare,
+                _ => false,
+            };
+            if !ok {
+                return Err(Error::new(t.line, t.col, "cannot assign to this".into()));
+            }
+        }
+        Ok(Stmt::Unpack { targets, declare, value: self.values()?, line })
+    }
+
+    /// One value, or several separated by commas, which make a tuple.
+    fn values(&mut self) -> R<Expr> {
+        let first = self.expr()?;
+        if !self.is(",") {
+            return Ok(first);
+        }
+        let (line, col) = (first.line, first.col);
+        let mut items = vec![first];
+        while self.eat(",") {
+            self.skip_newlines();
+            items.push(self.expr()?);
+        }
+        Ok(Expr::new(ExprKind::Tuple(items), line, col))
     }
 
     fn iter(&mut self) -> R<Iter> {
@@ -564,25 +667,27 @@ impl Parser {
         // A long chain builds a deep tree, which later stages walk by recursion.
         let mut chain = 0;
         loop {
+            // `??` sits between comparisons and arithmetic, and groups to the right.
             let (op, prec) = match self.peek() {
-                Tok::Ident(s) if s == "or" => (BinOp::Or, 1),
-                Tok::Ident(s) if s == "and" => (BinOp::And, 2),
-                Tok::Punct("==") => (BinOp::Eq, 4),
-                Tok::Punct("!=") => (BinOp::Ne, 4),
-                Tok::Punct("<") => (BinOp::Lt, 4),
-                Tok::Punct("<=") => (BinOp::Le, 4),
-                Tok::Punct(">") => (BinOp::Gt, 4),
-                Tok::Punct(">=") => (BinOp::Ge, 4),
-                Tok::Punct("|") => (BinOp::BitOr, 5),
-                Tok::Punct("^") => (BinOp::BitXor, 6),
-                Tok::Punct("&") => (BinOp::BitAnd, 7),
-                Tok::Punct("<<") => (BinOp::Shl, 8),
-                Tok::Punct(">>") => (BinOp::Shr, 8),
-                Tok::Punct("+") => (BinOp::Add, 9),
-                Tok::Punct("-") => (BinOp::Sub, 9),
-                Tok::Punct("*") => (BinOp::Mul, 10),
-                Tok::Punct("/") => (BinOp::Div, 10),
-                Tok::Punct("%") => (BinOp::Rem, 10),
+                Tok::Ident(s) if s == "or" => (Some(BinOp::Or), 1),
+                Tok::Ident(s) if s == "and" => (Some(BinOp::And), 2),
+                Tok::Punct("==") => (Some(BinOp::Eq), 4),
+                Tok::Punct("!=") => (Some(BinOp::Ne), 4),
+                Tok::Punct("<") => (Some(BinOp::Lt), 4),
+                Tok::Punct("<=") => (Some(BinOp::Le), 4),
+                Tok::Punct(">") => (Some(BinOp::Gt), 4),
+                Tok::Punct(">=") => (Some(BinOp::Ge), 4),
+                Tok::Punct("??") => (None, 5),
+                Tok::Punct("|") => (Some(BinOp::BitOr), 6),
+                Tok::Punct("^") => (Some(BinOp::BitXor), 7),
+                Tok::Punct("&") => (Some(BinOp::BitAnd), 8),
+                Tok::Punct("<<") => (Some(BinOp::Shl), 9),
+                Tok::Punct(">>") => (Some(BinOp::Shr), 9),
+                Tok::Punct("+") => (Some(BinOp::Add), 10),
+                Tok::Punct("-") => (Some(BinOp::Sub), 10),
+                Tok::Punct("*") => (Some(BinOp::Mul), 11),
+                Tok::Punct("/") => (Some(BinOp::Div), 11),
+                Tok::Punct("%") => (Some(BinOp::Rem), 11),
                 _ => return Ok(lhs),
             };
             if prec < min {
@@ -598,8 +703,21 @@ impl Parser {
             if chain > MAX_NEST * 10 {
                 return self.err("expression is too long");
             }
-            let rhs = self.binary(prec + 1)?;
-            lhs = Expr::new(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), line, col);
+            lhs = match op {
+                Some(op) => {
+                    let rhs = self.binary(prec + 1)?;
+                    Expr::new(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), line, col)
+                }
+                None => {
+                    self.nest += 1;
+                    if self.nest > MAX_NEST {
+                        return self.err("code is nested too deeply");
+                    }
+                    let rhs = self.binary(prec)?;
+                    self.nest -= 1;
+                    Expr::new(ExprKind::Else(Box::new(lhs), Box::new(rhs)), line, col)
+                }
+            };
         }
     }
 
@@ -720,7 +838,10 @@ impl Parser {
                         Part::Code(code, l, c) => {
                             let names = self.names.clone();
                             let mut sub = Parser { toks: lex(&code, l, c)?, pos: 0, prelude: self.prelude, nest: self.nest, names };
-                            let e = sub.expr()?;
+                            let mut e = sub.expr()?;
+                            if sub.eat(":") {
+                                e = sub.decimals(e)?;
+                            }
                             if !matches!(sub.peek(), Tok::Newline | Tok::Eof) {
                                 return sub.err(format!("unexpected {} inside {{...}}", sub.found()));
                             }
@@ -733,10 +854,15 @@ impl Parser {
             Tok::Punct("(") => {
                 self.bump();
                 self.skip_newlines();
-                let e = self.expr()?;
+                let mut items = vec![self.expr()?];
                 self.skip_newlines();
+                while self.eat(",") {
+                    self.skip_newlines();
+                    items.push(self.expr()?);
+                    self.skip_newlines();
+                }
                 self.expect(")")?;
-                Ok(e)
+                if items.len() == 1 { Ok(items.remove(0)) } else { at(ExprKind::Tuple(items)) }
             }
             Tok::Punct("[<") => {
                 self.bump();
@@ -838,6 +964,19 @@ impl Parser {
         }
     }
 
+    /// The `.2` of `{x:.2}`.
+    fn decimals(&mut self, value: Expr) -> R<Expr> {
+        let (line, col) = (value.line, value.col);
+        let dot = self.eat(".");
+        match self.bump() {
+            Tok::Int(n @ 0..=30) if dot => {
+                let n = Expr::new(ExprKind::Int(n), line, col);
+                Ok(Expr::new(ExprKind::Call("__fixed".into(), vec![value, n]), line, col))
+            }
+            _ => Err(Error::new(line, col, "after ':' write the number of decimals, as in {x:.2}".into())),
+        }
+    }
+
     fn record_literal(&mut self, name: String, line: u32, col: u32) -> R<Expr> {
         self.expect("{")?;
         let mut fields = Vec::new();
@@ -910,19 +1049,41 @@ impl Parser {
         self.skip_newlines();
         self.expect("{")?;
         let mut arms = Vec::new();
-        let mut other = Vec::new();
+        let mut cases: Vec<Case> = Vec::new();
+        let mut other = None;
         loop {
             self.skip_newlines();
             if self.eat("}") {
                 break;
             }
+            let at = self.here().0;
             let mut keys = Vec::new();
+            let mut case = None;
+            // `Red, Green =>` is one arm for each name.
+            let mut also = Vec::new();
             let is_else = self.eat_kw("else");
-            while !is_else {
+            if !is_else && matches!(self.peek(), Tok::Ident(_)) {
+                let name = self.name("a variant")?;
+                let mut binds = Vec::new();
+                if self.eat("(") {
+                    loop {
+                        binds.push(self.variable("a name")?);
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    self.expect(")")?;
+                }
+                while binds.is_empty() && self.eat(",") {
+                    also.push(self.name("a variant")?);
+                }
+                case = Some((name, binds));
+            }
+            while !is_else && case.is_none() {
                 let neg = self.eat("-");
                 match self.bump() {
                     Tok::Int(v) => keys.push(if neg { v.wrapping_neg() } else { v }),
-                    _ => return self.err("match arms are whole numbers or 'else'"),
+                    _ => return self.err("match arms are whole numbers, variant names or 'else'"),
                 }
                 if !self.eat(",") {
                     break;
@@ -931,11 +1092,23 @@ impl Parser {
             self.expect("=>")?;
             let body = if self.is("{") { self.braces()? } else { vec![self.stmt()?] };
             if is_else {
-                other = body;
+                other = Some(body);
+            } else if let Some((name, binds)) = case {
+                for name in also {
+                    cases.push(Case { name, binds: Vec::new(), body: body.clone(), tag: 0, line: at });
+                }
+                cases.push(Case { name, binds, body, tag: 0, line: at });
             } else {
                 arms.push((keys, body));
             }
         }
-        Ok(Expr::new(ExprKind::Match(Box::new(value), arms, other), line, col))
+        if cases.is_empty() {
+            let other = other.unwrap_or_default();
+            return Ok(Expr::new(ExprKind::Match(Box::new(value), arms, other), line, col));
+        }
+        if !arms.is_empty() {
+            return Err(Error::new(line, col, "a 'match' is over numbers or over names, not both".into()));
+        }
+        Ok(Expr::new(ExprKind::Cases(Box::new(value), cases, other), line, col))
     }
 }

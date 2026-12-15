@@ -100,6 +100,7 @@ fn module_mistakes_are_explained() {
         ("kind.bt", "type P { x: int }\nexport fn get(p: P) -> int { p.x }\n", "cannot take"),
         ("nested.bt", "export fn n(xs: [[int]]) -> int { len(xs) }\n", "cannot take"),
         ("gives.bt", "export fn s() -> [[int]] { [[1]] }\n", "cannot give"),
+        ("missing.bt", "export fn f(x: int?) -> int { x ?? 0 }\n", "cannot take int?"),
         ("bytes.bt", "export fn reserve(n: int) -> int { bytes(n) }\n", "cannot use bytes()"),
     ];
     for (file, text, message) in cases {

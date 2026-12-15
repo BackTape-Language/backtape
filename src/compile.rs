@@ -255,6 +255,24 @@ fn literal(vm: &Vm, checked: &Checked, ty: &Ty, v: i64, at: (u32, u32), depth: u
                 return Err("the value is nested too deeply".into());
             }
             let rec = &checked.records[*r];
+            let part = |i: i64, t: &Ty| {
+                let item = vm.load(v + 8 * i, 8).map_err(stop)?;
+                literal(vm, checked, t, item, at, depth + 1)
+            };
+            if !rec.variants.is_empty() {
+                let tag = vm.load(v + 8, 8).map_err(stop)? as usize;
+                let holds = &rec.variants.get(tag).ok_or("bad value")?.1;
+                let items = holds.iter().enumerate().map(|(i, t)| part(i as i64 + 2, t)).collect::<Result<Vec<_>, _>>()?;
+                let mut e = Expr::new(ExprKind::Variant(tag, items), at.0, at.1);
+                e.ty = ty.clone();
+                return Ok(e);
+            }
+            if rec.is_tuple() {
+                let items = rec.fields.iter().enumerate().map(|(i, f)| part(i as i64 + 1, &f.1)).collect::<Result<Vec<_>, _>>()?;
+                let mut e = Expr::new(ExprKind::Tuple(items), at.0, at.1);
+                e.ty = ty.clone();
+                return Ok(e);
+            }
             let mut fields = Vec::new();
             for (i, (name, t)) in rec.fields.iter().enumerate() {
                 let item = vm.load(v + 8 * (i as i64 + 1), 8).map_err(stop)?;
@@ -300,6 +318,10 @@ fn for_each_in_stmt(s: &mut Stmt, f: &mut Visit) -> Result<(), Error> {
             for_each_in_iter(iter, f)?;
             body.iter_mut().try_for_each(|s| for_each_in_stmt(s, f))
         }
+        Stmt::Unpack { targets, value, .. } => {
+            targets.iter_mut().try_for_each(|t| for_each_in_expr(t, f))?;
+            for_each_in_expr(value, f)
+        }
         Stmt::Return(None, _) | Stmt::Break(_) | Stmt::Continue(_) => Ok(()),
     }
 }
@@ -331,9 +353,23 @@ fn for_each_in_expr(e: &mut Expr, f: &mut Visit) -> Result<(), Error> {
             for_each_in_expr(a, f)?;
             for_each_in_expr(b, f)?;
         }
-        ExprKind::Call(_, args) | ExprKind::List(args) => {
+        ExprKind::Call(_, args) | ExprKind::List(args) | ExprKind::Tuple(args) | ExprKind::Variant(_, args) => {
             for a in args {
                 for_each_in_expr(a, f)?;
+            }
+        }
+        ExprKind::Try(a) => for_each_in_expr(a, f)?,
+        ExprKind::Else(a, b) => {
+            for_each_in_expr(a, f)?;
+            for_each_in_expr(b, f)?;
+        }
+        ExprKind::Cases(v, cases, other) => {
+            for_each_in_expr(v, f)?;
+            for c in cases {
+                block(&mut c.body, f)?;
+            }
+            if let Some(b) = other {
+                block(b, f)?;
             }
         }
         ExprKind::Record(_, fields) => {

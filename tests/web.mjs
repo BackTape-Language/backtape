@@ -13,7 +13,7 @@ const go = (source) => {
   return { code, text };
 };
 
-for (const name of ["hello", "tour", "stress", "maps", "generics", "escape", "consts", "types", "closures"]) {
+for (const name of ["hello", "tour", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing"]) {
   const got = go(String(read(`tests/programs/${name}.bt`)));
   assert.deepEqual(got, { code: 0, text: String(read(`tests/programs/${name}.out`)) }, name);
 }
