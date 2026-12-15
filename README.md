@@ -273,6 +273,8 @@ bt build FILE [options]    compile
     --btb                  portable BackTape Binary, runs anywhere bt does
     --polyglot             one script that runs on macOS, Linux and Windows
     --strip                leave the source out
+    --python               a Python module of the 'export fn' functions
+    --lib [--mirror]       a C library of them, with its header
 bt check FILE              report mistakes without building
 bt decompile PROGRAM       turn an executable or .btb back into BackTape (-o NAME.bt);
                            a translation goes to NAME.bt instead of the screen
@@ -282,7 +284,8 @@ bt shader FILE             print the WGSL for each 'gpu each' loop
 ## Decompiling, honestly
 
 - **Programs `bt` built** carry their compressed source. You get it back exactly, comments and all.
-  Use `--strip` if you do not want to ship your source.
+  Use `--strip` if you do not want to ship your source. C libraries are the other way round: they
+  carry it only with `--mirror`.
 - **Stripped programs and `.btb` files** are translated from the code itself. The result behaves like
   the original and compiles again, but it is thousands of lines: registers, memory and jumps, written
   out in BackTape. A translated native program builds only for the system it came from.
@@ -344,6 +347,45 @@ Measured on the same Apple M5 (Python 3.15; `benches/python.py`): a call to `add
 the same function through `ctypes` takes 163 ns. Summing 10 million floats in an `array` takes 5.0 ms,
 against 63.6 ms for Python's `sum`. The same numbers as float32 take 18 ms, against 137 ms when turned into
 a list first; as a 10,000 x 1,000 array they take 5.2 ms, against 141 ms.
+
+## Libraries for C and everything that calls C
+
+Build the same `export fn` functions into a `.dylib`, `.so` or `.dll`, with no C compiler:
+
+```sh
+bt build speed.bt --lib            # libspeed.dylib (.so, or speed.dll) and speed.h
+cc main.c -L. -lspeed              # or load it with ctypes, cgo, Rust, C#, ...
+```
+
+```c
+int64_t total_len = 3;
+double xs[] = {1, 2, 3.5};
+double sum = total(xs, total_len);          /* export fn total(xs: [float]) -> float */
+char *loud = shout("tape");                 /* export fn shout(s: str) -> str */
+if (speed_error()) puts(speed_error());     /* NULL when the last call worked */
+speed_free(loud);
+```
+
+| In BackTape | In C |
+|---|---|
+| `int`, `float`, `bool` | `int64_t`, `double`, `bool` |
+| `str` | `const char *` in, `char *` out, both UTF-8 ending in a zero |
+| `[int]`, `[float]` taken | a pointer and a length; written in place unless the header says `const` |
+| `[int]`, `[float]` given | a pointer, with the length stored through the last argument |
+
+- A returned `str` or array is the caller's: free it with `NAME_free`.
+- A call that fails returns 0 or `NULL`. `NAME_error()` then tells the thread that made it why,
+  until that thread calls again. `exit! 3` is the error `exit 3`; the host is never ended.
+- One call runs at a time; other threads wait. `each` and `gpu each` run on the calling thread.
+- A library only defines things: top-level code other than `$` constants is refused.
+  `$ bytes(n)` is memory that lasts between calls.
+- Records, enums, `T?`, tuples, maps, closures and other lists cannot cross.
+- On Windows a `NAME.def` comes too, for Microsoft's linker: `lib /def:NAME.def /machine:x64`.
+
+**Decompiling.** A library does not carry its source. `bt decompile libspeed.dylib` translates the
+machine code, with the same exports, into BackTape that builds back into a library:
+`bt build translated.bt --lib -o libspeed.dylib`. The translation is long and builds only for the
+same target. Build with `--mirror` to put the exact source inside instead.
 
 ## Speed and size
 

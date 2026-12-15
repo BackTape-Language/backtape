@@ -31,6 +31,12 @@ pub struct Export {
 }
 
 impl Export {
+    fn signature(&self) -> String {
+        let params: String = self.params.iter().map(|p| letter(&p.1)).collect();
+        let params = if params.is_empty() { "-".into() } else { params };
+        format!("{} {params} {}", letter(&self.ret), self.writes)
+    }
+
     /// Which C values are floats, by position, and whether the result is one.
     pub fn floats(&self) -> (u32, bool) {
         let mut mask = 0;
@@ -42,6 +48,34 @@ impl Export {
             at += words(t);
         }
         (mask, self.ret == Ty::Float)
+    }
+}
+
+/// Marks the table every library carries: what decompiling needs to know of its functions.
+pub const TABLE_MARK: &[u8] = b"\0\xB7BTLIB\x01\0";
+
+/// The library's name, then a line for each function it offers: its name, where its code starts,
+/// what it gives, what it takes and which arrays it writes. The last two are `error` and `free`.
+pub fn table(exports: &[(String, usize)], signatures: &[String], starts: &[usize], name: &str) -> Vec<u8> {
+    let mut out = TABLE_MARK.to_vec();
+    let mut text = format!("{name}\n");
+    for ((symbol, func), signature) in exports.iter().zip(signatures) {
+        let _ = writeln!(text, "{symbol} {} {signature}", starts[*func]);
+    }
+    out.extend_from_slice(text.as_bytes());
+    out.push(0);
+    out
+}
+
+fn letter(t: &Ty) -> char {
+    match t {
+        Ty::Unit => 'v',
+        Ty::Float => 'f',
+        Ty::Bool => 'b',
+        Ty::Str => 's',
+        Ty::List(item) if **item == Ty::Float => 'F',
+        Ty::List(_) => 'I',
+        _ => 'i',
     }
 }
 
@@ -121,6 +155,11 @@ pub fn exports(name: &str, prog: &Program, checked: &Checked) -> Result<Vec<Expo
 }
 
 /// The functions C calls, in the order of `exports`, and then `error` and `free`.
+pub fn signatures(exports: &[Export]) -> Vec<String> {
+    let own = ["s - 0".to_string(), "v i 0".to_string()];
+    exports.iter().map(Export::signature).chain(own).collect()
+}
+
 pub fn glue(exports: &[Export], stack: i64) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "fn __lib_stack_size() -> int {{ {} }}", stack + (2 << 20));

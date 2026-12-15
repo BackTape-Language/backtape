@@ -105,6 +105,11 @@ fn every_target_builds_a_library() {
     for (target, file) in [("macos-arm64", "libdemo.dylib"), ("macos-x64", "libdemo.dylib"), ("linux-x64", "libdemo.so"), ("linux-arm64", "libdemo.so"), ("windows-x64", "demo.dll")] {
         ok(run(&dir, BT, &["build", "demo.bt", "--lib", "--target", target]));
         assert!(std::fs::metadata(dir.join(file)).unwrap().len() > 1000, "{target}");
+        // And translates, every instruction of it, into something that builds again.
+        let translated = run(&dir, BT, &["decompile", file]);
+        assert_eq!(String::from_utf8_lossy(&translated.stderr), "", "{target}");
+        std::fs::write(dir.join("back.bt"), ok(translated)).unwrap();
+        ok(run(&dir, BT, &["build", "back.bt", "--lib", "--target", target, "-o", file]));
         std::fs::remove_file(dir.join(file)).unwrap();
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -127,5 +132,19 @@ fn library_mistakes_are_explained() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(message), "{source}: {err}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_library_without_its_source_translates_into_one_that_answers_the_same() {
+    let dir = scratch("translate");
+    ok(run(&dir, BT, &["build", "demo.bt", "--lib"]));
+    let text = ok(run(&dir, BT, &["decompile", LIBRARY]));
+    assert!(!text.contains("SECRET-COMMENT"));
+    std::fs::write(dir.join("back.bt"), text).unwrap();
+    std::fs::remove_file(dir.join(LIBRARY)).unwrap();
+    std::fs::remove_file(dir.join("demo.h")).unwrap();
+    ok(run(&dir, BT, &["build", "back.bt", "--lib", "-o", LIBRARY]));
+    call(&dir);
     std::fs::remove_dir_all(&dir).unwrap();
 }

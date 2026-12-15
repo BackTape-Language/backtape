@@ -6,6 +6,8 @@
 mod a64;
 #[path = "libc.rs"]
 mod libc;
+#[path = "unlib.rs"]
+mod unlib;
 
 use crate::image::{Arch, Image, Os};
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,6 +183,19 @@ impl Lifter<'_> {
 
     fn x86(&mut self, at: u64) -> Option<Step> {
         let code = self.image.code(at)?;
+        // A library's stack switch records the new bounds with Windows. The translated stack is
+        // ordinary memory, so a copy takes the writes.
+        if self.image.library.is_some()
+            && let Some(&[0x65, 0x4C, op @ (0x8B | 0x89), rm @ (0x04 | 0x0C), 0x25, a, b, c, d]) = code.first_chunk()
+        {
+            let register = self.r(if rm == 0x04 { 8 } else { 9 });
+            let field = format!("lifted_teb + {}", u32::from_le_bytes([a, b, c, d]));
+            let line = match op {
+                0x8B => format!("{register} = peek64({field})"),
+                _ => format!("poke64({field}, {register})"),
+            };
+            return Some(Step { len: 9, lines: vec![line], flow: Flow::Next, refers: None });
+        }
         let mut c = Cursor { code, pos: 0 };
         let mut prefix = 0;
         let mut byte = c.byte()?;
@@ -778,6 +793,7 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     // Code whose address is stored in the program's data.
     entries.extend(image.rebases.iter().map(|r| r.1).filter(|&t| in_text(t) && (!arm || t % 4 == 0)));
     entries.insert(image.entry);
+    entries.extend(image.library.iter().flat_map(|l| &l.functions).map(|f| f.at));
     let mut leaders = entries.clone();
     let mut seen: BTreeMap<u64, u64> = BTreeMap::new();
     let mut work: Vec<u64> = entries.into_iter().collect();
@@ -1011,11 +1027,47 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
 
     // Where the start-up code returns to, on the systems that allow that.
     let finish = image.imports.len() as u64 + 1;
-    if image.os != Os::Linux {
+    if image.library.is_some() {
+        let result = if arm { lifter.x(0) } else { lifter.r(0) };
+        let float = lifter.name(if arm { "d0".into() } else { "xmm0".into() });
+        let _ = write!(arms, "        {finish} => {{\n            return [{result}, {float}]\n        }}\n");
+    } else if image.os != Os::Linux {
         let result = if arm { lifter.x(0) } else { lifter.r(0) };
         // The C library's own exit writes out what it still holds.
         let exit = if bridged { format!("h_exit({result})") } else { format!("exit! {result}") };
         let _ = write!(arms, "        {finish} => {{\n            {exit}\n        }}\n");
+    }
+
+    if let Some(library) = &image.library {
+        for r in unlib::registers(image.arch, image.os) {
+            lifter.name(r);
+        }
+        let finish = lifter.here(finish);
+        let mut memory = String::new();
+        data(&mut memory, &lifter, image, &seen, ours, &slots);
+        let mut out = preamble(&format!("bt build --lib --target {{}} -o {} THIS_FILE", library.name), image, name, &stops, &externs, bridged, &lifter);
+        let size = (image.end() - base).next_multiple_of(16);
+        let _ = write!(out, "\n// ---- memory: the library's, and a stack to start on ----\nmem := $ bytes({size})\nlifted_stack := $ bytes({})\nlifted_state := $ bytes(16)\n", unlib::STACK);
+        if image.os == Os::Windows {
+            out.push_str("lifted_teb := $ bytes(0x1480)\n");
+        }
+        let _ = write!(out, "\nfn lifted_load() {{\n{}}}\n", indented(&memory, "    "));
+        out.push_str(&unlib::exports(image.arch, image.os, library));
+        out.push_str("\nfn lifted_machine!(start: int, values: [int]) -> [int] {\n");
+        for r in &lifter.used {
+            let _ = writeln!(out, "    {r} := 0");
+        }
+        for line in unlib::entry(image.arch, image.os, &finish) {
+            let _ = writeln!(out, "    {line}");
+        }
+        let lost = stops.lines("it jumped somewhere that was not translated").join("\n            ");
+        let _ = write!(
+            out,
+            "    pc := start\n    while true {{\n        match pc {{\n{}            else => {{\n                {lost}\n            }}\n        }}\n    }}\n    [0, 0]\n}}\n",
+            indented(&arms, "    ")
+        );
+        report(stops);
+        return Ok(out);
     }
 
     // Registers the start-up code hands to the program.
@@ -1064,14 +1116,53 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
         }
     }
 
+    let mut out = preamble("bt build --target {} THIS_FILE", image, name, &stops, &externs, bridged, &lifter);
+
+    let size = (image.end() - base).next_multiple_of(16);
+    let _ = write!(out, "\n// ---- memory, with the program's constants ----\nmem := bytes({size})\n");
+    data(&mut out, &lifter, image, &seen, ours, &slots);
+
+    out.push_str("\n// ---- registers ----\n");
+    for r in &lifter.used {
+        let _ = writeln!(out, "{r} := 0");
+    }
+    for line in setup {
+        let _ = writeln!(out, "{line}");
+    }
+    let lost = stops.lines("it jumped somewhere that was not translated").join("\n            ");
+    let _ = write!(
+        out,
+        "\npc := {:#x}\nwhile true {{\n    match pc {{\n{arms}        else => {{\n            {lost}\n        }}\n    }}\n}}\n",
+        image.entry
+    );
+    report(stops);
+    Ok(out)
+}
+
+fn indented(text: &str, by: &str) -> String {
+    text.lines().map(|l| format!("{by}{l}\n")).collect()
+}
+
+/// The comment at the top, the calls into the system and the helpers. `build` is the command that
+/// compiles the result, with `{}` for the target.
+fn preamble(
+    build: &str,
+    image: &Image,
+    name: &str,
+    stops: &Stops,
+    externs: &BTreeMap<String, String>,
+    bridged: bool,
+    lifter: &Lifter,
+) -> String {
     let system = match image.os {
         Os::Mac => "macos",
         Os::Linux => "linux",
         Os::Windows => "windows",
     };
-    let cpu = if arm { "arm64" } else { "x64" };
+    let cpu = if image.arch == Arch::Arm64 { "arm64" } else { "x64" };
+    let command = build.replace("{}", &format!("{system}-{cpu}"));
     let mut out = format!(
-        "// Translated from {name} by bt {}. It only builds for {system}-{cpu}:\n//     bt build --target {system}-{cpu} THIS_FILE\n// One statement per machine instruction. 'pc' picks the next block of them.\n",
+        "// Translated from {name} by bt {}. It only builds for {system}-{cpu}:\n//     {command}\n// One statement per machine instruction. 'pc' picks the next block of them.\n",
         env!("CARGO_PKG_VERSION")
     );
     if !stops.reasons.is_empty() {
@@ -1106,8 +1197,11 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
         });
     }
 
-    let size = (image.end() - base).next_multiple_of(16);
-    let _ = write!(out, "\n// ---- memory, with the program's constants ----\nmem := bytes({size})\n");
+    out
+}
+
+/// The program's memory as it was in the file, then where the loader would have written.
+fn data(out: &mut String, lifter: &Lifter, image: &Image, seen: &BTreeMap<u64, u64>, ours: bool, slots: &[String]) {
     for segment in &image.segments {
         for (i, word) in segment.bytes.chunks(8).enumerate() {
             let addr = segment.addr + 8 * i as u64;
@@ -1131,20 +1225,9 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     for line in slots {
         let _ = writeln!(out, "{line}");
     }
+}
 
-    out.push_str("\n// ---- registers ----\n");
-    for r in &lifter.used {
-        let _ = writeln!(out, "{r} := 0");
-    }
-    for line in setup {
-        let _ = writeln!(out, "{line}");
-    }
-    let lost = stops.lines("it jumped somewhere that was not translated").join("\n            ");
-    let _ = write!(
-        out,
-        "\npc := {:#x}\nwhile true {{\n    match pc {{\n{arms}        else => {{\n            {lost}\n        }}\n    }}\n}}\n",
-        image.entry
-    );
+fn report(mut stops: Stops) {
     // That last one is always there, so it is not worth reporting.
     stops.reasons.remove("it jumped somewhere that was not translated");
     if !stops.reasons.is_empty() {
@@ -1156,7 +1239,6 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
             eprintln!("  - and {} more, listed at the top of the file", stops.reasons.len() - 12);
         }
     }
-    Ok(out)
 }
 
 /// A trap instruction: the original would die here too.

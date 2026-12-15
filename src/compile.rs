@@ -93,7 +93,14 @@ pub fn runtime_externs() -> HashMap<String, (usize, bool)> {
     let mut out = HashMap::new();
     for target in NATIVE {
         let mut prog = Program::default();
-        if parse(PRELUDE, &mut prog, true, target.tags()).is_ok() {
+        let parsed = |prog: &mut Program, source, tags: &[&str]| parse(source, prog, true, tags).is_ok();
+        if parsed(&mut prog, PRELUDE, target.tags()) {
+            let mut hosted = Program::default();
+            let tags = target.module_tags();
+            // A C library also uses what hosted code and its own glue declare.
+            if parsed(&mut hosted, PRELUDE, &tags) && parsed(&mut hosted, CGLUE, &tags) {
+                prog.externs.append(&mut hosted.externs);
+            }
             out.extend(prog.externs.into_iter().map(|x| (x.symbol, (x.params, x.returns))));
         }
     }
@@ -132,7 +139,7 @@ fn hosted(source: &str, target: Target, fixed: &str, glue: &str, what: &str) -> 
 }
 
 /// A C library: the module and its header.
-pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Result<(Module, String), Error> {
+pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Result<(Module, String, Vec<String>), Error> {
     let (first, checked) = front(source, target)?;
     let exports = crate::clib::exports(name, &first, &checked)?;
     // Nothing would run top-level code at a moment the caller could rely on.
@@ -154,7 +161,7 @@ pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Re
     offered.push((format!("{name}_free"), format!("__lib_w{}", exports.len() + 1)));
     let mut module = finish(source, file, prog, checked, Some(&offered))?;
     module.floats = exports.iter().map(|e| e.floats()).collect();
-    Ok((module, crate::clib::header(name, &exports)))
+    Ok((module, crate::clib::header(name, &exports), crate::clib::signatures(&exports)))
 }
 
 pub fn compile(source: &str, file: &Path, target: Target) -> Result<Module, Error> {
@@ -221,8 +228,13 @@ fn evaluate_comptime(source: &str, name: &str, dir: &Path) -> Result<HashMap<(u3
                 _ => Ok(()),
             })?;
         }
+        // `$ bytes(n)` is memory the program keeps, not a number: only `n` is worked out now.
+        let (inner, block) = match &inner.kind {
+            ExprKind::Call(name, size) if name == "bytes" && size.len() == 1 => (&size[0], true),
+            _ => (&**inner, false),
+        };
         let mut run = consts.to_vec();
-        run.push(Stmt::Return(Some((**inner).clone()), e.line));
+        run.push(Stmt::Return(Some(inner.clone()), e.line));
         let mut module = Lowerer::run(&base, &checked, &run, name, true)?;
         opt::optimize(&mut module);
         let mut vm = Vm::new(&module, &[]);
@@ -235,7 +247,14 @@ fn evaluate_comptime(source: &str, name: &str, dir: &Path) -> Result<HashMap<(u3
             Err(Stop::Exit(code)) => return Err(fail(format!("stopped with code {code}"))),
             Err(Stop::Fault(why)) => return Err(fail(why)),
         };
-        let literal = literal(&vm, &checked, &inner.ty, value, key, 0).map_err(fail)?;
+        let mut literal = literal(&vm, &checked, &inner.ty, value, key, 0).map_err(fail)?;
+        if block {
+            if !(0..=1 << 30).contains(&value) {
+                return Err(fail(format!("cannot keep {value} bytes")));
+            }
+            let size = literal.clone();
+            literal.kind = ExprKind::Call("__static".into(), vec![size]);
+        }
         values.insert(key, literal.clone());
         *e = literal;
         Ok(())

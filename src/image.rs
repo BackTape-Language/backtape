@@ -43,7 +43,49 @@ pub struct Image {
     pub function_starts: Vec<u64>,
     /// Tables kept among the instructions, as (from, to).
     pub data_in_code: Vec<(u64, u64)>,
+    /// A library `bt` built, and what it offers.
+    pub library: Option<Library>,
 }
+
+pub struct Library {
+    pub name: String,
+    /// The last two are its `error` and `free`.
+    pub functions: Vec<Function>,
+}
+
+pub struct Function {
+    pub symbol: String,
+    pub at: u64,
+    pub ret: char,
+    pub params: String,
+    /// Bit `i`: array parameter `i` is written.
+    pub writes: u32,
+}
+
+/// The table `bt build --lib` leaves in a library, with addresses from where `code` starts.
+fn library(file: &[u8], code: u64) -> Option<Library> {
+    let mark = crate::clib::TABLE_MARK;
+    let from = file.windows(mark.len()).rposition(|w| w == mark)? + mark.len();
+    let text = file.get(from..)?;
+    let text = std::str::from_utf8(&text[..text.iter().position(|&b| b == 0)?]).ok()?;
+    let mut lines = text.lines();
+    let name = lines.next()?.to_string();
+    let identifier = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let function = |line: &str| {
+        let mut words = line.split(' ');
+        let symbol = words.next()?.to_string();
+        let at = code.checked_add(words.next()?.parse().ok()?)?;
+        let ret = words.next()?.chars().next().filter(|c| "vifbsIF".contains(*c))?;
+        let params = words.next()?.trim_matches('-').to_string();
+        let writes = words.next()?.parse().ok()?;
+        let good = identifier(&symbol) && params.len() <= 32 && params.chars().all(|c| "ifbsIF".contains(c));
+        good.then_some(Function { symbol, at, ret, params, writes })
+    };
+    let functions: Vec<Function> = lines.map(function).collect::<Option<_>>()?;
+    (identifier(&name) && functions.len() > 2).then_some(Library { name, functions })
+}
+
+const NOT_OURS: &str = "only executables and libraries that bt built can be decompiled";
 
 impl Image {
     pub fn base(&self) -> u64 {
@@ -126,8 +168,9 @@ fn macho(file: &[u8]) -> Result<Image, String> {
     if u32_at(file, 12)? == 7 {
         return Err("this is the dynamic linker, which starts other programs; only programs can be decompiled".into());
     }
-    if u32_at(file, 12)? != 2 {
-        return Err("only executables can be decompiled, not libraries or object files".into());
+    let shared = u32_at(file, 12)? == 6;
+    if u32_at(file, 12)? != 2 && !shared {
+        return Err("only executables and libraries can be decompiled, not plug-ins or object files".into());
     }
     let mut segments = Vec::new();
     // (vmaddr, fileoff) of every segment, in load-command order, for the binding tables.
@@ -177,7 +220,14 @@ fn macho(file: &[u8]) -> Result<Image, String> {
         at += size.max(8);
     }
     let text = segments.iter().find(|s| s.executable).ok_or("no code in this file")?.addr;
-    let entry = text + entry.ok_or("this program has no entry point we understand")?;
+    let found = match shared {
+        true => Some(library(file, text_section.ok_or(NOT_OURS)?.0).ok_or(NOT_OURS)?),
+        false => None,
+    };
+    let entry = match &found {
+        Some(l) => l.functions[0].at,
+        None => text + entry.ok_or("this program has no entry point we understand")?,
+    };
     let library = |ordinal: u64| {
         let path = dylibs.get((ordinal as usize).wrapping_sub(1)).map_or("libSystem", String::as_str);
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -380,7 +430,7 @@ fn macho(file: &[u8]) -> Result<Image, String> {
         }
     }
     let text = text_section;
-    Ok(Image { arch, os: Os::Mac, entry, segments, imports, rebases, text, function_starts, data_in_code })
+    Ok(Image { arch, os: Os::Mac, entry, segments, imports, rebases, text, function_starts, data_in_code, library: found })
 }
 
 fn elf(file: &[u8]) -> Result<Image, String> {
@@ -392,12 +442,15 @@ fn elf(file: &[u8]) -> Result<Image, String> {
         62 => Arch::X64,
         _ => return Err("only arm64 and x86-64 ELF files can be decompiled".into()),
     };
-    let entry = u64_at(file, 24)?;
+    let mut entry = u64_at(file, 24)?;
     let (table, count) = (u64_at(file, 32)?, u16_at(file, 56)? as u64);
+    let shared = u16_at(file, 16)? == 3;
+    let mut dynamic = None;
     let mut segments = Vec::new();
     for i in 0..count {
         let at = table.checked_add(56 * i).ok_or(BROKEN)?;
         match u32_at(file, at)? {
+            2 if shared => dynamic = Some((u64_at(file, at + 8)?, u64_at(file, at + 32)?)),
             2 | 3 => return Err("this program is dynamically linked; only static ELF files can be decompiled".into()),
             1 => {
                 let (offset, addr) = (u64_at(file, at + 8)?, u64_at(file, at + 16)?);
@@ -412,16 +465,48 @@ fn elf(file: &[u8]) -> Result<Image, String> {
             _ => {}
         }
     }
+    let (mut imports, mut found, mut text) = (Vec::new(), None, None);
+    if shared {
+        // The code is the section that can be run.
+        let (sections, many) = (u64_at(file, 40)?, u16_at(file, 60)? as u64);
+        for i in 0..many {
+            let at = sections.checked_add(64 * i).ok_or(BROKEN)?;
+            if u64_at(file, at + 8)? & 4 != 0 {
+                let from = u64_at(file, at + 16)?;
+                text = Some((from, from.saturating_add(u64_at(file, at + 32)?)));
+            }
+        }
+        let l = library(file, text.ok_or(NOT_OURS)?.0).ok_or(NOT_OURS)?;
+        entry = l.functions[0].at;
+        found = Some(l);
+        // In a library bt writes, an address and its place in the file are the same number.
+        let (at, size) = dynamic.ok_or(NOT_OURS)?;
+        let entries: Vec<(u64, u64)> = slice(file, at, size)?
+            .chunks_exact(16)
+            .map(|e| (u64::from_le_bytes(e[..8].try_into().unwrap()), u64::from_le_bytes(e[8..].try_into().unwrap())))
+            .collect();
+        let tag = |t: u64| entries.iter().find(|e| e.0 == t).map(|e| e.1).ok_or(NOT_OURS);
+        let (symbols, strings, relocations) = (tag(6)?, tag(5)?, tag(7)?);
+        for r in slice(file, relocations, tag(8)?)?.chunks_exact(24) {
+            let slot = u64::from_le_bytes(r[..8].try_into().unwrap());
+            let symbol = u64::from_le_bytes(r[8..16].try_into().unwrap()) >> 32;
+            let name = u32_at(file, symbols.checked_add(24 * symbol).ok_or(BROKEN)?)?;
+            let symbol = text_at(file, strings.checked_add(name as u64).ok_or(BROKEN)?)?;
+            let lib = if symbol.starts_with("pthread_") { "libpthread" } else { "libc" };
+            imports.push(Import { slot, lib: lib.into(), symbol, addend: 0 });
+        }
+    }
     Ok(Image {
         arch,
         os: Os::Linux,
         entry,
         segments,
-        imports: Vec::new(),
+        imports,
         rebases: Vec::new(),
-        text: None,
+        text,
         function_starts: Vec::new(),
         data_in_code: Vec::new(),
+        library: found,
     })
 }
 
@@ -439,6 +524,7 @@ fn pe(file: &[u8]) -> Result<Image, String> {
         return Err("only 64-bit Windows programs can be decompiled".into());
     }
     let entry = u32_at(file, optional + 16)? as u64;
+    let shared = u16_at(file, header + 22)? & 0x2000 != 0;
     let base = u64_at(file, optional + 24)?;
     let mut segments = Vec::new();
     let first = optional + u16_at(file, header + 20)? as u64;
@@ -494,15 +580,24 @@ fn pe(file: &[u8]) -> Result<Image, String> {
         }
         descriptor += 20;
     }
+    let (mut found, mut entry_at, mut text) = (None, base + entry, None);
+    if shared {
+        let code = segments.iter().find(|s| s.executable).ok_or(NOT_OURS)?;
+        text = Some((code.addr, code.addr + code.size));
+        let l = library(file, code.addr).ok_or(NOT_OURS)?;
+        entry_at = l.functions[0].at;
+        found = Some(l);
+    }
     Ok(Image {
         arch,
         os: Os::Windows,
         data_in_code: Vec::new(),
-        entry: base + entry,
+        entry: entry_at,
         segments,
         imports,
         rebases: Vec::new(),
-        text: None,
+        text,
         function_starts: Vec::new(),
+        library: found,
     })
 }

@@ -1477,6 +1477,14 @@ impl<'a> Lowerer<'a> {
                 cx.emit(Inst::Store(a[0], 0, a[1], size(name)));
                 Op::C(0)
             }
+            "__static" => {
+                let ExprKind::Int(size) = args[0].kind else { unreachable!("a `$` size") };
+                let at = self.module.bss.next_multiple_of(16);
+                self.module.bss = at + (size as u32).next_multiple_of(16);
+                let d = cx.reg();
+                cx.emit(Inst::Bss(d, at));
+                Op::V(d)
+            }
             "bytes" if self.library => {
                 return Err(Error::new(e.line, e.col, "an exported function cannot use bytes(): nothing would free it".into()));
             }

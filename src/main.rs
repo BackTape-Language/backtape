@@ -141,7 +141,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
 
 /// A C library for `target` and its header. `mirror` tucks the source inside.
 fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, mirror: bool) -> Result<(Vec<u8>, String), String> {
-    let (mut module, header) = compile::compile_clib(source, path, target, name)
+    let (mut module, header, signatures) = compile::compile_clib(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
     if mirror {
         module.data.extend(btb::embed(source));
@@ -149,6 +149,7 @@ fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, 
     let arm = matches!(target, Target::MacArm | Target::LinuxArm);
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
+    module.data.extend(clib::table(&module.exports, &signatures, &code.starts, name));
     let bytes = match target {
         Target::MacArm | Target::MacX64 => macho::write_dylib(&mut code, &module, arm, fixup, file),
         Target::LinuxX64 | Target::LinuxArm => elf::write_shared(&mut code, &module, arm, fixup, file),
