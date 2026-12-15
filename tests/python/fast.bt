@@ -38,3 +38,5 @@ export fn poke(xs: [int]) {
     f := fn(i: int) { xs[i] = 7 }
     f(0)
 }
+export fn swap_ends(xs: [int]) { xs[0], xs[len(xs) - 1] = xs[len(xs) - 1], xs[0] }
+export fn over(xs: [float], low: float) -> [float] { filter(xs, fn(x: float) -> bool { x > low }) }

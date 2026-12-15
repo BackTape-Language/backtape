@@ -89,7 +89,7 @@ pub fn exports(prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> 
 }
 
 /// Bit `i` is set unless every use of list parameter `i` of `func` only reads it: an index read, the
-/// source of `for` or `each`, `len sum min max contains join copy`, or an argument to a function
+/// source of `for` or `each`, `len sum min max contains join copy filter`, or an argument to a function
 /// whose own bit for that place is clear. Python then lends read-only arrays without a writable
 /// request. Recursion starts clear and the whole thing repeats until nothing changes.
 pub fn written_params(prog: &Program, func: &str) -> u32 {
@@ -144,7 +144,7 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
             ExprKind::Index(base, _) if !targets.borrow().contains(&(e as *const Expr)) => mark(base),
             ExprKind::Each { source: Iter::List(source), .. } => mark(source),
             ExprKind::Call(name, args) => {
-                if matches!(name.as_str(), "len" | "sum" | "min" | "max" | "contains" | "join" | "copy") {
+                if matches!(name.as_str(), "len" | "sum" | "min" | "max" | "contains" | "join" | "copy" | "filter") {
                     args.first().map(mark);
                 } else if let Some(callee) = bits.get(name.as_str()) {
                     for (i, a) in args.iter().enumerate() {
@@ -159,6 +159,9 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
         &mut |s| match s {
             Stmt::Assign { target, .. } => {
                 targets.borrow_mut().insert(target as *const Expr);
+            }
+            Stmt::Unpack { targets: many, .. } => {
+                targets.borrow_mut().extend(many.iter().map(|t| t as *const Expr));
             }
             Stmt::For { iter: Iter::List(source), .. } => mark(source),
             _ => {}
