@@ -16,15 +16,19 @@ syn region  btBraces    start="{" end="}" contained transparent oneline contains
 syn match   btNumber    "\<\%(0x[0-9a-fA-F_]\+\|0b[01_]\+\|\d[0-9_]*\%(\.\d[0-9_]*\)\=\%([eE][+-]\=\d\+\)\=\)\>"
 syn keyword btBoolean   true false none None
 
-syn keyword btDeclare   fn type enum nextgroup=btDefined skipwhite
+syn keyword btDeclare   fn nextgroup=btDefined skipwhite
+syn keyword btDeclare   type enum nextgroup=btDeclared skipwhite
 syn match   btDefined   "\h\w*!\=" contained
+syn match   btDeclared  "\h\w*" contained
 syn keyword btModifier  export extern import os
 syn keyword btStatement if else while for in break continue return match each gpu where
 syn keyword btWord      and or not
 syn keyword btType      int float bool str
 syn keyword btEffect    print! show! read! write! input! eof! args! exit! clock! sleep! random!
 syn keyword btBuiltin   len push pop sum min max abs sqrt floor sort split lines words join trim upper lower
-syn keyword btBuiltin   find contains slice repeat chr ord range copy assert get remove keys values filter
+syn keyword btBuiltin   find slice repeat chr ord range copy assert get remove keys values filter
+" 'contains' is an argument of ':syn keyword', so it cannot be listed there.
+syn match   btBuiltin   "\<contains\>"
 syn match   btBuiltin   "\<\%(str\|int\|float\)\ze("
 syn keyword btVariant   Some
 syn match   btTypeName  "\<\u\w*\>"
@@ -39,6 +43,7 @@ hi def link btNumber    Number
 hi def link btBoolean   Boolean
 hi def link btDeclare   Keyword
 hi def link btDefined   Function
+hi def link btDeclared  Type
 hi def link btModifier  Include
 hi def link btStatement Statement
 hi def link btWord      Operator
