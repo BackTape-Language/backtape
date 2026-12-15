@@ -1,6 +1,6 @@
 [package]
 name = "backtape"
-version = "1.5.4"
+version = "1.5.5"
 edition = "2024"
 license = "BSD-3-Clause"
 description = "BackTape: a readable esolang with its own compiler and decompiler"
