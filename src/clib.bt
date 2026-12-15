@@ -242,6 +242,20 @@ fn __lib_give_list(list: int, count: int) -> int {
     p
 }
 
+// A list of bool is a byte each in here, and a word each for C: the same int64_t array as any list.
+fn __lib_give_bools(list: int, count: int) -> int {
+    n := peek64(list + 8)
+    data := peek64(list + 24)
+    p := __lib_block(if n == 0 { 8 } else { 8 * n })
+    i := 0
+    while i < n {
+        poke64(p + 8 * i, peek8(data + i))
+        i += 1
+    }
+    if count != 0 { poke64(count, n) }
+    p
+}
+
 fn __worker_bail() { }
 fn __job_size() -> int { 56 }
 fn __par_begin(jobs: int, threads: int) { }

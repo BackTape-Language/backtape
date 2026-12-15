@@ -1784,7 +1784,7 @@ impl Checker<'_> {
             ("float", [Int | Float | Str]) => Float,
             ("sort", [List(a)]) if matches!(**a, Int | Float | Str) => Unit,
             ("filter", [List(a), Fn(p, r)]) if p[..] == [(**a).clone()] && **r == Bool => list((**a).clone()),
-            ("sort", [List(a), Fn(p, r)]) if p[..] == [(**a).clone(), (**a).clone()] && **r == Bool => Unit,
+            ("sort", [List(a), Fn(p, r)]) if **a != Bool && p[..] == [(**a).clone(), (**a).clone()] && **r == Bool => Unit,
             ("__chars", [Str]) => list(Str),
             ("__fixed", [Int | Float, Int]) => Str,
             ("__fixed", _) => return fail("only numbers have decimals".into()),

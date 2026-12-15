@@ -118,6 +118,103 @@ fn __list_new_at(cap: int, d: int) -> int {
 
 fn __list_new(cap: int) -> int { __list_new_at(cap, __depth()) }
 
+// Lists of bool keep one byte for each value; the header is the same.
+fn __list_bnew_at(cap: int, d: int) -> int {
+    if cap < 16 { cap = 16 }
+    list := __alloc_at(d, 32)
+    poke64(list, d)
+    poke64(list + 8, 0)
+    poke64(list + 16, cap)
+    poke64(list + 24, __alloc_at(d, cap))
+    list
+}
+
+fn __list_bnew(cap: int) -> int { __list_bnew_at(cap, __depth()) }
+
+fn __list_bsized(n: int) -> int {
+    list := __list_bnew(n)
+    poke64(list + 8, n)
+    list
+}
+
+fn __list_bpush(list: int, value: int) {
+    n := peek64(list + 8)
+    cap := peek64(list + 16)
+    if n == cap {
+        data := __alloc_at(peek64(list), cap * 2)
+        __copy1(data, peek64(list + 24), n)
+        poke64(list + 16, cap * 2)
+        poke64(list + 24, data)
+    }
+    poke8(peek64(list + 24) + n, value)
+    poke64(list + 8, n + 1)
+}
+
+fn __list_bpop(list: int, place: int) -> int {
+    n := peek64(list + 8) - 1
+    if n < 0 { __fail(place, "pop() of an empty list") }
+    poke64(list + 8, n)
+    peek8(peek64(list + 24) + n)
+}
+
+fn __promote_bflat(list: int, d: int) -> int {
+    if peek64(list) <= d { return list }
+    n := peek64(list + 8)
+    out := __list_bnew_at(n, d)
+    __copy1(peek64(out + 24), peek64(list + 24), n)
+    poke64(out + 8, n)
+    out
+}
+
+fn __list_bpart(list: int, from: int, n: int) -> int {
+    out := __list_bnew(n)
+    __copy1(peek64(out + 24), peek64(list + 24) + from, n)
+    poke64(out + 8, n)
+    out
+}
+
+fn __list_bcopy(list: int) -> int { __list_bpart(list, 0, peek64(list + 8)) }
+
+fn __list_bconcat(a: int, b: int) -> int {
+    na := peek64(a + 8)
+    nb := peek64(b + 8)
+    out := __list_bnew(na + nb)
+    __copy1(peek64(out + 24), peek64(a + 24), na)
+    __copy1(peek64(out + 24) + na, peek64(b + 24), nb)
+    poke64(out + 8, na + nb)
+    out
+}
+
+fn __list_bslice(list: int, from: int, to: int, place: int) -> int {
+    __check_slice(from, to, peek64(list + 8), place)
+    __list_bpart(list, from, to - from)
+}
+
+fn __list_bcontains(list: int, v: int) -> int {
+    data := peek64(list + 24)
+    i := 0
+    while i < peek64(list + 8) {
+        if peek8(data + i) == v { return 1 }
+        i += 1
+    }
+    0
+}
+
+// The values of a map are kept a word each; a list of them is made a byte each.
+fn __map_bvalues(m: int) -> int {
+    vl := peek64(m + 24)
+    src := peek64(vl + 24)
+    n := peek64(vl + 8)
+    out := __list_bsized(n)
+    dst := peek64(out + 24)
+    i := 0
+    while i < n {
+        poke8(dst + i, peek64(src + i * 8))
+        i += 1
+    }
+    out
+}
+
 fn __list_sized(n: int) -> int {
     list := __list_new(n)
     poke64(list + 8, n)
@@ -554,6 +651,18 @@ fn __filter(list: int, keep: int) -> int {
     while i < n {
         x := peek64(peek64(list + 24) + i * 8)
         if __callptr3(peek64(keep + 8), keep, x) != 0 { __list_push(out, x) }
+        i += 1
+    }
+    out
+}
+
+fn __filter_b(list: int, keep: int) -> int {
+    n := peek64(list + 8)
+    out := __list_bnew(0)
+    i := 0
+    while i < n {
+        x := peek8(peek64(list + 24) + i)
+        if __callptr3(peek64(keep + 8), keep, x) != 0 { __list_bpush(out, x) }
         i += 1
     }
     out

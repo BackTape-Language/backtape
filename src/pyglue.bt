@@ -416,8 +416,8 @@ fn __py_rows(o: int, view: int, write: int, kind: int) -> int {
 fn __py_int_rows(o: int, view: int, write: int) -> int { __py_rows(o, view, write, 0) }
 fn __py_float_rows(o: int, view: int, write: int) -> int { __py_rows(o, view, write, 1) }
 
-// Python lists become BackTape lists with one word per item; 0 means an exception is raised.
-// Kind 0 ints, 1 floats, 2 bools, 3 strs.
+// Python lists become BackTape lists with one word per item (one byte for bools); 0 means an
+// exception is raised. Kind 0 ints, 1 floats, 2 bools, 3 strs.
 fn __py_items(o: int, kind: int) -> int {
     n := __Py_list_size(o)
     if n < 0 {
@@ -425,7 +425,7 @@ fn __py_items(o: int, kind: int) -> int {
         __py_raise(4, "expected a list")
         return 0
     }
-    list := __list_sized(n)
+    list := if kind == 2 { __list_bsized(n) } else { __list_sized(n) }
     data := peek64(list + 24)
     i := 0
     while i < n {
@@ -442,7 +442,7 @@ fn __py_items(o: int, kind: int) -> int {
             if w == 0 { return 0 }
         }
         if kind < 3 and __Py_occurred() != 0 { return 0 }
-        poke64(data + i * 8, w)
+        if kind == 2 { poke8(data + i, w) } else { poke64(data + i * 8, w) }
         i += 1
     }
     list
@@ -475,7 +475,8 @@ fn __py_list(list: int, kind: int) -> int {
     if out == 0 { return 0 }
     i := 0
     while i < n {
-        w := peek64(data + i * 8)
+        w := 0
+        if kind == 2 { w = peek8(data + i) } else { w = peek64(data + i * 8) }
         item := 0
         if kind == 0 { item = __Py_from_int(w) }
         if kind == 1 { item = __Py_from_float(frombits(w)) }
