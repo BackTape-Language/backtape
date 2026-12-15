@@ -81,7 +81,7 @@ bt decompile hello           # the source, back again
 | Compile-time code is a separate macro language | `$ expr` is ordinary BackTape, run while compiling |
 | Readable or fast, pick one | Plain syntax, native code, no garbage collector |
 | Any function might touch the disk or network | Names ending in `!` do I/O. Nothing else can |
-| Importing a library can run its code | `import` brings in functions and types only. Nothing runs |
+| Importing a library can run its code, or read your files | `import` only adds definitions. A fetched one cannot read your files while you build |
 | Map order is random, or depends on the runtime | Maps keep the order keys arrived in, on every system |
 | Memory is a GC or a borrow checker | `[< ... >]`: everything made inside is freed at the end |
 | Bad input ends the program, or every call returns an error to check | `int(s) ?? 0`, or `match` on the `int?` |
@@ -240,6 +240,29 @@ print! shapes.area(r)
 - A program and all its modules compile into one output. `bt decompile` gives back one `.bt` file:
   your main file, then each module behind a `//bt:module path` line. It builds and runs as it is.
 
+### Code from GitHub
+
+```
+import "github.com/user/repo/path/shapes@v1"      // user/repo, the file path/shapes.bt, at v1
+```
+
+- The part after `@` is required: a tag, a branch or a full commit.
+- The first build fetches it with `git`, which must be installed, into your cache folder. `bt.lock`,
+  beside your main file, records the commit. Later builds use that commit, with no network. Keep
+  `bt.lock` in version control. To move to a newer commit, delete its line.
+- Fetched code stays in its repository: its imports cannot leave it, and it cannot use `$ read!`.
+  Its other `$` expressions run while you build, where they can compute but not touch files or the
+  system. Its `!` functions do what their names say when you call them, so read what you import.
+- `bt` fetches over https only and never asks for a password. `BT_CACHE` moves the cache.
+
+## Editors
+
+- **Visual Studio Code:** download `backtape.vsix` from the
+  [latest release](https://github.com/BackTape-Language/backtape/releases/latest), then run
+  `code --install-extension backtape.vsix`.
+- **Vim and Neovim:** copy the folders in [`editors/vim`](editors/vim) into `~/.vim` (Neovim:
+  `~/.config/nvim`).
+
 ## Commands
 
 ```
@@ -351,7 +374,7 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   tuples, lists and enums holding values have no `==`; use `match`.
 - A `$` constant cannot be written through its own name. Another name for it can: after
   `ys := cubes`, `push(ys, 1)` changes what every function reads. `copy` it first.
-- No package manager: `import` reads files you have.
+- No package registry: `import` takes files you have, or files in a public GitHub repository.
 - `remove` from a map moves every later entry, so removing many keys from a big map is slow.
 - On systems with no code generator (32-bit, BSD, RISC-V) `bt run` interprets. Untested there.
 - A `--polyglot` script unpacks a program into a cache folder and runs it. Some antivirus tools

@@ -180,6 +180,13 @@ changes is who owns the process:
 
 Spec: `docs/superpowers/specs/2026-12-11-python-extension-design.md`.
 
+**Imports from GitHub (1.5.2).** `git.rs` fetches one commit of a repository into the cache, over
+https, with hooks off and links kept as plain files; `bt.lock` pins it. A fetched module is fenced:
+its relative imports are resolved inside its repository, it cannot hold a `//bt:module` line (which
+would pass its code off as local), and `$ read!` in it is refused, so building never copies this
+machine's files into the program. The fetched text is carried in the output like any module, so a
+decompiled program builds without fetching.
+
 **float32 and 2-D arrays (1.5.1).** BackTape has no 32-bit float, so a float32 buffer is widened into
 memory of the call's own and narrowed back afterwards (halves to even, done on the bits), also when the
 call ends in an error. A 2-D buffer becomes a list of lists whose rows point into it. Because a row is

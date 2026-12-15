@@ -171,14 +171,11 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
                 Some((repo, dir)) => dir.join(format!("{}.bt", &spec[repo.len() + 1..])),
                 None => root.join(format!("{spec}.bt")),
             };
-            match seen.get(&name) {
-                Some(other) => {
-                    if other.as_ref().and_then(|o| std::fs::canonicalize(o).ok()) != std::fs::canonicalize(&file).ok() {
-                        return fail(format!("two different modules are called '{name}'"));
-                    }
-                    continue;
+            if let Some(other) = seen.get(&name) {
+                if other.as_ref().and_then(|o| std::fs::canonicalize(o).ok()) != std::fs::canonicalize(&file).ok() {
+                    return fail(format!("two different modules are called '{name}'"));
                 }
-                None => {}
+                continue;
             }
             let module = match std::fs::read_to_string(&file) {
                 Ok(module) => module,
