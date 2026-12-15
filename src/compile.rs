@@ -23,6 +23,7 @@ pub enum Target {
     LinuxX64,
     LinuxArm,
     WindowsX64,
+    Wasm,
 }
 
 pub const NATIVE: [Target; 5] =
@@ -37,11 +38,12 @@ impl Target {
             Target::LinuxX64 => "linux-x64",
             Target::LinuxArm => "linux-arm64",
             Target::WindowsX64 => "windows-x64",
+            Target::Wasm => "wasm",
         }
     }
 
     pub fn parse(s: &str) -> Option<Target> {
-        NATIVE.iter().copied().find(|t| t.name() == s)
+        NATIVE.iter().copied().chain([Target::Wasm]).find(|t| t.name() == s)
     }
 
     pub fn host() -> Option<Target> {
@@ -70,6 +72,7 @@ impl Target {
             Target::LinuxX64 => &["linux-x64", "linux-exe", "exe"],
             Target::LinuxArm => &["linux-arm64", "linux-exe", "exe"],
             Target::WindowsX64 => &["windows", "windows-exe", "exe"],
+            Target::Wasm => &["wasm", "exe"],
         }
     }
 

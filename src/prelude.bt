@@ -1484,7 +1484,106 @@ os "vm" "macos" "linux-x64" "linux-arm64" {
     }
 }
 
-os "vm" "linux-x64" "linux-arm64" "windows" "macos-x64" "python" {
+// WebAssembly talks to the system through WASI, which takes its buffers as records in memory.
+// One thread only.
+os "wasm" {
+    extern "wasi_snapshot_preview1" "args_get" fn __wasi_args(list: int, text: int) -> int
+    extern "wasi_snapshot_preview1" "args_sizes_get" fn __wasi_sizes(count: int, size: int) -> int
+    extern "wasi_snapshot_preview1" "clock_time_get" fn __wasi_clock(which: int, precision: int, at: int) -> int
+    extern "wasi_snapshot_preview1" "fd_close" fn __wasi_close(fd: int) -> int
+    extern "wasi_snapshot_preview1" "fd_fdstat_get" fn __wasi_stat(fd: int, at: int) -> int
+    extern "wasi_snapshot_preview1" "fd_read" fn __wasi_read(fd: int, list: int, n: int, done: int) -> int
+    extern "wasi_snapshot_preview1" "fd_write" fn __wasi_write(fd: int, list: int, n: int, done: int) -> int
+    extern "wasi_snapshot_preview1" "path_open" fn __wasi_open(dir: int, follow: int, path: int, n: int, how: int, rights: int, passed: int, flags: int, out: int) -> int
+    extern "wasi_snapshot_preview1" "poll_oneoff" fn __wasi_poll(wanted: int, got: int, n: int, count: int) -> int
+    extern "wasi_snapshot_preview1" "proc_exit" fn __wasi_exit(code: int)
+    extern "wasm" "memory_grow" fn __wasm_grow(pages: int) -> int
+
+    fn __wasi_scratch() -> int { __global(0) + 70656 }
+
+    fn __os_exit(code: int) { __wasi_exit(code) }
+    fn __os_write(fd: int, at: int, n: int) -> int {
+        s := __wasi_scratch()
+        poke32(s, at)
+        poke32(s + 4, n)
+        if __wasi_write(fd, s, 1, s + 8) != 0 { return -1 }
+        peek32(s + 8)
+    }
+    fn __os_read(fd: int, at: int, n: int) -> int {
+        s := __wasi_scratch() + 16
+        poke32(s, at)
+        poke32(s + 4, n)
+        if __wasi_read(fd, s, 1, s + 8) != 0 { return -1 }
+        peek32(s + 8)
+    }
+    // Paths are looked up in the first directory the host opened, "/" or "./" and all.
+    fn __os_open(path: int, write: int) -> int {
+        while peek8(path) == 47 or peek8(path) == 46 and peek8(path + 1) == 47 { path += 1 }
+        n := 0
+        while peek8(path + n) != 0 { n += 1 }
+        out := __wasi_scratch() + 32
+        how := 0
+        rights := 2
+        if write != 0 {
+            how = 9
+            rights = 64
+        }
+        if __wasi_open(3, 1, path, n, how, rights, 0, 0, out) != 0 { return -1 }
+        peek32(out)
+    }
+    fn __os_close(fd: int) { __wasi_close(fd) }
+    fn __os_alloc(n: int) -> int {
+        old := __wasm_grow((n + 65535) / 65536)
+        if old < 0 { return 0 }
+        old * 65536
+    }
+    fn __os_isatty(fd: int) -> int {
+        s := __wasi_scratch() + 48
+        if __wasi_stat(fd, s) == 0 and peek8(s) == 2 { return 1 }
+        0
+    }
+    fn __os_clock() -> int {
+        s := __wasi_scratch() + 80
+        __wasi_clock(1, 1000, s)
+        peek64(s) / 1000000
+    }
+    fn __os_sleep(ms: int) {
+        s := __wasi_scratch() + 96
+        i := 0
+        while i < 48 {
+            poke64(s + i, 0)
+            i += 8
+        }
+        poke32(s + 16, 1)
+        poke64(s + 24, ms * 1000000)
+        __wasi_poll(s, s + 48, 1, s + 80)
+    }
+    fn __os_ncpu() -> int { 1 }
+    fn __os_spawn(f: int, arg: int, slot: int) -> int { 0 }
+    fn __os_join(handle: int) { }
+
+    fn __args() -> int {
+        s := __wasi_scratch() + 224
+        poke64(s, 0)
+        __wasi_sizes(s, s + 4)
+        n := peek32(s)
+        out := __list_new(n)
+        if n < 2 { return out }
+        list := __os_alloc(4 * n + peek32(s + 4))
+        __wasi_args(list, list + 4 * n)
+        i := 1
+        while i < n {
+            text := peek32(list + 4 * i)
+            len := 0
+            while peek8(text + len) != 0 { len += 1 }
+            __list_push(out, __str_from(text, len))
+            i += 1
+        }
+        out
+    }
+}
+
+os "vm" "linux-x64" "linux-arm64" "windows" "macos-x64" "python" "wasm" {
     fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int) -> int { 0 }
 }
 

@@ -25,6 +25,7 @@ mod polyglot;
 mod python;
 mod sha256;
 mod vm;
+mod wasm;
 mod x64;
 
 use std::io::{IsTerminal, Write};
@@ -198,6 +199,9 @@ fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> R
     if keep_source {
         module.data.extend(btb::embed(source));
     }
+    if target == Target::Wasm {
+        return wasm::write(&module, wasm::Kind::Program).map_err(|why| format!("{}: {why}", path.display()));
+    }
     let arm = matches!(target, Target::MacArm | Target::LinuxArm);
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
@@ -213,7 +217,7 @@ fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> R
             elf::write(&mut code, &module, arm, fixup)
         }
         Target::WindowsX64 => pe::write(&mut code, &module, fixup),
-        Target::Vm => return Err("not a native target".into()),
+        Target::Vm | Target::Wasm => return Err("not a native target".into()),
     })
 }
 
@@ -345,7 +349,11 @@ fn build(args: &[String]) -> Result<i32, String> {
         (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str())))
     } else {
         let target = target.or_else(Target::host).ok_or("this computer has no native target; use --btb, or --target to build for another one")?;
-        let extension = if target == Target::WindowsX64 { "exe" } else { "" };
+        let extension = match target {
+            Target::WindowsX64 => "exe",
+            Target::Wasm => "wasm",
+            _ => "",
+        };
         (out.unwrap_or_else(|| default(extension)), executable(&source, &input, target, keep)?)
     };
     if out == input {
