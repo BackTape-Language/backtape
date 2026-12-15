@@ -46,13 +46,18 @@ fn vim_tells_a_type_name_from_a_function_name() {
         syntax.display()
     );
     std::fs::write(dir.join("ask.vim"), script).unwrap();
-    let status = std::process::Command::new("vim")
-        .args(["-N", "-u", "NONE", "-i", "NONE", "-es", "p.bt", "-c", "source ask.vim"])
+    let run = std::process::Command::new("vim")
+        .args(["-N", "-u", "NONE", "-i", "NONE", "-es", "-V1", "p.bt", "-c", "source ask.vim"])
         .current_dir(&dir)
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "{status}");
-    let dbg = std::fs::read_to_string(dir.join("dbg")).unwrap_or_default();
-    assert_eq!(std::fs::read_to_string(dir.join("out")).unwrap(), "Type\nType\nIdentifier\n", "{dbg}");
+    let said = format!(
+        "{}\n{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+        std::fs::read_to_string(dir.join("dbg")).unwrap_or_default()
+    );
+    assert!(run.status.success(), "{said}");
+    assert_eq!(std::fs::read_to_string(dir.join("out")).unwrap(), "Type\nType\nIdentifier\n", "{said}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
