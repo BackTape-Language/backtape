@@ -254,6 +254,27 @@ fn crashes_say_what_and_where() {
 }
 
 #[test]
+fn shaders_say_why_a_loop_stays_on_the_cpu() {
+    let dir = scratch("shader");
+    let text = "xs := [1, 2, 3]\nfs := [1.5, 2.5]\nk := 4\na := gpu each x in xs -> x * k\nb := gpu each f in fs -> f * 2.0\nc := gpu each x in xs -> x / k\nd := gpu each x in xs where x > 1 -> x\ne := gpu each x in xs -> x ** 2\n";
+    std::fs::write(dir.join("g.bt"), text).unwrap();
+    let out = ok(run(&dir, BT, &["shader", "g.bt"]));
+    for want in [
+        "// g.bt:4\n@group",
+        "g.bt:5: this loop runs on the CPU, because it reads float values",
+        "g.bt:6: this loop runs on the CPU, because a division by anything but a constant",
+        "g.bt:7: this loop runs on the CPU, because it has a 'where' filter",
+        "g.bt:8: this loop runs on the CPU, because it uses ** or pow",
+    ] {
+        assert!(out.contains(want), "{want}\n{out}");
+    }
+    // What goes to the GPU wraps on overflow on the CPU as well, so both give the same numbers.
+    std::fs::write(dir.join("w.bt"), "xs := [1, 2, 3]\nys := gpu each x in xs -> x * 4611686018427387904\nprint! ys\n").unwrap();
+    assert_eq!(ok(run(&dir, BT, &["run", "w.bt"])), "[4611686018427387904, -9223372036854775808, -4611686018427387904]\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn mistakes_point_at_the_line() {
     let dir = scratch("mistakes");
     std::fs::write(dir.join("bad.bt"), "x := 1\nx = \"one\"\n").unwrap();

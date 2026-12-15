@@ -499,14 +499,14 @@ fn for_each_in_expr(e: &mut Expr, f: &mut Visit) -> Result<(), Error> {
     Ok(())
 }
 
-/// WGSL for every `gpu each` in the program: line number and shader, or `None` if CPU only.
-pub fn shaders(source: &str) -> Result<Vec<(u32, Option<String>)>, Error> {
+/// WGSL for every `gpu each` in the program: line number and shader, or why it is CPU only.
+pub fn shaders(source: &str) -> Result<Vec<(u32, Result<String, String>)>, Error> {
     let (mut prog, _) = front(source, Target::Vm)?;
     prog.funcs.retain(|f| !f.prelude);
     let mut out = Vec::new();
     for_each_expr(&mut prog, &mut |e| {
         let line = e.line;
-        if let ExprKind::Each { var, body, filter, gpu: true, .. } = &mut e.kind {
+        if let ExprKind::Each { var, source, body, filter, gpu: true } = &mut e.kind {
             let mut captured: Vec<(String, Ty)> = Vec::new();
             let name = var.clone();
             for_each_in_expr(body, &mut |x| {
@@ -518,7 +518,18 @@ pub fn shaders(source: &str) -> Result<Vec<(u32, Option<String>)>, Error> {
                 }
                 Ok(())
             })?;
-            let code = if filter.is_none() { crate::msl::wgsl(body, &name, &captured) } else { None };
+            let elem = match source {
+                Iter::List(l) => match &l.ty {
+                    Ty::List(t) => Some((**t).clone()),
+                    _ => None,
+                },
+                Iter::Range(..) => Some(Ty::Int),
+            };
+            let code = if filter.is_some() {
+                Err("it has a 'where' filter, and filters are not done on the GPU".to_string())
+            } else {
+                crate::msl::wgsl(body, &name, elem.as_ref(), &captured)
+            };
             out.push((line, code));
         }
         Ok(())

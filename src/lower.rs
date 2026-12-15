@@ -1850,10 +1850,13 @@ impl<'a> Lowerer<'a> {
             cx.emit(Inst::Store(ctx, 16 + 8 * i as i64, Op::V(c.v), 8));
         }
 
+        // A loop that goes to the GPU wraps around on overflow, here too: a shader cannot stop.
+        let captured_types: Vec<(String, Ty)> = captured.iter().map(|c| (c.name.clone(), c.ty.clone())).collect();
+        let shader = if gpu { crate::msl::kernel(body, var, elem, list.is_some(), &captured_types).ok() } else { None };
         let name = format!("each${}", self.module.funcs.len());
         let id = self.add_func(&name);
         let mut w = Cx::new(3);
-        w.wrap = cx.wrap;
+        w.wrap = cx.wrap || shader.is_some();
         let (ctxv, lo, hi) = (Op::V(0), 1, Op::V(2));
         for (i, c) in captured.iter().enumerate() {
             let r = w.reg();
@@ -1883,9 +1886,7 @@ impl<'a> Lowerer<'a> {
         cx.emit(Inst::FuncAddr(worker, id));
         let min = Op::C(if recursive { i64::MAX } else if heavy { 2 } else { PARALLEL_MIN });
         let done = cx.block();
-        if gpu
-            && let Some(shader) = crate::msl::kernel(body, var, elem, list.is_some(), &captured.iter().map(|c| (c.name.clone(), c.ty.clone())).collect::<Vec<_>>())
-        {
+        if let Some(shader) = shader {
             let shader = self.data(cx, shader.as_bytes());
             let ncap = Op::C(captured.len() as i64);
             let ok = self.call(cx, "__gpu_each", vec![shader, ctx, count, ncap, Op::C(list.is_some() as i64)], true)?;

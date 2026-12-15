@@ -396,8 +396,8 @@ fn shader(path: &str) -> Result<i32, String> {
             (None, line) => (path.to_string(), line),
         };
         match code {
-            Some(code) => println!("// {path}:{line}\n{code}"),
-            None => println!("// {path}:{line}: this loop only runs on the CPU\n"),
+            Ok(code) => println!("// {path}:{line}\n{code}"),
+            Err(why) => println!("// {path}:{line}: this loop runs on the CPU, because {why}\n"),
         }
     }
     Ok(0)
