@@ -163,6 +163,22 @@ branches straight to its right side without building anything.
 The sort is a merge sort, so equal items keep their order. **`{x:.2}`** writes the float's exact
 value in decimal and rounds halves to even, as C's `printf` does.
 
+## C libraries (1.5.3)
+
+`bt build FILE --lib` uses the three writers the Python modules use, with any number of exports and
+what a C linker wants on top (`MH_DYLIB` with an install name; ELF section headers, soname and
+needed libraries; a sorted PE export table). Exported functions are entered the way C calls them,
+so the back ends take `float` parameters from floating-point registers.
+
+The glue (`clib.bt` and a generated part) is BackTape, like the Python one: a lock, lazy start-up,
+the library's own stack, errors caught and kept for each thread.
+
+A library is not mirrored unless `--mirror` asks. It carries a table of its functions (name, where
+the code starts, types), and `bt decompile` uses it to translate: the machine code becomes one
+function holding the registers, memory and an emulation stack are `$ bytes` blocks, and each export
+is an `export fn` that places its values as C would and runs the machine. Embedding the IR instead
+would have mirrored it in all but name.
+
 ## Python modules (v2)
 
 `bt build FILE --python` writes a CPython extension module (`NAME.abi3.so`, `NAME.pyd`): a Mach-O

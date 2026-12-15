@@ -77,46 +77,89 @@ fn segment(out: &mut Vec<u8>, name: &str, vm: (u64, u64), file: (u64, u64), prot
 }
 
 pub fn write(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layout)) -> Vec<u8> {
-    image(code, module, arm, fixup, false)
+    image(code, module, arm, fixup, Kind::Program)
 }
 
 /// A bundle Python can `dlopen`: the module's exports are found through an export trie, and names
 /// from the `python` library are looked up in whatever process loads it.
 pub fn write_library(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layout)) -> Vec<u8> {
-    image(code, module, arm, fixup, true)
+    image(code, module, arm, fixup, Kind::Bundle)
 }
 
-/// The export trie for exactly one symbol, which is all a module has.
-fn export_trie(symbol: &str, address: u64) -> Vec<u8> {
-    let mut node = Vec::new();
-    uleb(&mut node, 0); // flags
-    uleb(&mut node, address);
-    let mut child = Vec::new();
-    uleb(&mut child, node.len() as u64);
-    child.extend_from_slice(&node);
-    child.push(0); // no further children
-    let edge = symbol.len() + 1;
-    let mut at = 2 + edge + 1;
-    let mut root = Vec::new();
-    loop {
-        root.clear();
-        root.extend_from_slice(&[0, 1]); // not a symbol itself, one child
-        root.extend_from_slice(symbol.as_bytes());
-        root.push(0);
-        uleb(&mut root, at as u64);
-        if root.len() == at {
-            break;
-        }
-        at = root.len();
+/// A `.dylib` a C program can link against or `dlopen`.
+pub fn write_dylib(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layout), file: &str) -> Vec<u8> {
+    image(code, module, arm, fixup, Kind::Dylib(file))
+}
+
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    Program,
+    Bundle,
+    /// The file name it is installed as.
+    Dylib(&'a str),
+}
+
+/// The export trie: one node per letter, because dyld follows the first edge that fits and never
+/// comes back, so `add` and `add2` must share their path.
+fn export_trie(symbols: &[(String, u64)]) -> Vec<u8> {
+    #[derive(Default)]
+    struct Node {
+        address: Option<u64>,
+        children: Vec<(u8, usize)>,
     }
-    root.extend_from_slice(&child);
-    root
+    let mut nodes = vec![Node::default()];
+    for (symbol, address) in symbols {
+        let mut at = 0;
+        for &letter in symbol.as_bytes() {
+            at = match nodes[at].children.iter().find(|c| c.0 == letter) {
+                Some(c) => c.1,
+                None => {
+                    let next = nodes.len();
+                    nodes.push(Node::default());
+                    nodes[at].children.push((letter, next));
+                    next
+                }
+            };
+        }
+        nodes[at].address = Some(*address);
+    }
+    let bytes = |node: &Node, offsets: &[usize]| {
+        let mut out = Vec::new();
+        match node.address {
+            Some(address) => {
+                let mut info = vec![0]; // flags
+                uleb(&mut info, address);
+                uleb(&mut out, info.len() as u64);
+                out.extend_from_slice(&info);
+            }
+            None => out.push(0),
+        }
+        out.push(node.children.len() as u8);
+        for &(letter, child) in &node.children {
+            out.extend_from_slice(&[letter, 0]);
+            // Always three bytes, so that a node's size does not depend on where others land.
+            let o = offsets[child];
+            out.extend_from_slice(&[o as u8 | 0x80, (o >> 7) as u8 | 0x80, (o >> 14) as u8 & 0x7F]);
+        }
+        out
+    };
+    let mut offsets = vec![0; nodes.len()];
+    let mut at = 0;
+    for (i, node) in nodes.iter().enumerate() {
+        let size = bytes(node, &offsets).len();
+        offsets[i] = at;
+        at += size;
+    }
+    nodes.iter().flat_map(|n| bytes(n, &offsets)).collect()
 }
 
-fn image(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layout), library: bool) -> Vec<u8> {
+fn image(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layout), kind: Kind) -> Vec<u8> {
+    let library = !matches!(kind, Kind::Program);
+    let install = match kind {
+        Kind::Dylib(file) => Some(format!("@rpath/{file}")),
+        _ => None,
+    };
     let base: u64 = if library { 0 } else { BASE };
-    let exports = &module.exports;
-    assert!(!library || exports.len() == 1, "a module offers exactly one symbol");
     let page: u64 = if arm { 0x4000 } else { 0x1000 };
     // libSystem must be linked even when nothing in it is called.
     let mut dylibs = vec![dylib_path("libSystem")];
@@ -138,11 +181,12 @@ fn image(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layo
         .collect();
 
     let dylib_bytes: usize = dylibs.iter().map(|d| 24 + (d.len() + 1).next_multiple_of(8)).sum();
+    let id_bytes = install.as_ref().map_or(0, |p| 24 + (p.len() + 1).next_multiple_of(8));
     // pagezero, text (2 sections), data_const (1), data (1), linkedit, then the other commands.
     // A library has no pagezero, no dynamic linker to name and no entry point.
     let cmds_size = (if library { 0 } else { 72 + 32 + 24 })
-        + (72 + 160) + (72 + 80) + (72 + 80) + 72 + 48 + 24 + 80 + 24 + 24 + dylib_bytes + 16;
-    let ncmds = (if library { 4 + 5 } else { 5 + 7 }) + dylibs.len() as u32 + 1;
+        + (72 + 160) + (72 + 80) + (72 + 80) + 72 + 48 + 24 + 80 + 24 + 24 + dylib_bytes + 16 + id_bytes;
+    let ncmds = (if library { 4 + 5 } else { 5 + 7 }) + dylibs.len() as u32 + 1 + u32::from(install.is_some());
     let text_off = (32 + cmds_size).next_multiple_of(16) as u64;
     let data_off = (text_off + code.text.len() as u64).next_multiple_of(16);
     let text_size = (data_off + module.data.len() as u64).next_multiple_of(page);
@@ -182,13 +226,20 @@ fn image(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layo
     let trie_at = link.len();
     let mut strings = vec![b' ', 0];
     let mut symbols = Vec::new();
-    if let Some((name, func)) = exports.first().filter(|_| library) {
-        let name = format!("_{name}");
-        link.extend_from_slice(&export_trie(&name, text_off + code.starts[*func] as u64));
+    let mut exports: Vec<(String, u64)> = match library {
+        true => module.exports.iter().map(|(n, f)| (format!("_{n}"), text_off + code.starts[*f] as u64)).collect(),
+        false => Vec::new(),
+    };
+    // Tools expect the symbol table's defined names in order.
+    exports.sort();
+    if library {
+        link.extend_from_slice(&export_trie(&exports));
         pad(&mut link, 8);
+    }
+    for (name, address) in &exports {
         u32s(&mut symbols, &[strings.len() as u32]);
         symbols.extend_from_slice(&[0x0F, 1, 0, 0]); // defined in section 1, external
-        u64s(&mut symbols, &[base + text_off + code.starts[*func] as u64]);
+        u64s(&mut symbols, &[base + address]);
         strings.extend_from_slice(name.as_bytes());
         strings.push(0);
     }
@@ -228,7 +279,11 @@ fn image(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layo
 
     let mut out = Vec::with_capacity((link_off + link_file) as usize);
     let cpu = if arm { (0x0100_000C, 0) } else { (0x0100_0007, 3) };
-    let (filetype, flags) = if library { (8, 0x84) } else { (2, 0x0020_0085) };
+    let (filetype, flags) = match kind {
+        Kind::Program => (2, 0x0020_0085),
+        Kind::Bundle => (8, 0x84),
+        Kind::Dylib(_) => (6, 0x0010_0085),
+    };
     u32s(&mut out, &[0xfeed_facf, cpu.0, cpu.1, filetype, ncmds, cmds_size as u32, flags, 0]);
     if !library {
         segment(&mut out, "__PAGEZERO", (0, BASE), (0, 0), 0, 0, &[]);
@@ -302,6 +357,12 @@ fn image(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layo
     if !library {
         u32s(&mut out, &[0x8000_0028, 24]);
         u64s(&mut out, &[text_off, 64 << 20]);
+    }
+    if let Some(path) = &install {
+        let len = 24 + (path.len() + 1).next_multiple_of(8);
+        u32s(&mut out, &[0xD, len as u32, 24, 1, 0x0001_0000, 0x0001_0000]);
+        out.extend_from_slice(path.as_bytes());
+        out.resize(out.len() + len - 24 - path.len(), 0);
     }
     for path in &dylibs {
         let len = 24 + (path.len() + 1).next_multiple_of(8);

@@ -70,6 +70,8 @@ struct Asm {
     addresses: Vec<(usize, usize)>,
     /// For each import: which arguments are floats, and whether the result is.
     floats: Vec<(u32, bool)>,
+    /// The same for the function being written, when C calls it with floats.
+    own: (u32, bool),
     abi: &'static Abi,
 }
 
@@ -883,13 +885,23 @@ impl Asm {
             self.arith(0x2B, 5, RSP, Src::Imm((size % 4096) as i32));
         }
 
-        let n = abi.args.len() as u32;
-        let in_registers = func.params.min(n);
-        for p in 0..in_registers {
-            self.push(abi.args[p as usize]);
+        let windows = abi.shadow != 0;
+        let places = places(func.params as usize, self.own.0, abi.args.len(), if windows { 4 } else { 8 }, windows);
+        // Argument registers may be some value's home, so they all go to the stack first.
+        let mut in_registers = Vec::new();
+        for (p, place) in places.iter().enumerate() {
+            match *place {
+                Place::Int(k) => self.push(abi.args[k]),
+                Place::Float(k) => {
+                    self.movq_from(RAX, k as u8);
+                    self.push(RAX);
+                }
+                Place::Stack(_) => continue,
+            }
+            in_registers.push(p);
         }
-        for p in (0..in_registers).rev() {
-            match frame.alloc.loc[p as usize] {
+        for &p in in_registers.iter().rev() {
+            match frame.alloc.loc[p] {
                 Loc::Reg(r) => self.pop(r),
                 Loc::Fp(r) => {
                     self.pop(RAX);
@@ -898,10 +910,12 @@ impl Asm {
                 Loc::Spill(s) => self.rm(false, &[0x8F], 0, RBP, Self::spill(&frame, s)),
             }
         }
-        for p in n..func.params {
-            let rd = Self::dest(&frame, p);
-            self.rm(true, &[0x8B], rd, RBP, (16 + abi.shadow + (p - n) * 8) as i32);
-            self.done(&frame, p, rd);
+        for (p, place) in places.iter().enumerate() {
+            if let Place::Stack(k) = *place {
+                let rd = Self::dest(&frame, p as V);
+                self.rm(true, &[0x8B], rd, RBP, (16 + abi.shadow + k as u32 * 8) as i32);
+                self.done(&frame, p as V, rd);
+            }
         }
 
         let order = frame.alloc.order.clone();
@@ -961,6 +975,9 @@ impl Asm {
                 }
                 Term::Ret(v) => {
                     self.into(&frame, *v, RAX);
+                    if self.own.1 {
+                        self.movq_to(0, RAX);
+                    }
                     // lea rsp, [rbp - 8 * saved]
                     self.rm(true, &[0x8D], RSP, RBP, -8 * saved as i32);
                     for &r in frame.alloc.saved.iter().rev() {
@@ -1012,7 +1029,7 @@ impl Asm {
 
 pub fn generate(module: &Module, target: Target) -> Code {
     let abi = if target == Target::WindowsX64 { &WIN } else { &SYSV };
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), abi };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), abi };
     // Entry: record the arguments, then run main, which never returns. A library has none.
     if module.exports.is_empty() {
         match target {
@@ -1053,6 +1070,8 @@ pub fn generate(module: &Module, target: Target) -> Code {
             asm.guard(overflow);
         }
         let mut f = f.clone();
+        let id = starts.len() - 1;
+        asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();
         asm.function(&mut f);
     }
     for (at, func) in std::mem::take(&mut asm.calls).into_iter().chain(std::mem::take(&mut asm.addresses)) {

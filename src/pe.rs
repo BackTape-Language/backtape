@@ -89,35 +89,58 @@ fn imports(module: &Module, rva: u32, base: u64) -> (Vec<u8>, Vec<u64>, (u32, u3
 }
 
 pub fn write(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout)) -> Vec<u8> {
-    image(code, module, fixup, false)
+    image(code, module, fixup, None)
 }
 
 /// A DLL Python can load as an extension module. It exports `PyInit_<name>`, imports what it
 /// needs from `python3.dll`, and carries an empty relocation table: that is what lets Windows
 /// put it anywhere, as it must when two modules (or anything else) want the same address.
 pub fn write_library(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout)) -> Vec<u8> {
-    image(code, module, fixup, true)
+    let name = module.exports.first().map_or("", |e| e.0.trim_start_matches("PyInit_"));
+    image(code, module, fixup, Some(&format!("{name}.pyd")))
 }
 
-/// The export directory for one function, placed at `rva`.
-fn exports(name: &str, file: &str, function: u32, rva: u32) -> Vec<u8> {
-    let tables = rva + 40;
-    let strings = tables + 4 + 4 + 2 + 2; // one function, one name, one ordinal, padding
+/// A DLL a C program can call, installed as `file`.
+pub fn write_dll(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), file: &str) -> Vec<u8> {
+    image(code, module, fixup, Some(file))
+}
+
+/// The export directory, placed at `rva`. Windows searches the names by halving, so they are in
+/// order.
+fn exports(functions: &[(String, u32)], file: &str, rva: u32) -> Vec<u8> {
+    let mut functions = functions.to_vec();
+    functions.sort();
+    let n = functions.len() as u32;
+    let addresses = rva + 40;
+    let names = addresses + 4 * n;
+    let ordinals = names + 4 * n;
+    let strings = ordinals + (2 * n).next_multiple_of(4);
+    let file_at = strings + functions.iter().map(|f| f.0.len() as u32 + 1).sum::<u32>();
     let mut out = Vec::new();
     put32(&mut out, &[0, 0, 0]);
-    put32(&mut out, &[strings + name.len() as u32 + 1, 1, 1, 1]);
-    put32(&mut out, &[tables, tables + 4, tables + 8]);
-    put32(&mut out, &[function, strings]);
-    put16(&mut out, 0);
-    put16(&mut out, 0);
-    out.extend_from_slice(name.as_bytes());
-    out.push(0);
+    put32(&mut out, &[file_at, 1, n, n]);
+    put32(&mut out, &[addresses, names, ordinals]);
+    functions.iter().for_each(|f| put32(&mut out, &[f.1]));
+    let mut at = strings;
+    for f in &functions {
+        put32(&mut out, &[at]);
+        at += f.0.len() as u32 + 1;
+    }
+    (0..n).for_each(|i| put16(&mut out, i as u16));
+    if n % 2 != 0 {
+        put16(&mut out, 0);
+    }
+    for f in &functions {
+        out.extend_from_slice(f.0.as_bytes());
+        out.push(0);
+    }
     out.extend_from_slice(file.as_bytes());
     out.push(0);
     out
 }
 
-fn image(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), library: bool) -> Vec<u8> {
+fn image(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), dll_name: Option<&str>) -> Vec<u8> {
+    let library = dll_name.is_some();
     let base = if library { LIBRARY_BASE } else { BASE };
     let headers = FILE * 2; // enough for four section headers
     let text_rva = SECTION;
@@ -126,8 +149,12 @@ fn image(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), librar
     let data_len = (module.data.len() as u32).next_multiple_of(16);
     let (table, slots, iat, directory) = imports(module, rdata_rva + data_len, base);
     let exports_rva = (rdata_rva + data_len + table.len() as u32).next_multiple_of(4);
-    let exported = match module.exports.first().filter(|_| library) {
-        Some((name, func)) => exports(name, &format!("{name}.pyd"), text_rva + code.starts[*func] as u32, exports_rva),
+    let exported = match dll_name {
+        Some(file) => {
+            let at = |f: &usize| text_rva + code.starts[*f] as u32;
+            let functions: Vec<(String, u32)> = module.exports.iter().map(|(n, f)| (n.clone(), at(f))).collect();
+            exports(&functions, file, exports_rva)
+        }
         None => Vec::new(),
     };
     let rdata_len = if library { exports_rva - rdata_rva + exported.len() as u32 } else { data_len + table.len() as u32 };

@@ -36,3 +36,14 @@ push(mine, 5)
 mine[0] = 99
 print! len(mine), len(xs), xs[0]
 print! owned + late + last
+
+// `$ bytes(n)` is zeroed memory that lasts the whole run
+tally := $ bytes(64)
+
+fn count() -> int {
+    poke64(tally, peek64(tally) + 1)
+    peek64(tally)
+}
+
+first := count()
+print! first, count(), peek64(tally + 8)

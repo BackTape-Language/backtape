@@ -1,0 +1,26 @@
+// SECRET-COMMENT: this text must not be in a library built without --mirror
+primes := $ range(2, 20)
+
+fn helper(x: int) -> int { x * 2 }
+
+export fn add(a: int, b: int) -> int { a + b }
+export fn add2(a: int, b: int) -> int { helper(a + b) }
+export fn half(x: float) -> float { x / 2.0 }
+export fn mix(a: int, x: float, b: int) -> float { float(a) * x + float(b) }
+export fn many(a: int, b: int, c: int, d: int, e: int, f: int, x: float, g: int, h: int, y: float) -> float {
+    float(a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h) + x * 100.0 + y
+}
+export fn nine(a: float, b: float, c: float, d: float, e: float, f: float, g: float, h: float, i: float, j: float) -> float {
+    a + 2.0 * b + 3.0 * c + 4.0 * d + 5.0 * e + 6.0 * f + 7.0 * g + 8.0 * h + 9.0 * i + 10.0 * j
+}
+export fn flip(x: bool) -> bool { not x }
+export fn prime(i: int) -> int { primes[i] }
+export fn total(xs: [int]) -> int { sum xs }
+export fn mean(xs: [float]) -> float { if len(xs) == 0 { 0.0 } else { (sum xs) / float(len(xs)) } }
+export fn double_all(xs: [int]) { for i in 0..len(xs) { xs[i] *= 2 } }
+export fn squares(n: int) -> [int] { each i in 0..n -> i * i }
+export fn halves(xs: [float]) -> [float] { each x in xs -> x / 2.0 }
+export fn shout(s: str) -> str { upper(s) }
+export fn down(n: int) -> int { if n == 0 { 0 } else { 1 + down(n - 1) } }
+export fn stop!() { exit! 3 }
+export fn say!(s: str) { print! "{s} from BackTape" }
