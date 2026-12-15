@@ -70,7 +70,7 @@ impl Error {
     fn show(&self, path: &str, source: &str) -> String {
         let mut out = self.show_one(path, source);
         for e in &self.more {
-            out.push_str("\n");
+            out.push('\n');
             out.push_str(&e.show_one(path, source));
         }
         if !self.more.is_empty() {

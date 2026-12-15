@@ -2152,13 +2152,17 @@ fn __pow_float_int(x: float, n: int) -> float {
 // The number of quarter turns nearest to x, as a float.
 fn __turns(x: float) -> float { floor(x * 0.6366197723675814 + 0.5) }
 
-// What is left of x after kf quarter turns, between -pi/4 and pi/4. The turn is taken away in
-// three parts, so that the products stay exact for |x| up to about a million.
+// What is left of x after kf quarter turns, between -pi/4 and pi/4. A quarter turn is carried in
+// three doubles and the products with kf are kept whole, so this is good to the last digits for
+// |x| up to 1e15 (kf is then still exact).
 fn __reduce(x: float, kf: float) -> float {
-    r := x - kf * 1.57079632673412561417e+00
-    r = r - kf * 6.07710050630396597660e-11
-    r = r - kf * 2.02226624871116645580e-21
-    r - kf * 8.47842766036889956997e-32
+    p1 := kf * 1.5707963267948966
+    e1 := __two_prod_tail(kf, 1.5707963267948966, p1)
+    s := x - p1
+    p2 := kf * 6.123233995736766e-17
+    e2 := __two_prod_tail(kf, 6.123233995736766e-17, p2)
+    r := ((s - e1) - p2) - e2
+    r - kf * -1.4973849048591698e-33
 }
 
 fn __sin_kernel(r: float) -> float {
@@ -2184,7 +2188,7 @@ fn __cos_kernel(r: float) -> float {
 }
 
 fn __sin(x: float) -> float {
-    if x != x or abs(x) == __inf() { return __nan() }
+    if x != x or abs(x) >= 1.0e15 { return __nan() }
     kf := __turns(x)
     r := __reduce(x, kf)
     q := int(kf) & 3
@@ -2195,7 +2199,7 @@ fn __sin(x: float) -> float {
 }
 
 fn __cos(x: float) -> float {
-    if x != x or abs(x) == __inf() { return __nan() }
+    if x != x or abs(x) >= 1.0e15 { return __nan() }
     kf := __turns(x)
     r := __reduce(x, kf)
     q := int(kf) & 3
@@ -2206,7 +2210,7 @@ fn __cos(x: float) -> float {
 }
 
 fn __tan(x: float) -> float {
-    if x != x or abs(x) == __inf() { return __nan() }
+    if x != x or abs(x) >= 1.0e15 { return __nan() }
     kf := __turns(x)
     r := __reduce(x, kf)
     q := int(kf) & 1

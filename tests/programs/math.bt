@@ -12,6 +12,7 @@ print! exp(0.0), exp(1.0), exp(-1.0), exp(710.0), exp(-800.0)
 print! log(1.0), log(2.718281828459045), log(0.0), log(-1.0)
 print! log2(8.0), log2(1024.0), log2(0.125), log10(1000.0), log10(0.001), log10(1.0e22)
 print! ceil(1.2), ceil(-1.2), round(2.5), round(-2.5), round(2.4), round(0.49999999999999994)
+print! sin(1.0e20), cos(1.0e300), tan(0.0/0.0)
 print! 1.1 ** 100.0
 // Whole results of whole powers are exact.
 assert(bits(2.0 ** 10.0) == bits(1024.0), "2 ** 10")
@@ -19,6 +20,7 @@ assert(bits(10.0 ** 15.0) == bits(1.0e15), "10 ** 15")
 assert(bits(log2(8.0)) == bits(3.0), "log2 of 8")
 assert(bits(log10(1000.0)) == bits(3.0), "log10 of 1000")
 assert(abs(sin(1.0) - 0.8414709848078965) < 1.0e-15, "sin")
+assert(abs(sin(1.0e10) - -0.4875060250875107) < 1.0e-15, "sin of a very large angle")
 assert(abs(exp(1.0) - 2.718281828459045) < 1.0e-15, "exp")
 assert(abs(sin(100.0) - -0.5063656411097588) < 1.0e-15, "sin of a large angle")
 xs := [0.1, 0.2, 0.30000000000000004]
