@@ -171,13 +171,20 @@ fn evaluate_comptime(source: &str, name: &str, dir: &Path) -> Result<HashMap<(u3
         if let Some(late) = const_reads(inner, "", &base.funcs, &all).into_iter().find(|c| !ready.contains(c)) {
             return Err(fail(format!("'{late}' has no value yet here")));
         }
+        // `$ read!` paths start beside the file they are written in.
+        let section = base.sections.iter().rev().find(|s| s.0 <= key.0);
+        // Someone else's code must not put this machine's files into the program.
+        if section.is_some_and(|s| s.1.starts_with(crate::git::HOST)) {
+            for_each_in_expr(&mut (**inner).clone(), &mut |x| match &x.kind {
+                ExprKind::Call(name, _) if name == "read!" => Err(fail("a fetched module cannot use '$ read!'".into())),
+                _ => Ok(()),
+            })?;
+        }
         let mut run = consts.to_vec();
         run.push(Stmt::Return(Some((**inner).clone()), e.line));
         let mut module = Lowerer::run(&base, &checked, &run, name, true)?;
         opt::optimize(&mut module);
         let mut vm = Vm::new(&module, &[]);
-        // `$ read!` paths start beside the file they are written in.
-        let section = base.sections.iter().rev().find(|s| s.0 <= key.0);
         let folder = section.and_then(|s| s.1.rsplit_once('/')).map_or("", |s| s.0);
         vm.dir = dir.join(folder);
         let value = match vm.run() {
