@@ -84,7 +84,10 @@ fn shared(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Lay
     let data_off = (text_off + code.text.len() as u64).next_multiple_of(16);
     let end = data_off + module.data.len() as u64;
 
-    let dyn_off = end.next_multiple_of(PAGE);
+    // The writable part starts on its own page in memory but follows straight on in the file.
+    let dyn_at = end.next_multiple_of(16);
+    let dyn_off = end.next_multiple_of(PAGE) + dyn_at % PAGE;
+    let gap = dyn_off - dyn_at;
     let mut entries: Vec<(u64, u64)> = vec![
         (4, hash_off),
         (5, str_off),
@@ -133,14 +136,14 @@ fn shared(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Lay
         sections.push([section_names.len() as u64, 3, 0, 0, size, 0, 0, 0]);
         section_names.extend_from_slice(label);
     }
-    let names_at = file_end;
+    let names_at = file_end - gap;
     let headers_at = (names_at + section_names.len() as u64).next_multiple_of(8);
     let (shoff, shentsize, shnum) = match soname {
         Some(_) => (headers_at, 64u16, sections.len() as u16),
         None => (0, 0, 0),
     };
 
-    let mut out: Vec<u8> = Vec::with_capacity(file_end as usize);
+    let mut out: Vec<u8> = Vec::with_capacity((file_end - gap) as usize);
     let put = |out: &mut Vec<u8>, bytes: &[u8]| out.extend_from_slice(bytes);
     put(&mut out, b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
     put(&mut out, &3u16.to_le_bytes()); // shared object
@@ -153,17 +156,17 @@ fn shared(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Lay
     for v in [64u16, 56, 4, shentsize, shnum, shnum.saturating_sub(1)] {
         put(&mut out, &v.to_le_bytes());
     }
-    let segment = |out: &mut Vec<u8>, kind: u32, flags: u32, at: u64, filesz: u64, memsz: u64, align: u64| {
+    let segment = |out: &mut Vec<u8>, kind: u32, flags: u32, offset: u64, at: u64, filesz: u64, memsz: u64, align: u64| {
         put(out, &kind.to_le_bytes());
         put(out, &flags.to_le_bytes());
-        for v in [at, at, at, filesz, memsz, align] {
+        for v in [offset, at, at, filesz, memsz, align] {
             put(out, &v.to_le_bytes());
         }
     };
-    segment(&mut out, 1, 5, 0, end, end, PAGE); // headers, tables, code, constants
-    segment(&mut out, 1, 6, dyn_off, file_end - dyn_off, bss_addr - dyn_off + module.bss as u64, PAGE);
-    segment(&mut out, 2, 6, dyn_off, dyn_size, dyn_size, 8); // the dynamic section
-    segment(&mut out, 0x6474_e551, 6, 0, 0, 0, 16); // stack is not executable
+    segment(&mut out, 1, 5, 0, 0, end, end, PAGE); // headers, tables, code, constants
+    segment(&mut out, 1, 6, dyn_at, dyn_off, file_end - dyn_off, bss_addr - dyn_off + module.bss as u64, PAGE);
+    segment(&mut out, 2, 6, dyn_at, dyn_off, dyn_size, dyn_size, 8); // the dynamic section
+    segment(&mut out, 0x6474_e551, 6, 0, 0, 0, 0, 16); // stack is not executable
 
     // Symbol lookup by name: a single bucket, whose chain runs through the exports.
     let words = [1u32, nsyms as u32, 1];
@@ -194,12 +197,12 @@ fn shared(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Lay
     out.resize(data_off as usize, 0);
     put(&mut out, &module.data);
 
-    out.resize(dyn_off as usize, 0);
+    out.resize(dyn_at as usize, 0);
     for (tag, value) in entries {
         put(&mut out, &tag.to_le_bytes());
         put(&mut out, &value.to_le_bytes());
     }
-    out.resize(file_end as usize, 0);
+    out.resize((file_end - gap) as usize, 0);
     if soname.is_some() {
         put(&mut out, &section_names);
         out.resize(headers_at as usize, 0);
@@ -208,7 +211,7 @@ fn shared(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Lay
             put(&mut out, &(kind as u32).to_le_bytes());
             let offset = match kind {
                 3 if flags == 0 => names_at,
-                8 => file_end,
+                _ if at >= dyn_off => at.min(file_end) - gap,
                 _ => at,
             };
             for v in [flags, at, offset, size] {

@@ -240,7 +240,10 @@ impl Lifter<'_> {
                     (0x8D, m) => {
                         if let Rm::Rip(disp) = m {
                             let t = next.wrapping_add(disp as u64);
-                            if self.looks_like_function(t) {
+                            // In a library bt built, every address of code is one that gets jumped to:
+                            // the place an error escapes to is in the middle of a function.
+                            let ours = self.image.library.is_some() && self.image.text.is_some_and(|(a, b)| (a..b).contains(&t));
+                            if ours || self.looks_like_function(t) {
                                 step.refers = Some(t);
                             }
                         }

@@ -82,7 +82,7 @@ const HELP: &str = "BackTape
       --python               a Python module of the functions marked 'export fn'
       --lib [--mirror]       a C library of them, with its header; --mirror puts the source inside
   bt check FILE              report mistakes without building
-  bt decompile PROGRAM       turn an executable or .btb back into BackTape
+  bt decompile PROGRAM       turn an executable, .btb or bt library back into BackTape
       -o NAME.bt             where to write it
   bt shader FILE             print the WGSL for each 'gpu each' loop
   bt --version

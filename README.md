@@ -144,6 +144,7 @@ add5 := adder(5)
 print! add5(1), tapes                    // 6 Stack { items: ["B side"] }
 
 // $ constants: built once, read by every function, not changed through their names
+// ($ bytes(n) is n zeroed bytes kept for the whole run, written with poke)
 cubes := $ each i in 0..100 -> i * i * i
 fn cube(i: int) -> int { cubes[i] }
 
@@ -276,7 +277,7 @@ bt build FILE [options]    compile
     --python               a Python module of the 'export fn' functions
     --lib [--mirror]       a C library of them, with its header
 bt check FILE              report mistakes without building
-bt decompile PROGRAM       turn an executable or .btb back into BackTape (-o NAME.bt);
+bt decompile PROGRAM       turn an executable, .btb or bt library into BackTape (-o NAME.bt);
                            a translation goes to NAME.bt instead of the screen
 bt shader FILE             print the WGSL for each 'gpu each' loop
 ```
@@ -377,6 +378,7 @@ speed_free(loud);
 - A call that fails returns 0 or `NULL`. `NAME_error()` then tells the thread that made it why,
   until that thread calls again. `exit! 3` is the error `exit 3`; the host is never ended.
 - One call runs at a time; other threads wait. `each` and `gpu each` run on the calling thread.
+- An exported name cannot be one the C library uses (`free`, `write`, `exit`, ...).
 - A library only defines things: top-level code other than `$` constants is refused.
   `$ bytes(n)` is memory that lasts between calls.
 - Records, enums, `T?`, tuples, maps, closures and other lists cannot cross.

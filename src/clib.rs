@@ -107,6 +107,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
 pub fn exports(name: &str, prog: &Program, checked: &Checked) -> Result<Vec<Export>, Error> {
     let mut out: Vec<Export> = Vec::new();
     let mut taken: HashSet<String> = [format!("{name}_error"), format!("{name}_free")].into();
+    let runtime = crate::compile::runtime_externs();
     for f in prog.funcs.iter().filter(|f| f.exported && !f.prelude) {
         let symbol = f.name.trim_end_matches('!').to_string();
         let fail = |msg: String| Err(Error::new(f.line, 1, msg));
@@ -115,6 +116,10 @@ pub fn exports(name: &str, prog: &Program, checked: &Checked) -> Result<Vec<Expo
         }
         if !identifier(&symbol) {
             return fail(format!("'{symbol}' is not a name C can use"));
+        }
+        // A Linux process has one list of names, so the library's own calls would land here.
+        if runtime.contains_key(&symbol) || runtime.contains_key(&format!("_{symbol}")) {
+            return fail(format!("'{symbol}' is a name the C library already uses, so call it something else"));
         }
         if !taken.insert(symbol.clone()) {
             return fail(format!("'{symbol}' is taken: the library defines it itself, or two functions share it"));

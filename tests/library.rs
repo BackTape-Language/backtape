@@ -109,6 +109,12 @@ fn every_target_builds_a_library() {
         let translated = run(&dir, BT, &["decompile", file]);
         assert_eq!(String::from_utf8_lossy(&translated.stderr), "", "{target}");
         std::fs::write(dir.join("back.bt"), ok(translated)).unwrap();
+        // Leaving the source out is what keeps a library small. A Mac's pages hide the difference.
+        let plain = std::fs::metadata(dir.join(file)).unwrap().len();
+        ok(run(&dir, BT, &["build", "demo.bt", "--lib", "--mirror", "--target", target]));
+        let mirrored = std::fs::metadata(dir.join(file)).unwrap().len();
+        assert!(plain < mirrored || target.starts_with("macos") && plain == mirrored, "{target}: {plain} {mirrored}");
+        assert!(plain < 64 << 10, "{target}: {plain}");
         ok(run(&dir, BT, &["build", "back.bt", "--lib", "--target", target, "-o", file]));
         std::fs::remove_file(dir.join(file)).unwrap();
     }
@@ -126,6 +132,9 @@ fn library_mistakes_are_explained() {
         ("export fn demo_error() -> int { 1 }\n", "'demo_error' is taken"),
         ("export fn int() -> int { 1 }\n", "int"),
         ("export fn double() -> int { 1 }\n", "is a word in C"),
+        // On Linux these names are shared by the whole process.
+        ("export fn free(p: int) { }\n", "the C library already"),
+        ("export fn write!(p: int) { }\n", "the C library already"),
     ] {
         std::fs::write(dir.join("demo.bt"), source).unwrap();
         let out = run(&dir, BT, &["build", "demo.bt", "--lib"]);
