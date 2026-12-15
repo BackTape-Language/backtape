@@ -1,0 +1,29 @@
+3.0
+Box { shape: Circle(3.0), pair: (1, "a") }
+Box { shape: none, pair: (1, "a") }
+1 none
+1 5 5
+(7, -1, "s")
+12
+[none, none, 3]
+[1, 0, 3]
+1 9 9
+{"a": 1, "b": none}
+none k
+v2
+1 none
+[(1, "a"), (2, "b")]
+P { v: 5 } P { v: "s" }
+3 4
+2
+1
+[]
+none true Red true Green Empty
+no number
+stop
+[2.5, 9.75]
+[9.75, 2.5, 0.5, -1.0]
+9.75;2.50;0.50;-1.00;
+1 z
+[1, 2, 3]
+[2, 4, 6]

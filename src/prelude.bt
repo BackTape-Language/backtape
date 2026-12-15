@@ -758,6 +758,8 @@ fn __fixed_float(x: float, places: int) -> int {
     m := b & 4503599627370495
     if e == 0 { e = 1 } else { m = m | 4503599627370496 }
     e -= 1075
+    // The digits are working space: only the text outlives this call.
+    __enter()
     d := __alloc(1200)
     len := 0
     while m > 0 {
@@ -837,7 +839,9 @@ fn __fixed_float(x: float, places: int) -> int {
         at += 1
         power -= 1
     }
-    out
+    kept := __promote_str(out, __depth() - 1)
+    __leave()
+    kept
 }
 
 fn __parse_fail(s: int, place: int) {

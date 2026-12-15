@@ -897,14 +897,14 @@ impl Checker<'_> {
             return err(value, format!("expected {}, found {}", self.name_of(want), self.name_of(&ty)));
         }
         if declare {
-            let constant = is_const_expr(value);
             for (t, ty) in targets.iter_mut().zip(parts) {
                 let ExprKind::Var(name) = &t.kind else { return err(t, "cannot declare this") };
                 // `_` throws a value away, so it may come back.
                 if name != "_" && self.scopes.last().unwrap().iter().any(|v| v.name == *name) {
                     return err(t, format!("'{name}' already exists here; use '=' to change it"));
                 }
-                let var = Var { name: name.clone(), ty: ty.clone(), constant, shared: false };
+                // Never a `$` constant: only `name := $ value` is one.
+                let var = Var { name: name.clone(), ty: ty.clone(), constant: false, shared: false };
                 self.scopes.last_mut().unwrap().push(var);
                 t.ty = ty;
             }

@@ -1,0 +1,87 @@
+// Missing values and enums in the corners: closures, generics, maps, constants.
+enum Shape { Circle(float), Empty }
+enum Color { Red, Green }
+type Box { shape: Shape?, pair: (int, str) }
+s := Shape.Circle(3.0)
+match s {
+    Circle(r) => print! r
+    Empty => print! 0
+}
+b := Box { shape: s, pair: (1, "a") }
+print! b
+b.shape = none
+print! b
+c := 5
+x: int? := if c > 1 { 1 } else { none }
+y: int? := if c > 10 { 1 } else { none }
+print! x, y
+f := fn(o: int?) -> int { o ?? c }
+print! f(1), f(none), f(int("z"))
+consts := $ (int("7") ?? 0, int("q") ?? -1, "s")
+print! consts
+n := $ int("nope") ?? 12
+print! n
+opts: [int?] := [1]
+push(opts, none)
+push(opts, int("3"))
+opts[0] = int("bad")
+print! opts
+print! each w in words("1 x 3") -> int(w) ?? 0
+m: {str: int?} := {"a": 1, "b": none}
+print! m["a"] ?? 9, m["b"] ?? 9, m["c"] ?? 9
+print! m
+fn pick!(k: int) -> str? {
+    [< match k {
+        0 => return none
+        else => print! "k"
+    }
+    "v{k}" >]
+}
+print! pick!(0), pick!(2)
+g: fn(int) -> int? := fn(n: int) -> int? { if n > 0 { n } else { none } }
+print! g(1), g(0)
+pairs := [(2, "b"), (1, "a")]
+sort(pairs, fn(a: (int, str), b: (int, str)) -> bool {
+    x, _ := a
+    y, _ := b
+    x < y
+})
+print! pairs
+type P<T> { v: T? }
+print! P { v: 5 }, P { v: "s" }
+fn show<T>(a: T?, b: T) -> T { a ?? b }
+print! show(3, 4), show(int("x"), 4)
+stack := [1, 2]
+while true {
+    match pop(stack) {
+        none => break
+        top => print! top
+    }
+}
+print! filter([1, 2, 3], fn(x: int) -> bool { x > c })
+
+// Built while compiling: 'none' and empty variants are part of the program.
+o: int? := $ int("q")
+red := $ Color.Red
+green := $ Color.Green
+none_shape := $ Shape.Empty
+print! o, o == none, red, red == Color.Red, green, none_shape
+match o {
+    none => print! "no number"
+    n => print! n
+}
+match red {
+    Red => print! "stop"
+    Green => print! "go"
+}
+floats := [2.5, -1.0, 9.75, 0.5]
+print! filter(floats, fn(x: float) -> bool { x > 1.0 })
+sort(floats, fn(a: float, b: float) -> bool { a > b })
+print! floats
+line := ""
+for x in floats { line = line + "{x:.2};" }
+print! line
+a, z := $ (1, "z")
+print! a, z
+print! each x in [1, 2, 3] -> int("{x}") ?? 0
+print! gpu each x in [1, 2, 3] -> int("x") ?? x * 2

@@ -203,7 +203,7 @@ Where an optional is wanted (left of `??`, in `match` with a `none` arm, next to
 into a `T?`), `int(s)`, `float(s)`, `read!`, `xs[i]`, `m[k]` and `pop` give `none` instead of ending
 the program. Everywhere else they behave as before. An enum may be generic (`enum Tree<T> { Leaf,
 Node(Tree<T>, T, Tree<T>) }`). `for c in s` gives each character as a `str`; `s[i]` is still the
-number of the byte at `i`.
+number of the byte at `i`. The loop makes all the characters before it starts, so a very long text costs memory.
 
 A closure's type is written `fn(int, str) -> bool`. It cannot call `!` functions, so a name without
 `!` still means no I/O. It cannot assign to a variable it captured; a captured list, map or record is

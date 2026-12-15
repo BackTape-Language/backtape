@@ -9,6 +9,12 @@ sides := $ range(3, 6)
 
 fn scaled(i: int) -> int { sides[i] * 10 }
 
+enum Kind { Flat, Solid(int) }
+
+fn kind(n: int) -> Kind { if n == 0 { Kind.Flat } else { Kind.Solid(n) } }
+
+flat := $ Kind.Flat
+
 fn area(r: Rect) -> float { r.w * r.h }
 
 fn square(side: float) -> Rect { Rect { w: side, h: side } }

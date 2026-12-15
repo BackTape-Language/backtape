@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
@@ -169,6 +169,7 @@ fn new_mistakes_are_explained() {
         ("a, b, c := (1, 2)\n", "this has 2 values, not 3"),
         ("a := 1\na, b = 1, 2\n", "'b' does not exist"),
         ("a, a := (1, 2)\n", "'a' already exists"),
+        ("a, b := $ (1, 2)\nc := $ a + 1\n", "'a' does not exist"),
         ("x := (1, 2) == (1, 2)\n", "this operator does not work on (int, int)"),
         ("print! \"{1.5:.}\"\n", "after ':' write the number of decimals"),
         ("print! \"{\"a\":.2}\"\n", "only numbers have decimals"),
