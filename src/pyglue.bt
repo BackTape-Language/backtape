@@ -84,11 +84,12 @@ fn __py_none() -> int {
     __py_obj(2)
 }
 
-// One PyMethodDef: name, function, METH_FASTCALL, no docstring.
-fn __py_method(table: int, i: int, name: int, f: int) {
+// One PyMethodDef: name, function, METH_FASTCALL, docstring.
+fn __py_method(table: int, i: int, name: int, f: int, doc: int) {
     poke64(table + 32 * i, name)
     poke64(table + 32 * i + 8, f)
     poke64(table + 32 * i + 16, 128)
+    poke64(table + 32 * i + 24, doc)
 }
 
 // ---- errors ----------------------------------------------------------------------------------
@@ -216,10 +217,15 @@ fn __py_init() -> int {
     // The program's own top-level code runs now, the way a program's does when it starts.
     __py_outer(__funcptr("__py_load"), 0, 6)
     if __py_get(4) != 0 { return 0 }
-    // PyModuleDef: reference count 1, name at 40, size -1 at 56, methods at 64.
+    // The type of a float, so that lists of them can be read without a call for each.
+    probe := __Py_from_float(0.0)
+    __py_set(110, peek64(probe + 8))
+    __Py_decref(probe)
+    // PyModuleDef: reference count 1, name at 40, docstring at 48, size -1 at 56, methods at 64.
     def := __os_alloc(104)
     poke64(def, 1)
     poke64(def + 40, __py_module_name())
+    poke64(def + 48, __py_module_doc())
     poke64(def + 56, -1)
     poke64(def + 64, __py_methods())
     __Py_module(def, 3)
@@ -427,22 +433,42 @@ fn __py_items(o: int, kind: int) -> int {
     }
     list := if kind == 2 { __list_bsized(n) } else { __list_sized(n) }
     data := peek64(list + 24)
+    // The items are read from the list's own array, which holds them while this call has the GIL.
+    // A float is read from the object itself; anything else asks Python, and only an answer that
+    // could be the sign of an error is checked for one.
+    items := peek64(o + 24)
+    float_type := __py_get(110)
+    yes := __py_obj(0)
+    no := __py_obj(1)
     i := 0
     while i < n {
-        item := __Py_list_get(o, i)
-        if item == 0 { return 0 }
-        w := 0
-        if kind == 0 { w = __Py_to_int(item) }
-        if kind == 1 { w = bits(__Py_to_float(item)) }
-        if kind == 2 {
-            w = if __py_bool(item) { 1 } else { 0 }
-        }
-        if kind == 3 {
-            w = __py_str(item)
+        item := peek64(items + i * 8)
+        if kind == 1 {
+            if peek64(item + 8) == float_type {
+                poke64(data + i * 8, peek64(item + 16))
+            } else {
+                w := bits(__Py_to_float(item))
+                if w == -4616189618054758400 and __Py_occurred() != 0 { return 0 }
+                poke64(data + i * 8, w)
+            }
+        } else if kind == 0 {
+            w := __Py_to_int(item)
+            if w == -1 and __Py_occurred() != 0 { return 0 }
+            poke64(data + i * 8, w)
+        } else if kind == 2 {
+            if item == yes {
+                poke8(data + i, 1)
+            } else if item == no {
+                poke8(data + i, 0)
+            } else {
+                __py_raise(4, "expected a bool")
+                return 0
+            }
+        } else {
+            w := __py_str(item)
             if w == 0 { return 0 }
+            poke64(data + i * 8, w)
         }
-        if kind < 3 and __Py_occurred() != 0 { return 0 }
-        if kind == 2 { poke8(data + i, w) } else { poke64(data + i * 8, w) }
         i += 1
     }
     list

@@ -123,7 +123,8 @@ pub fn front(source: &str, target: Target) -> Result<(Program, Checked), Error> 
 pub fn compile_module(source: &str, file: &Path, target: Target, name: &str) -> Result<Module, Error> {
     // The first pass only finds what the program exports and what types those have.
     let (first, checked) = front(source, target)?;
-    let glue = crate::python::glue(name, &crate::python::exports(&first, &checked)?, crate::native::stack_budget(target));
+    let exports = crate::python::exports(&first, &checked, source)?;
+    let glue = crate::python::glue(name, &exports, crate::native::stack_budget(target), &crate::python::module_doc(source));
     let (prog, checked) = hosted(source, target, PYGLUE, &glue, "Python glue")?;
     let exports = [(format!("PyInit_{name}"), "__py_init".to_string())];
     finish(source, file, prog, checked, Some(&exports))
