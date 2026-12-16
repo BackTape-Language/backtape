@@ -390,6 +390,11 @@ module fetched from GitHub cannot use one.
 on macOS on Apple silicon only, needs a `main`, and gives the register-and-jump form described
 under **Decompiling, honestly**. The program is never run.
 
+Plain C comes through best. A C++ program that uses the standard library (`std::cout`,
+`std::string`, `std::vector`) is still written out, but it stops as soon as it reaches a call into
+that library, since there is nothing to translate the call to. The calls are listed at the top of
+the file.
+
 ## Editors
 
 - **Visual Studio Code:** download `backtape.vsix` from the
