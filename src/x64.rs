@@ -19,6 +19,7 @@ const R11: u8 = 11;
 
 // Condition codes.
 const B: u8 = 2;
+const NO: u8 = 1;
 const AE: u8 = 3;
 const E: u8 = 4;
 const NE: u8 = 5;
@@ -925,7 +926,11 @@ impl Asm {
             starts[b] = self.text.len();
             let next = order.get(oi + 1).copied();
             let block = &func.blocks[b];
+            // An addition or subtraction and the test that it did not overflow become one instruction
+            // that sets the overflow flag, and a branch on it.
+            let checked = overflow_check(block, &frame.alloc.uses);
             let fused = match (&block.term, block.insts.last()) {
+                _ if checked.is_some() => None,
                 (Term::Br(Op::V(c), ..), Some(Inst::Bin(k, d, a, v)))
                     if c == d
                         && k.is_compare()
@@ -936,9 +941,13 @@ impl Asm {
                 }
                 _ => None,
             };
-            let count = block.insts.len() - fused.is_some() as usize;
+            let count = block.insts.len() - checked.unwrap_or(fused.is_some() as usize);
             for i in &block.insts[..count] {
                 self.inst(&frame, i);
+            }
+            if checked.is_some() {
+                // `add` and `sub` set the flags already, and the moves after them leave them be.
+                self.inst(&frame, &block.insts[count]);
             }
             match &block.term {
                 Term::Jmp(t) => {
@@ -951,6 +960,7 @@ impl Asm {
                 Term::Br(c, yes, no) => {
                     let cc = match fused {
                         Some((k, a, v)) => self.compare(&frame, k, a, v),
+                        None if checked.is_some() => NO,
                         None => {
                             let r = self.get(&frame, *c, RAX);
                             self.rr(true, &[0x85], r, r);

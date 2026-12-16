@@ -16,9 +16,30 @@ pub fn run(m: &mut Module) {
 /// gives the same value for every input, including the smallest and the largest int.
 pub fn strength(f: &mut Func) {
     let mut next = f.nvregs;
+    let mut uses = vec![0u32; f.nvregs as usize];
+    for block in &mut f.blocks {
+        let mut count = |o: &mut Op| {
+            if let Op::V(v) = o {
+                uses[*v as usize] += 1;
+            }
+        };
+        block.insts.iter_mut().for_each(|i| i.each_use(&mut count));
+        block.term.each_use(&mut count);
+    }
     for block in &mut f.blocks {
         let mut out = Vec::with_capacity(block.insts.len());
-        for inst in std::mem::take(&mut block.insts) {
+        let insts = std::mem::take(&mut block.insts);
+        for (at, inst) in insts.iter().cloned().enumerate() {
+            // `x % 2^k` that only a test against zero reads is zero exactly when the low bits are.
+            if let Inst::Bin(BinK::SRem, d, a, Op::C(c)) = inst
+                && c > 1
+                && (c as u64).is_power_of_two()
+                && uses[d as usize] == 1
+                && matches!(insts.get(at + 1), Some(Inst::Bin(BinK::Eq | BinK::Ne, _, Op::V(x), Op::C(0))) if *x == d)
+            {
+                out.push(Inst::Bin(BinK::And, d, a, Op::C(c - 1)));
+                continue;
+            }
             let reduced = match inst {
                 Inst::Bin(k, d, a, Op::C(c)) => reduce(&mut next, &mut out, k, d, a, c),
                 _ => false,
@@ -908,6 +929,39 @@ mod tests {
         for c in (2..=300).chain(big) {
             check(BinK::UDiv, c, |x| ((x as u64) / (c as u64)) as i64);
             check(BinK::URem, c, |x| ((x as u64) % (c as u64)) as i64);
+        }
+    }
+
+    fn one_block(insts: Vec<Inst>) -> Func {
+        Func { name: "f".into(), params: 1, nvregs: 120, blocks: vec![Block { insts, term: Term::Ret(Op::V(99)) }] }
+    }
+
+    #[test]
+    fn a_remainder_only_compared_with_zero_becomes_a_mask() {
+        for (k, want) in [(BinK::Eq, 1), (BinK::Ne, 0)] {
+            for c in [2, 8, 1 << 20] {
+                let mut f = one_block(vec![Inst::Bin(BinK::SRem, 5, Op::V(0), Op::C(c)), Inst::Bin(k, 99, Op::V(5), Op::C(0))]);
+                strength(&mut f);
+                let insts = &f.blocks[0].insts;
+                assert_eq!(insts.len(), 2, "{insts:?}");
+                assert!(matches!(insts[0], Inst::Bin(BinK::And, 5, _, Op::C(m)) if m == c - 1), "{insts:?}");
+                for x in EDGES.into_iter().chain([c, -c, c * 3, -c * 3, c + 1, -c - 1]) {
+                    assert_eq!(run_insts(insts, x), if x % c == 0 { want } else { 1 - want }, "{x} % {c} {k:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_remainder_used_elsewhere_keeps_its_sign() {
+        let mut f = one_block(vec![
+            Inst::Bin(BinK::SRem, 5, Op::V(0), Op::C(4)),
+            Inst::Bin(BinK::Eq, 6, Op::V(5), Op::C(0)),
+            Inst::Bin(BinK::Add, 99, Op::V(5), Op::V(6)),
+        ]);
+        strength(&mut f);
+        for x in EDGES {
+            assert_eq!(run_insts(&f.blocks[0].insts, x), x % 4 + (x % 4 == 0) as i64, "{x}");
         }
     }
 

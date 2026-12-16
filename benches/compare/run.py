@@ -31,7 +31,7 @@ def sh(cmd, cwd):
         sys.exit(f"{' '.join(cmd)} failed:\n{r.stderr[:2000]}")
 
 def run(cmd, cwd):
-    best, mem, out = 1e9, 0, ""
+    best, mem, out, cycles = 1e9, 0, "", 0
     for _ in range(1 if LEVELS else 3):
         t = time.time()
         r = subprocess.run(timer + cmd, cwd=cwd, capture_output=True, text=True)
@@ -39,13 +39,16 @@ def run(cmd, cwd):
         m = re.search(r"(\d+)\s+maximum resident", r.stderr) or re.search(r"Maximum resident set size \(kbytes\): (\d+)", r.stderr)
         if m:
             mem = int(m.group(1)) / (1048576 if sys.platform == "darwin" else 1024)
+        c = re.search(r"(\d+)\s+cycles elapsed", r.stderr)
+        if c:
+            cycles = int(c.group(1)) if not cycles else min(cycles, int(c.group(1)))
         out = " ".join(r.stdout.split())
-    return best, mem, out
+    return best, mem, out, cycles
 
 work = tempfile.mkdtemp(prefix="bt-compare-")
 make_big(os.path.join(work, "big.txt"))
 levels = ["-O0", "-O1", "-O2", "-O3"] if LEVELS else ["-O3"]
-print(f"{'program':9}" + "".join(f"{c:>18}" for c in ["bt -O3", "rust -O", "C -O2", "python"]) + "  outputs")
+print(f"{'program':9}" + "".join(f"{c:>26}" for c in ["bt -O3", "rust -O", "C -O2", "python"]) + "  outputs")
 bad = False
 for name in NAMES:
     src = lambda ext: os.path.join(HERE, f"{name}.{ext}")
@@ -53,22 +56,22 @@ for name in NAMES:
     for lv in levels:
         exe = os.path.join(work, f"{name}{lv}")
         sh([BT, "build", lv, src("bt"), "-o", exe], work)
-        t, m, o = run([exe], work)
+        t, m, o, cy = run([exe], work)
         outs[f"bt{lv}"] = o
-        if lv == "-O3": row.append((t, m))
+        if lv == "-O3": row.append((t, m, cy))
     for label, ext, build in [("rust", "rs", lambda e: ["rustc", "-O", "-o", e, src("rs")]), ("c", "c", lambda e: ["clang", "-O2", "-o", e, src("c")])]:
         if not os.path.exists(src(ext)): row.append(None); continue
         exe = os.path.join(work, f"{name}.{label}")
         sh(build(exe), work)
-        t, m, o = run([exe], work)
+        t, m, o, cy = run([exe], work)
         outs[label] = o
-        row.append((t, m))
+        row.append((t, m, cy))
     if not LEVELS:
-        t, m, o = run([sys.executable, src("py")], work)
+        t, m, o, cy = run([sys.executable, src("py")], work)
         outs["python"] = o
-        row.append((t, m))
+        row.append((t, m, cy))
     same = len(set(outs.values())) == 1
     bad |= not same
-    cells = "".join(f"{(str(f'{c[0]:.3f}s {c[1]:.0f}MB') if c else '-'):>18}" for c in row)
+    cells = "".join(f"{(str(f'{c[0]:.3f}s {c[1]:.0f}MB' + (f' {c[2] / 1e6:.0f}Mc' if c[2] else '')) if c else '-'):>26}" for c in row)
     print(f"{name:9}{cells}  {'same' if same else 'DIFFERENT ' + str(outs)}")
 sys.exit(1 if bad else 0)

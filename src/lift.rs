@@ -61,6 +61,9 @@ enum Flags {
     Int,
     /// An x86 addition or shift: only "zero" and "negative" are meaningful against 0.
     ZeroSign,
+    /// An x86 addition or subtraction read by `jo`/`jno`: `ca` and `cb` are the two operands.
+    AddOverflow,
+    SubOverflow,
     Float,
 }
 
@@ -144,7 +147,22 @@ impl Lifter<'_> {
         if self.scanning {
             return Some(String::new());
         }
+        let wrong_sign = |ca_op: &str| format!("({ca_op}) < 0");
         match self.flags {
+            Flags::AddOverflow | Flags::SubOverflow => {
+                // The result has a sign neither operand has (sum), or differs from the first
+                // operand when the operands differ (difference).
+                let overflow = if self.flags == Flags::AddOverflow {
+                    wrong_sign("(ca ^ (ca + cb)) & (cb ^ (ca + cb))")
+                } else {
+                    wrong_sign("(ca ^ cb) & (ca ^ (ca - cb))")
+                };
+                return match code {
+                    0 => Some(overflow),
+                    1 => Some(format!("not ({overflow})")),
+                    _ => None,
+                };
+            }
             Flags::Unknown => return None,
             Flags::ZeroSign if !matches!(code, 4 | 5 | 8 | 9) => return None,
             _ => {}
@@ -300,7 +318,10 @@ impl Lifter<'_> {
                     let sym = ["+", "|", "", "", "&", "-", "^"][op as usize];
                     self.flags = Flags::Unknown;
                     // A subtraction sets the flags of the comparison, from the values before it.
-                    if op == 5 && flags_are_read(code, c.pos) {
+                    if matches!(op, 0 | 5) && overflow_is_read(code, c.pos) {
+                        step.lines = self.compare(&to, &from, false);
+                        self.flags = if op == 0 { Flags::AddOverflow } else { Flags::SubOverflow };
+                    } else if op == 5 && flags_are_read(code, c.pos) {
                         step.lines = self.compare(&to, &from, false);
                     } else {
                         flags_from = Some((to.clone(), if op == 0 { Flags::ZeroSign } else { Flags::Int }));
@@ -369,7 +390,10 @@ impl Lifter<'_> {
                                 return None;
                             }
                             self.flags = Flags::Unknown;
-                            if ext == 5 && flags_are_read(code, c.pos) {
+                            if matches!(ext, 0 | 5) && overflow_is_read(code, c.pos) {
+                                step.lines = self.compare(&to, &v, false);
+                                self.flags = if ext == 0 { Flags::AddOverflow } else { Flags::SubOverflow };
+                            } else if ext == 5 && flags_are_read(code, c.pos) {
                                 step.lines = self.compare(&to, &v, false);
                             } else {
                                 flags_from = Some((to.clone(), if ext == 0 { Flags::ZeroSign } else { Flags::Int }));
@@ -660,6 +684,12 @@ fn flags_are_read(code: &[u8], at: usize) -> bool {
         _ => rest,
     };
     matches!(rest, [0x70..=0x7F, ..] | [0x0F, 0x80..=0x9F, ..])
+}
+
+/// Whether the instruction at `at` is `jo` or `jno`, which read the overflow flag.
+fn overflow_is_read(code: &[u8], at: usize) -> bool {
+    let rest = code.get(at..).unwrap_or_default();
+    matches!(rest, [0x70 | 0x71, ..] | [0x0F, 0x80 | 0x81, ..])
 }
 
 fn push(lines: &mut Vec<String>, value: &str) {
