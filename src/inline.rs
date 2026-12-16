@@ -40,7 +40,8 @@ fn closing(text: &[u8], open: usize, rust: bool) -> Option<usize> {
     while i < text.len() {
         let c = text[i];
         let next = text.get(i + 1).copied().unwrap_or(0);
-        let after_word = i > 0 && (text[i - 1].is_ascii_alphanumeric() || text[i - 1] == b'_');
+        // The name or number this byte is stuck to: `u8` in `u8R"`, `1` in `1'000`.
+        let word = &text[text[..i].iter().rposition(|b| !b.is_ascii_alphanumeric() && *b != b'_').map_or(0, |p| p + 1)..i];
         match c {
             b'{' => depth += 1,
             b'}' => {
@@ -69,7 +70,7 @@ fn closing(text: &[u8], open: usize, rust: bool) -> Option<usize> {
                 continue;
             }
             // Raw strings: `r#".."#` and `R"x(..)x"`.
-            b'r' if rust && !after_word && (next == b'"' || next == b'#') => {
+            b'r' if rust && matches!(word, b"" | b"b" | b"c") && (next == b'"' || next == b'#') => {
                 let hashes = text[i + 1..].iter().take_while(|h| **h == b'#').count();
                 if text.get(i + 1 + hashes) == Some(&b'"') {
                     let mut end = vec![b'"'];
@@ -77,7 +78,7 @@ fn closing(text: &[u8], open: usize, rust: bool) -> Option<usize> {
                     i = find(i + hashes + 2, &end)? + hashes;
                 }
             }
-            b'R' if !rust && !after_word && next == b'"' => {
+            b'R' if !rust && matches!(word, b"" | b"L" | b"u" | b"U" | b"u8") && next == b'"' => {
                 let paren = find(i + 2, b"(")?;
                 let mut end = vec![b')'];
                 end.extend_from_slice(&text[i + 2..paren]);
@@ -91,7 +92,7 @@ fn closing(text: &[u8], open: usize, rust: bool) -> Option<usize> {
                 }
             }
             // A character, but not a lifetime or the `'` in `1'000`.
-            b'\'' if rust || !after_word => {
+            b'\'' if rust || !word.first().is_some_and(u8::is_ascii_digit) => {
                 if next == b'\\' {
                     i = find(i + 3, b"'")?;
                 } else if let Some(end) = find(i + 2, b"'").filter(|e| *e <= i + 5) {
@@ -285,7 +286,7 @@ mod tests {
         let rust = "rust! {\n    // }\n    /* } /* } */ */\n    pub fn f<'a>(s: &'a str) -> char { let _ = (r#\"}\"#, \"\\\"}\"); '}' }\n}\nprint! 1\n";
         let found = blocks(rust, "a.bt").unwrap();
         assert_eq!((found.len(), found[0].line, &rust[found[0].to..]), (1, 1, "\nprint! 1\n"));
-        let cpp = "cpp! {\n    int n = 1'000'000; char c = '{';\n    const char *s = R\"x(})\" )x\";\n}\n";
+        let cpp = "cpp! {\n    int n = 1'000'000; char c = '{';\n    const char *s = R\"x(})\" )x\";\n    auto w = u'}'; auto r = u8R\"(\"})\";\n}\n";
         let found = blocks(cpp, "a.bt").unwrap();
         assert_eq!(&cpp[found[0].to..], "\n");
         assert!(blocks("c! {\n", "a.bt").is_err());
