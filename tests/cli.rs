@@ -507,3 +507,36 @@ fn inspect_old_and_foreign_files() {
     let out = ok(inspected(&dir, &dir.join("nomark")));
     assert!(out.contains("no BackTape marker"), "{out}");
 }
+
+#[test]
+fn every_level_prints_the_same() {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping", "math", "bools"] {
+        let dir = scratch(&format!("level-{name}"));
+        let file = source(&format!("{name}.bt"));
+        let base = run(&dir, BT, &["run", "-O2", &file]);
+        for level in ["-O0", "-O1", "-O3"] {
+            let out = run(&dir, BT, &["run", level, &file]);
+            assert_eq!(out.stdout, base.stdout, "{name} {level}: stdout");
+            assert_eq!(out.stderr, base.stderr, "{name} {level}: stderr");
+            assert_eq!(out.status.code(), base.status.code(), "{name} {level}: exit");
+        }
+    }
+}
+
+#[test]
+fn levels_change_the_size_and_bad_ones_are_refused() {
+    let dir = scratch("level-size");
+    let file = source("stress.bt");
+    let size = |level: &str| {
+        let out = dir.join(format!("s{level}.btb"));
+        ok(run(&dir, BT, &["build", level, &file, "--strip", "-o", out.to_str().unwrap()]));
+        std::fs::metadata(&out).unwrap().len()
+    };
+    // Cleanup shrinks the program; inlining at -O2 grows it again.
+    assert!(size("-O0") > size("-O1"));
+    let out = run(&dir, BT, &["build", "-O4", &file]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown option -O4"));
+    let inspected = ok(run(&dir, BT, &["inspect", dir.join("s-O0.btb").to_str().unwrap()]));
+    assert!(inspected.contains("optimisation: -O0"), "{inspected}");
+}

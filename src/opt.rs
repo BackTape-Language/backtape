@@ -2,19 +2,36 @@
 
 use crate::ir::*;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// A function this small is worth copying into its callers.
 const INLINE_INSTS: usize = 24;
 const INLINE_BLOCKS: usize = 8;
 
+static LEVEL: AtomicU8 = AtomicU8::new(2);
+
+/// `-O0` to `-O3`; 2 is the default. No level changes what a program prints or when it stops.
+pub fn set_level(n: u8) {
+    LEVEL.store(n.min(3), Ordering::Relaxed);
+}
+
+pub fn level() -> u8 {
+    LEVEL.load(Ordering::Relaxed)
+}
+
 pub fn optimize(m: &mut Module) {
-    inline(m);
-    for f in &mut m.funcs {
-        for _ in 0..3 {
-            propagate(f);
-            clean_blocks(f);
-            dead_code(f);
-            coalesce(f);
+    let level = level();
+    if level >= 2 {
+        inline(m);
+    }
+    if level >= 1 {
+        for f in &mut m.funcs {
+            for _ in 0..3 {
+                propagate(f);
+                clean_blocks(f);
+                dead_code(f);
+                coalesce(f);
+            }
         }
     }
     prune(m);
