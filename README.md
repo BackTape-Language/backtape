@@ -356,7 +356,7 @@ print! levenshtein.levenshtein("kitten", "sitting")    // 3
 `cargo` picks the versions and downloads them; `bt` translates the crate and everything it depends
 on into `bt_modules/`, records them in `bt.toml` and `bt.lock`, and writes nothing at all if any
 part is refused. Keep all three in version control. A translated file that was edited is refused
-unless you pass `--allow-edited`. A crate that is only a program is translated to
+unless you pass `--allow-edited`; `bt add` and `bt remove` will not overwrite it, `bt update` will. A crate that is only a program is translated to
 `bt_modules/NAME-VERSION/main.bt` for you to `bt build`.
 
 **Expect many crates to be refused.** Of fourteen small ones tried, four were added. The usual
