@@ -110,6 +110,11 @@ impl<'e, 'p> F<'e, 'p> {
     }
 
     /// A function of the standard library named by a path, on values already computed.
+    /// The helper that turns text into the list of its bytes.
+    pub fn bytes_of(&mut self) -> String {
+        self.g.helper("bytes_of__".into(), |_, n| format!("fn {n}(s: str) -> [int] {{\nout: [int] := []\nfor i in 0..len(s) {{\nout.push(s[i])\n}}\nout\n}}"))
+    }
+
     pub fn std_call(&mut self, key: &str, v: &[String], types: &[Ty], ret: &Ty, line: u32) -> String {
         let arg = |i: usize| v.get(i).cloned().unwrap_or_default();
         match key {
@@ -119,6 +124,20 @@ impl<'e, 'p> F<'e, 'p> {
             "Some" | "Box::new" | "String::from" => {
                 let x = arg(0);
                 if types.first() == Some(&Ty::Char) || key != "Some" || types.first() != Some(&Ty::Unit) { x } else { "0".into() }
+            }
+            "BufReader::new" => arg(0),
+            // Opened here only to learn whether it can be; reading opens it again.
+            "File::open" | "read_to_string" => {
+                let name = self.g.bt_type(ret, line);
+                let whole = key == "read_to_string";
+                let helper = if whole { "read_file__!" } else { "open_file__!" };
+                let helper = self.g.helper(helper.into(), |_, n| {
+                    // `read!` takes what follows it, so the text is read before it goes in the record.
+                    let (read, value) = if whole { ("text := read! path\n", "text") } else { ("", "path") };
+                    format!("fn {n}(path: str) -> {name} {{\nwith f := open! path else {{\nreturn {name} {{ ok: false, v: none, e: \"cannot open \" + path }}\n}} {{ }}\n{read}{name} {{ ok: true, v: {value}, e: none }}\n}}")
+                });
+                self.effect = true;
+                format!("{helper}({})", arg(0))
             }
             "Ok" | "Err" => {
                 let name = self.g.bt_type(ret, line);
@@ -759,7 +778,7 @@ impl<'e, 'p> F<'e, 'p> {
             }
             "repeat" => format!("repeat({v}, {})", a[0]),
             "as_bytes" | "into_bytes" => {
-                let n = self.g.helper("bytes_of__".into(), |_, n| format!("fn {n}(s: str) -> [int] {{\nout: [int] := []\nfor i in 0..len(s) {{\nout.push(s[i])\n}}\nout\n}}"));
+                let n = self.bytes_of();
                 format!("{n}({v})")
             }
             "strip_prefix" | "strip_suffix" => {

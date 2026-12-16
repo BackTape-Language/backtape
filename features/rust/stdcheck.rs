@@ -61,6 +61,8 @@ String.into_bytes() -> Vec<u8>
 String.split(Pat) -> Iter<String>
 String.split_whitespace() -> Iter<String>
 String.lines() -> Iter<String>
+File.lines() -> Iter<Result<String, String>>
+File.split(u8) -> Iter<Result<Vec<u8>, String>>
 String.trim() -> String
 String.trim_start() -> String
 String.trim_end() -> String
@@ -332,6 +334,9 @@ char::from_digit(u32; u32) -> Option<char>
 char::from(u8) -> char
 String::from_utf8(Vec<u8>) -> Result<String, String>
 String::from_utf8_lossy(Vec<u8>) -> String
+File::open(String) -> Result<File, String>
+BufReader::new(File) -> File
+read_to_string(String) -> Result<String, String>
 "#;
 
 pub struct Sig {
@@ -430,6 +435,7 @@ pub fn head_of(t: &Ty) -> &'static str {
     match t {
         Ty::Vec(_) => "Vec",
         Ty::Str => "String",
+        Ty::File => "File",
         Ty::Char => "char",
         Ty::Int(_) => "Int",
         Ty::Float => "f64",
@@ -758,7 +764,7 @@ impl<'p> Cx<'p> {
             return Ty::Ordering;
         }
         // Functions from the path table.
-        let key = if n >= 2 && prev.chars().next().is_some_and(|c| c.is_uppercase() || c == 'c' || c == 's') && matches!(prev, "Vec" | "String" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "Box" | "char") {
+        let key = if n >= 2 && prev.chars().next().is_some_and(|c| c.is_uppercase() || c == 'c' || c == 's') && matches!(prev, "Vec" | "String" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "Box" | "char" | "File" | "BufReader") {
             format!("{prev}::{last}")
         } else {
             last.to_string()

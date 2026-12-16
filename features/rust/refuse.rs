@@ -134,7 +134,8 @@ impl Refuser {
                         if let Some(m) = e.path.get(1)
                             && matches!(m.as_str(), "fs" | "net" | "process" | "env" | "io" | "os" | "ffi" | "alloc" | "ptr" | "mem")
                             && !(m == "io" && e.path.len() <= 2)
-                            && !matches!(e.path.get(2).map(String::as_str), Some("Write" | "Read" | "stdin" | "stdout" | "stderr" | "BufRead"))
+                            && !(m == "fs" && matches!(e.path.get(2).map(String::as_str), Some("File" | "read_to_string")))
+                            && !matches!(e.path.get(2).map(String::as_str), Some("Write" | "Read" | "stdin" | "stdout" | "stderr" | "BufRead" | "BufReader"))
                         {
                             self.say(i.line, &format!("std::{m}"));
                         }
@@ -197,6 +198,7 @@ impl Refuser {
         if p.segs.first().is_some_and(|s| s.name == "std")
             && let Some(m) = p.segs.get(1)
             && matches!(m.name.as_str(), "fs" | "net" | "process" | "env" | "os" | "ffi" | "alloc" | "ptr" | "mem")
+            && !(m.name == "fs" && p.segs.get(2).is_some_and(|s| matches!(s.name.as_str(), "File" | "read_to_string")))
         {
             self.say(p.line, &format!("std::{}", m.name));
         }
