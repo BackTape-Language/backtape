@@ -213,7 +213,7 @@ fn translate(source: &str, label: &str, blocks: &[&Block], lang: &Language) -> R
     })?;
     if let Some(r) = report.refused.first() {
         let line = if r.line == 0 { first } else { r.line };
-        return Err(fail(line, format!("in inline {}: {} is not supported", lang.name, r.construct)));
+        return Err(fail(line, format!("in inline {}: {}", lang.name, r.what())));
     }
     let written = report.written.first().ok_or_else(|| fail(first, format!("the {} feature wrote nothing", lang.feature)))?;
     let text = std::fs::read_to_string(written).map_err(|e| format!("cannot read {written}: {e}"))?;

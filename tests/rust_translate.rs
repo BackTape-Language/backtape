@@ -120,3 +120,19 @@ fn translations_print_what_rustc_builds_print() {
     }
     assert!(wrong.is_empty(), "{} of {} differ:\n{}", wrong.len(), programs.len(), wrong.join("\n\n"));
 }
+
+#[test]
+fn a_library_exports_its_text_functions_and_names_what_it_cannot() {
+    let dir = scratch("library");
+    let file = dir.join("lib.rs");
+    std::fs::write(&file, "pub fn size(a: impl AsRef<str>) -> usize { a.as_ref().len() }\npub fn same<T: PartialEq>(a: T, b: T) -> bool { a == b }\n").unwrap();
+    let o = translate(&dir, &file);
+    assert!(o.status.success(), "{}{}", json_of(&o), String::from_utf8_lossy(&o.stderr));
+    let text = std::fs::read_to_string(dir.join("out/lib.bt")).unwrap();
+    assert!(text.contains("fn size(a: str) -> int") && text.contains("// Not translated, because they are generic: same."), "{text}");
+
+    std::fs::write(&file, "pub fn same<T: PartialEq>(a: T, b: T) -> bool { a == b }\n").unwrap();
+    let o = translate(&dir, &file);
+    assert!(json_of(&o).contains("every public function is generic (the first is same)"), "{}", json_of(&o));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

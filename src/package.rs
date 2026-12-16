@@ -186,9 +186,17 @@ pub struct Refused {
     pub construct: String,
 }
 
+impl Refused {
+    /// The construct, said to be unsupported unless it already says what is wrong.
+    pub fn what(&self) -> String {
+        let said = ["not supported", "not understood", "do not agree"].iter().any(|w| self.construct.contains(w));
+        if said { self.construct.clone() } else { format!("{} is not supported", self.construct) }
+    }
+}
+
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}:{}: {} is not supported", self.file, self.line, self.construct)
+        write!(f, "{}:{}: {}", self.file, self.line, self.what())
     }
 }
 
@@ -612,8 +620,11 @@ pub fn add(args: &[String]) -> Result<i32, String> {
     if odd(&wanted.version) || wanted.features.iter().any(|f| odd(f)) || wanted.path.as_deref().is_some_and(|p| p.contains(['"', '\n'])) {
         return Err(ADD.into());
     }
-    manifest.insert(name, wanted);
-    print!("{}", install(project, manifest, true)?);
+    manifest.insert(name.clone(), wanted);
+    let told = install(project, manifest, true)?;
+    // Only what was asked for: the rest were reported when they were added.
+    let new = [format!("added {name} "), format!("added the program {name} ")];
+    told.lines().filter(|l| new.iter().any(|n| l.starts_with(n))).for_each(|l| println!("{l}"));
     Ok(0)
 }
 

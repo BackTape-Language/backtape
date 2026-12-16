@@ -132,14 +132,25 @@ pub fn translate(prog: &Program, files: &[String], all: bool) -> Output {
         _ => None,
     };
     let mut main_inst = None;
+    let mut left_out: Vec<(u32, String)> = vec![];
+    let mut exported = false;
     if let Some(m) = main {
         main_inst = Some(g.instance(m, vec![], None));
     } else {
         for def in 0..prog.fns.len() {
             let f = &prog.fns[def];
-            if (f.public || all && f.line / crate::LINES_PER_FILE < 999) && prog.mods[f.module].root == 0 && f.trait_id.is_none() && f.decl.body.is_some() && check::generic_names(prog, def).is_empty() {
-                let self_ty = None;
-                g.instance(def, vec![], self_ty);
+            if (f.public || all && f.line / crate::LINES_PER_FILE < 999) && prog.mods[f.module].root == 0 && f.trait_id.is_none() && f.decl.body.is_some() {
+                // BackTape has one string, so `impl AsRef<str>` can only mean it.
+                let text = |bounds: &[Path]| {
+                    bounds.iter().any(|b| matches!((b.last(), b.segs.last().and_then(|s| s.args.first())), ("AsRef", Some(Type::Path(a))) if a.last() == "str") || matches!((b.last(), b.segs.last().and_then(|s| s.args.first())), ("Into", Some(Type::Path(a))) if a.last() == "String"))
+                };
+                let generics = check::generic_names(prog, def);
+                if generics.is_empty() || f.impl_id.is_none() && f.decl.generics.params.iter().all(|(_, b)| text(b)) {
+                    g.instance(def, vec![Ty::Str; generics.len()], None);
+                    exported = true;
+                } else {
+                    left_out.push((f.line, f.name.clone()));
+                }
             }
         }
     }
@@ -150,7 +161,16 @@ pub fn translate(prog: &Program, files: &[String], all: bool) -> Output {
             break;
         }
     }
-    let text = g.assemble(main_inst, files);
+    let mut text = g.assemble(main_inst, files);
+    if let Some((line, name)) = left_out.first()
+        && !exported
+    {
+        g.errors.push((*line, format!("every public function is generic (the first is {name}), so there would be nothing to call: a library function that is generic")));
+    } else if !left_out.is_empty() {
+        let names: Vec<&str> = left_out.iter().map(|l| l.1.as_str()).collect();
+        let at = text.find('\n').map_or(text.len(), |i| i + 1);
+        text.insert_str(at, &format!("// Not translated, because they are generic: {}.\n", names.join(", ")));
+    }
     let mut errors = std::mem::take(&mut g.errors);
     errors.sort();
     errors.dedup();

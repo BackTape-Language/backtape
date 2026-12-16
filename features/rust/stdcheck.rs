@@ -602,7 +602,9 @@ impl<'p> Cx<'p> {
         }
         let rs = self.inf.shallow(&rt);
         // A type without the method of its own: generic things every type with the derive has.
-        if matches!(name, "clone" | "to_owned" | "borrow" | "as_ref" | "as_mut" | "into" | "to_vec") && args.is_empty() && !matches!(rs, Ty::Vec(_) | Ty::Str | Ty::Option(_)) {
+        if matches!(name, "clone" | "to_owned" | "borrow" | "as_ref" | "as_mut" | "into" | "to_vec") && args.is_empty()
+            && (!matches!(rs, Ty::Vec(_) | Ty::Str | Ty::Option(_)) || name == "as_ref" && matches!(rs, Ty::Str))
+        {
             self.out.res.insert(e.id, Resolved::StdMethod(name.into()));
             return rt;
         }

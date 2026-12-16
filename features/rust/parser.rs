@@ -41,6 +41,9 @@ impl Cfg {
 }
 
 pub struct Parser<'a> {
+    /// The bounds of each `impl Trait` met in the parameter being read, and its number.
+    unnamed: Option<Vec<Vec<Path>>>,
+    param: usize,
     toks: Vec<Token>,
     pos: usize,
     pub next_id: u32,
@@ -54,7 +57,7 @@ pub struct Parser<'a> {
 pub fn parse_type_str(src: &str) -> Option<Type> {
     let toks = crate::lexer::lex(src).ok()?;
     let cfg = Cfg::host();
-    let mut p = Parser { toks, pos: 0, next_id: 0, refusals: vec![], cfg: &cfg, macros: HashMap::new(), depth: 0 };
+    let mut p = Parser { toks, pos: 0, next_id: 0, refusals: vec![], cfg: &cfg, macros: HashMap::new(), depth: 0, unnamed: None, param: 0 };
     p.ty().ok()
 }
 
@@ -70,7 +73,7 @@ pub fn parse_file(src: &str, cfg: &Cfg, ids: &mut u32, first_line: u32) -> Resul
     for t in &mut toks {
         t.line += first_line;
     }
-    let mut p = Parser { toks, pos: 0, next_id: *ids, refusals: vec![], cfg, macros: HashMap::new(), depth: 0 };
+    let mut p = Parser { toks, pos: 0, next_id: *ids, refusals: vec![], cfg, macros: HashMap::new(), depth: 0, unnamed: None, param: 0 };
     // Inner attributes (`#![allow(...)]`) say nothing a translation needs.
     while p.is_p("#") && p.peek_at(1) == &Tok::P("!") {
         p.pos += 2;
@@ -501,6 +504,8 @@ impl<'a> Parser<'a> {
             cfg: self.cfg,
             macros: self.macros.clone(),
             depth: self.depth + 1,
+            unnamed: None,
+            param: 0,
         }
     }
 
@@ -725,7 +730,11 @@ impl<'a> Parser<'a> {
             let (_attrs, _) = self.attrs()?;
             let pat = self.pattern_no_or()?;
             self.expect_p(":")?;
-            let ty = self.ty()?;
+            self.unnamed = Some(Vec::new());
+            self.param = params.len();
+            let ty = self.ty();
+            generics.params.extend(self.unnamed.take().unwrap_or_default().into_iter().enumerate().map(|(i, bounds)| (format!("impl{}_{i}", params.len()), bounds)));
+            let ty = ty?;
             params.push((pat, ty));
             if !self.eat_p(",") {
                 break;
@@ -1001,6 +1010,12 @@ impl<'a> Parser<'a> {
                     let mut args = p.segs.last().unwrap().args.clone();
                     let ret = args.pop().unwrap_or(Type::Tuple(vec![]));
                     return Ok(Type::ImplFn(args, Box::new(ret)));
+                }
+                // In a parameter, `impl Trait` is a type parameter without a name.
+                if let Some(unnamed) = &mut self.unnamed {
+                    unnamed.push(bounds);
+                    let name = format!("impl{}_{}", self.param, unnamed.len() - 1);
+                    return Ok(Type::Path(Path::one(&name, line)));
                 }
                 self.refuse(line, "impl Trait");
                 Ok(Type::Infer)
@@ -1310,16 +1325,19 @@ impl<'a> Parser<'a> {
 
     fn literal(&mut self) -> R<Expr> {
         let line = self.line();
+        // `b"ab"` is `&[b'a', b'b']`.
+        if let Tok::ByteStr(bytes) = self.peek().clone() {
+            self.bump();
+            let items = bytes.into_iter().map(|b| self.expr(ExprKind::Lit(Lit::Byte(b)), line)).collect();
+            let array = self.expr(ExprKind::Array(items), line);
+            return Ok(self.expr(ExprKind::Ref(Box::new(array), false), line));
+        }
         let lit = match self.bump() {
             Tok::Int(d, s) => Lit::Int(d, s),
             Tok::Float(d, s) => Lit::Float(d, s),
             Tok::Str(s) => Lit::Str(s),
             Tok::Char(c) => Lit::Char(c),
             Tok::Byte(b) => Lit::Byte(b),
-            Tok::ByteStr(_) => {
-                self.refuse(line, "byte string");
-                Lit::Str(String::new())
-            }
             Tok::Ident(w) if w == "true" => Lit::Bool(true),
             Tok::Ident(w) if w == "false" => Lit::Bool(false),
             _ => return self.fail("expected a literal"),
@@ -2423,7 +2441,7 @@ pub fn fragment_len(kind: &str, input: &[Token]) -> Option<usize> {
     let mut toks = input.to_vec();
     let line = input.last().map_or(0, |t| t.line);
     toks.push(Token { tok: Tok::Eof, line, space: true });
-    let mut p = Parser { toks, pos: 0, next_id: 0, refusals: vec![], cfg: &cfg, macros: HashMap::new(), depth: 0 };
+    let mut p = Parser { toks, pos: 0, next_id: 0, refusals: vec![], cfg: &cfg, macros: HashMap::new(), depth: 0, unnamed: None, param: 0 };
     let ok = match kind {
         "expr" => p.expr_full().is_ok(),
         "ty" => p.ty().is_ok(),
