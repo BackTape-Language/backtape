@@ -540,3 +540,81 @@ fn levels_change_the_size_and_bad_ones_are_refused() {
     let inspected = ok(run(&dir, BT, &["inspect", dir.join("s-O0.btb").to_str().unwrap()]));
     assert!(inspected.contains("optimisation: -O0"), "{inspected}");
 }
+
+fn verified(dir: &Path, args: &[&str]) -> (i32, String) {
+    let o = run(dir, BT, &[&["verify"], args].concat());
+    (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+fn path_of(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+#[test]
+fn verify_mirrored_and_stripped_programs() {
+    let dir = scratch("verify");
+    let hello = format!("{}/tests/programs/hello.bt", env!("CARGO_MANIFEST_DIR"));
+    let mirrored = built(&dir, &[], "m");
+    let (code, text) = verified(&dir, &[path_of(&mirrored)]);
+    assert_eq!((code, text.starts_with("verified:")), (0, true), "{text}");
+    let stripped = built(&dir, &["--strip"], "s");
+    let (code, text) = verified(&dir, &[path_of(&stripped)]);
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("stripped: no source to rebuild from"), "{text}");
+    let (code, text) = verified(&dir, &[path_of(&stripped), &hello]);
+    assert_eq!(code, 0, "{text}");
+    // A different source is a mismatch, not an error.
+    let other = format!("{}/tests/programs/bools.bt", env!("CARGO_MANIFEST_DIR"));
+    let (code, text) = verified(&dir, &[path_of(&stripped), &other]);
+    assert_eq!((code, text.starts_with("mismatch:")), (1, true), "{text}");
+}
+
+#[test]
+fn verify_other_levels_and_kinds() {
+    let dir = scratch("verify-kinds");
+    let hello = format!("{}/tests/programs/hello.bt", env!("CARGO_MANIFEST_DIR"));
+    for flags in [&["-O0"][..], &["-O1", "--strip"], &["-O3"], &["--btb"], &["--btb", "--strip", "-O0"], &["--target", "wasm"]] {
+        let name = format!("k{}", flags.join(""));
+        let file = built(&dir, flags, &name);
+        let strip = flags.contains(&"--strip");
+        let args: Vec<&str> = if strip { vec![path_of(&file), &hello] } else { vec![path_of(&file)] };
+        let (code, text) = verified(&dir, &args);
+        assert_eq!(code, 0, "{flags:?}: {text}");
+    }
+    // A library, stripped and mirrored.
+    let demo = format!("{}/tests/library/demo.bt", env!("CARGO_MANIFEST_DIR"));
+    for flags in [&[][..], &["--mirror"]] {
+        let out = dir.join(if flags.is_empty() { "libplain.so" } else { "libmirror.so" });
+        let mut args = vec!["build", &demo, "--lib", "-o", path_of(&out)];
+        args.extend_from_slice(flags);
+        ok(run(&dir, BT, &args));
+        let given: Vec<&str> = if flags.is_empty() { vec![path_of(&out), &demo] } else { vec![path_of(&out)] };
+        let (code, text) = verified(&dir, &given);
+        assert_eq!(code, 0, "library {flags:?}: {text}");
+    }
+}
+
+#[test]
+fn verify_catches_edited_markers_and_other_versions() {
+    let dir = scratch("verify-edit");
+    let hello = format!("{}/tests/programs/hello.bt", env!("CARGO_MANIFEST_DIR"));
+    let stripped = std::fs::read(built(&dir, &["--strip"], "s")).unwrap();
+    let at = stripped.windows(12).rposition(|w| w == b"\0\xB7BACKTAPE\x02\0").unwrap() + 12;
+    // Claim to be mirrored: the rebuild then carries the source, so the bytes differ.
+    let mut lie = stripped.clone();
+    lie[at] = 1;
+    std::fs::write(dir.join("lie"), &lie).unwrap();
+    let (code, text) = verified(&dir, &[path_of(&dir.join("lie")), &hello]);
+    assert_eq!(code, 1, "{text}");
+    // Another version: a byte comparison would mean nothing.
+    let mut old = stripped.clone();
+    old[at + 1] = 9;
+    std::fs::write(dir.join("old"), &old).unwrap();
+    let (code, text) = verified(&dir, &[path_of(&dir.join("old")), &hello]);
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("built by 9."), "{text}");
+    // Garbage and 1.6-style files are not verifiable, and not a crash.
+    std::fs::write(dir.join("junk"), [7u8; 40]).unwrap();
+    let (code, text) = verified(&dir, &[path_of(&dir.join("junk"))]);
+    assert_eq!(code, 3, "{text}");
+}

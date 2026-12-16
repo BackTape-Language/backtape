@@ -26,6 +26,7 @@ mod polyglot;
 mod python;
 mod sha256;
 mod unwasm;
+mod verify;
 mod vm;
 mod wasm;
 mod x64;
@@ -116,9 +117,15 @@ const HELP: &str = "BackTape
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
   bt inspect FILE            say what a built file is: kind, target, version, -O level, mirrored or stripped
+  bt verify FILE [SOURCE]    rebuild FILE from its source (or SOURCE) and say whether it is exactly what that builds
   bt shader FILE             print the WGSL for each 'gpu each' loop
   bt --version
 ";
+
+/// The file name the compiler puts into stop messages.
+fn base_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| "main.bt".into(), |n| n.to_string_lossy().into_owned())
+}
 
 /// `-O0` to `-O3`.
 fn level_flag(arg: &str) -> Option<u8> {
@@ -168,7 +175,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
     }
     let mut module = compile::compile_module(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
-    module.data.extend(btb::embed(keep_source.then_some(source), opt::level()));
+    module.data.extend(btb::embed(keep_source.then_some(source), opt::level(), &base_name(path)));
     let arm = matches!(target, Target::MacArm | Target::LinuxArm);
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
@@ -184,7 +191,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
 fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, mirror: bool) -> Result<(Vec<u8>, String), String> {
     let (mut module, header, signatures) = compile::compile_clib(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
-    module.data.extend(btb::embed(mirror.then_some(source), opt::level()));
+    module.data.extend(btb::embed(mirror.then_some(source), opt::level(), &base_name(path)));
     if target == Target::Wasm {
         // Where a function starts is its number; the table travels beside the code.
         let numbers: Vec<usize> = (0..module.funcs.len()).collect();
@@ -251,7 +258,7 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
 /// A native program. `keep_source` tucks the source inside, for exact decompilation.
 fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> Result<Vec<u8>, String> {
     let mut module = build_module(source, path, target)?;
-    module.data.extend(btb::embed(keep_source.then_some(source), opt::level()));
+    module.data.extend(btb::embed(keep_source.then_some(source), opt::level(), &base_name(path)));
     if target == Target::Wasm {
         return wasm::write(&module, wasm::Kind::Program).map_err(|why| format!("{}: {why}", path.display()));
     }
@@ -400,7 +407,7 @@ fn build(args: &[String]) -> Result<i32, String> {
         (out.unwrap_or_else(|| default("cmd")), polyglot::script(&programs).into_bytes())
     } else if portable {
         let module = build_module(&source, &input, Target::Vm)?;
-        (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str()), opt::level()))
+        (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str()), opt::level(), &base_name(&input)))
     } else {
         let target = target.or_else(Target::host).ok_or("this computer has no native target; use --btb, or --target to build for another one")?;
         let extension = match target {
@@ -489,6 +496,33 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 None => print!("{text}"),
             }
             Ok(0)
+        }
+        "verify" => {
+            let usage = "usage: bt verify FILE [SOURCE]";
+            let path = rest.first().ok_or(usage)?;
+            let bytes = read(Path::new(path))?;
+            let given = match rest.get(1) {
+                Some(s) => Some(read_source(Path::new(s))?),
+                None => None,
+            };
+            if rest.len() > 2 {
+                return Err(usage.into());
+            }
+            let name = base_name(Path::new(path));
+            Ok(match verify::verify(&bytes, &name, given.as_deref()) {
+                verify::Verdict::Verified => {
+                    println!("verified: {path} is exactly what the source builds");
+                    0
+                }
+                verify::Verdict::Mismatch => {
+                    println!("mismatch: {path} is not what the source builds");
+                    1
+                }
+                verify::Verdict::CannotVerify(why) => {
+                    println!("cannot verify: {why}");
+                    3
+                }
+            })
         }
         "inspect" => {
             let path = rest.first().ok_or("usage: bt inspect FILE")?;
