@@ -715,35 +715,37 @@ pub fn translate(args: &[String]) -> Result<i32, String> {
     Ok(if refused.is_empty() { 0 } else { 1 })
 }
 
-/// The way without Clang: build the program with whatever C or C++ compiler there is, and
+/// The way without the cpp feature: build the program with the C or C++ compiler there is, and
 /// decompile what it made. The program is never run.
 fn through_executable(path: &Path, out: &Path, flags: &[String]) -> Result<PathBuf, String> {
     let c = path.extension().is_some_and(|e| e == "c");
     if reader(path) != Some("cpp") {
         return Err("--exe takes a C or C++ program".into());
     }
+    // What the decompiler can follow from another compiler. Elsewhere it would write a file that
+    // stops within its first few instructions.
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return Err("--exe works only on macOS on arm64: the decompiler cannot follow other systems' compiled programs; with Clang, run `bt feature add cpp` and leave --exe out".into());
+    }
     let source = path.canonicalize().map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let found = if c { ["clang", "gcc", "cl"] } else { ["clang++", "g++", "cl"] };
+    let found = if c { ["clang", "gcc"] } else { ["clang++", "g++"] };
     let compiler = found
         .into_iter()
-        .find(|name| Command::new(name).arg(if *name == "cl" { "/?" } else { "--version" }).output().is_ok())
-        .ok_or("no C or C++ compiler found: install gcc, clang or MSVC")?;
+        .find(|name| Command::new(name).arg("--version").output().is_ok())
+        .ok_or("no C or C++ compiler found: install clang or gcc")?;
     let work = Scratch::new()?;
-    let program = work.0.join(if cfg!(windows) { "program.exe" } else { "program" });
-    let mut command = Command::new(compiler);
-    command.current_dir(&work.0);
-    if compiler == "cl" {
-        command.args(["/nologo", "/O1", "/EHsc"]).args(flags.iter().map(|f| f.replacen('-', "/", 1))).arg(format!("/Fe:{}", program.display())).arg(&source);
-    } else {
-        command.arg("-O1").args(flags).arg("-o").arg(&program).arg(&source);
-        if cfg!(target_os = "linux") {
-            command.arg("-lm");
-        }
-    }
-    let built = command.output().map_err(|e| format!("cannot run {compiler}: {e}"))?;
+    let program = work.0.join("program");
+    let built = Command::new(compiler)
+        .current_dir(&work.0)
+        .arg("-O1")
+        .args(flags)
+        .arg("-o")
+        .arg(&program)
+        .arg(&source)
+        .output()
+        .map_err(|e| format!("cannot run {compiler}: {e}"))?;
     if !built.status.success() {
-        let said = [built.stdout, built.stderr].concat();
-        return Err(format!("{compiler} could not build {}:\n{}", path.display(), String::from_utf8_lossy(&said).trim()));
+        return Err(format!("{compiler} could not build {}:\n{}", path.display(), String::from_utf8_lossy(&built.stderr).trim()));
     }
     eprintln!("bt: built with {compiler} and decompiling the result (the fallback: it is not a translation of the source)");
     let bytes = std::fs::read(&program).map_err(|e| format!("cannot read what {compiler} built: {e}"))?;

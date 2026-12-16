@@ -134,7 +134,7 @@ const HELP: &str = "BackTape
       --allow-edited         (run, build, check) use bt_modules files that were changed by hand
   bt translate PATH...       turn .rs, .c, .cpp, .h files or a crate folder into BackTape
       -o DIR                 where to write them (default: here); -I DIR and -D NAME for C and C++
-      --exe                  without Clang: compile with gcc, clang or cl, then decompile
+      --exe                  macOS arm64: compile C or C++ with clang or gcc, then decompile
   (rust!, c! and cpp! blocks in a .bt file are translated as it is built)
   bt feature add|remove NAME | list | path NAME
                              optional helpers (rust, cpp), downloaded for this version and checked

@@ -110,6 +110,11 @@ fn translate_exe_compiles_then_decompiles() {
     let dir = scratch("exe");
     write(&dir, "s.c", "#include <stdio.h>\nint main(void) { long s = 0; for (int i = 0; i < 1000; i++) s += i; printf(\"%ld\\n\", s); return 0; }\n");
     let o = bt(&dir, &["translate", "--exe", "s.c", "-o", "out"]);
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        assert!(!o.status.success() && text(&o.stderr).contains("--exe works only on macOS on arm64"), "{}", text(&o.stderr));
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
     assert!(o.status.success(), "{}", text(&o.stderr));
     let o = bt(&dir, &["build", "out/s.bt", "-o", "s.exe"]);
     assert!(o.status.success(), "{}", text(&o.stderr));
