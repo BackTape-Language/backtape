@@ -1,0 +1,24 @@
+// Files are read and written a piece at a time, and closed when their 'with' block ends.
+fn count!(path: str) -> int {
+    n := 0
+    with f := open! path {
+        for line in lines!(f) { n += len(line) }
+    }
+    n
+}
+
+fn main!() {
+    with f := create! "streams.txt" {
+        for i in 0..1000 { write!(f, "line {i}\n") }
+    }
+    with f := append! "streams.txt" { write!(f, "last") }
+    print!("{count!("streams.txt")}")
+    pieces := 0
+    with f := open! "streams.txt" {
+        for c in chunks!(f, 1000) { pieces += 1 }
+    }
+    print!("{pieces}")
+    with f := open! "missing-file.txt" else { print!("no such file") } { print!("never") }
+    write!(stderr, "done\n")
+}
+main!()

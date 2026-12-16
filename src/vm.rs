@@ -157,7 +157,11 @@ impl<'a> Vm<'a> {
                     return fault("a fetched module cannot open files while it is compiled");
                 }
                 let path = self.path(arg(0))?;
-                let file = if arg(1) != 0 { File::create(path) } else { File::open(path) };
+                let file = match arg(1) {
+                    0 => File::open(path),
+                    2 => std::fs::OpenOptions::new().append(true).create(true).open(path),
+                    _ => File::create(path),
+                };
                 match file {
                     Ok(f) => {
                         let slot = self.files.iter().position(Option::is_none).unwrap_or(self.files.len());

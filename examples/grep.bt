@@ -1,0 +1,652 @@
+// grep, in BackTape: prints the lines of files (or standard input) that match a pattern.
+//
+//   bt run examples/grep.bt [-EFivnclLoqHhwx] [-m NUM] [-e PATTERN]... PATTERN [FILE...]
+//
+// Files and standard input are read a line at a time: memory use does not grow with the size of the input.
+//
+// Patterns are extended regular expressions, as in `grep -E`: . [a-z] [^0-9] [[:alpha:]] ^ $ * + ? {n,m}
+// ( ) | and \w \W \s \S \d \D. -F takes the pattern as plain text. Matching is by bytes, so `.` is one
+// byte, not one UTF-8 character. It does not look inside directories, and it does not know -r, -A/-B/-C,
+// or binary files.
+//
+// The matcher builds a state machine from the pattern and walks the line once (no backtracking), so a
+// bad pattern such as (a*)*b cannot take forever. Matches are leftmost-longest, as POSIX says.
+
+// ---- the machine ----------------------------------------------------------------------------
+// kinds: 0 byte (a = the byte)   1 any byte   2 class (a = which set)   3 split into a and b
+//        4 match                 5 start of line   6 end of line   7 nothing, go to a
+//        8 not after a word byte 9 not before a word byte
+// Bytes, any and class go on to b; the others go on to a.
+type Nfa { kind: [int], a: [int], b: [int], sets: [bool], start: int }
+
+// While parsing: the pattern's bytes, where we are, and what went wrong ("" if nothing).
+type Pat { s: [int], pos: int, n: Nfa, bad: str, fold: bool }
+
+// While matching: which states were seen at this position (by generation), and a stack.
+type Sim { mark: [int], stack: [int], gen: int }
+
+fn state(n: Nfa, k: int, a: int, b: int) -> int {
+    n.kind.push(k)
+    n.a.push(a)
+    n.b.push(b)
+    len(n.kind) - 1
+}
+
+// A piece of the machine is (where it starts, the "nothing" state its end hangs on).
+fn nothing(n: Nfa) -> (int, int) {
+    e := state(n, 7, -1, -1)
+    return e, e
+}
+
+fn leaf(n: Nfa, k: int, a: int) -> (int, int) {
+    e := state(n, 7, -1, -1)
+    s := state(n, k, a, e)
+    return s, e
+}
+
+fn check(n: Nfa, k: int) -> (int, int) {
+    e := state(n, 7, -1, -1)
+    s := state(n, k, e, -1)
+    return s, e
+}
+
+fn then(n: Nfa, f: (int, int), g: (int, int)) -> (int, int) {
+    f0, f1 := f
+    g0, g1 := g
+    n.a[f1] = g0
+    return f0, g1
+}
+
+fn star(n: Nfa, f: (int, int)) -> (int, int) {
+    f0, f1 := f
+    e := state(n, 7, -1, -1)
+    s := state(n, 3, f0, e)
+    n.a[f1] = s
+    return s, e
+}
+
+fn maybe(n: Nfa, f: (int, int)) -> (int, int) {
+    f0, f1 := f
+    e := state(n, 7, -1, -1)
+    s := state(n, 3, f0, e)
+    n.a[f1] = e
+    return s, e
+}
+
+fn either(n: Nfa, f: (int, int), g: (int, int)) -> (int, int) {
+    f0, f1 := f
+    g0, g1 := g
+    e := state(n, 7, -1, -1)
+    s := state(n, 3, f0, g0)
+    n.a[f1] = e
+    n.a[g1] = e
+    return s, e
+}
+
+fn is_word(c: int) -> bool {
+    (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+}
+
+fn lower_of(c: int) -> int { if c >= 65 and c <= 90 { c + 32 } else { c } }
+
+fn flip_case(c: int) -> int {
+    if c >= 65 and c <= 90 { return c + 32 }
+    if c >= 97 and c <= 122 { return c - 32 }
+    c
+}
+
+// Does byte c belong to the named bracket class, like [:alpha:]?
+fn named(name: str, c: int) -> int {
+    upper := c >= 65 and c <= 90
+    lower := c >= 97 and c <= 122
+    digit := c >= 48 and c <= 57
+    if name == "alpha" { return if upper or lower { 1 } else { 0 } }
+    if name == "digit" { return if digit { 1 } else { 0 } }
+    if name == "alnum" { return if upper or lower or digit { 1 } else { 0 } }
+    if name == "upper" { return if upper { 1 } else { 0 } }
+    if name == "lower" { return if lower { 1 } else { 0 } }
+    if name == "space" { return if c == 32 or (c >= 9 and c <= 13) { 1 } else { 0 } }
+    if name == "blank" { return if c == 32 or c == 9 { 1 } else { 0 } }
+    if name == "punct" { return if (c >= 33 and c <= 47) or (c >= 58 and c <= 64) or (c >= 91 and c <= 96) or (c >= 123 and c <= 126) { 1 } else { 0 } }
+    if name == "xdigit" { return if digit or (c >= 65 and c <= 70) or (c >= 97 and c <= 102) { 1 } else { 0 } }
+    if name == "print" { return if c >= 32 and c <= 126 { 1 } else { 0 } }
+    if name == "graph" { return if c >= 33 and c <= 126 { 1 } else { 0 } }
+    if name == "cntrl" { return if c < 32 or c == 127 { 1 } else { 0 } }
+    -1
+}
+
+fn new_set(n: Nfa) -> int {
+    ci := len(n.sets) / 256
+    for i in 0..256 { n.sets.push(false) }
+    ci
+}
+
+// \w \W \s \S \d \D as sets.
+fn escape_set(n: Nfa, d: int) -> int {
+    ci := new_set(n)
+    for c in 0..256 {
+        yes := false
+        if d == 119 or d == 87 { yes = is_word(c) }
+        if d == 115 or d == 83 { yes = c == 32 or (c >= 9 and c <= 13) }
+        if d == 100 or d == 68 { yes = c >= 48 and c <= 57 }
+        if d == 87 or d == 83 or d == 68 { yes = not yes }
+        n.sets[ci * 256 + c] = yes
+    }
+    ci
+}
+
+// A bracket expression; the '[' is already read.
+fn bracket(p: Pat) -> int {
+    n := p.n
+    ci := new_set(n)
+    neg := false
+    if p.pos < len(p.s) and p.s[p.pos] == 94 {
+        neg = true
+        p.pos += 1
+    }
+    first := true
+    while true {
+        if p.pos >= len(p.s) {
+            p.bad = "Unmatched [, [^, [:, [., or [="
+            return ci
+        }
+        c := p.s[p.pos]
+        if c == 93 and not first {
+            p.pos += 1
+            break
+        }
+        first = false
+        if c == 91 and p.pos + 1 < len(p.s) and p.s[p.pos + 1] == 58 {
+            j := p.pos + 2
+            while j + 1 < len(p.s) and not (p.s[j] == 58 and p.s[j + 1] == 93) { j += 1 }
+            if j + 1 >= len(p.s) {
+                p.bad = "Unmatched [, [^, [:, [., or [="
+                return ci
+            }
+            name := ""
+            for k in p.pos + 2..j { name = name + chr(p.s[k]) }
+            if named(name, 65) < 0 {
+                p.bad = "Invalid character class name"
+                return ci
+            }
+            for x in 0..256 { if named(name, x) == 1 { n.sets[ci * 256 + x] = true } }
+            p.pos = j + 2
+            continue
+        }
+        lo := c
+        p.pos += 1
+        if p.pos + 1 < len(p.s) and p.s[p.pos] == 45 and p.s[p.pos + 1] != 93 {
+            hi := p.s[p.pos + 1]
+            p.pos += 2
+            if hi < lo {
+                p.bad = "Invalid range end"
+                return ci
+            }
+            for x in lo..hi + 1 { n.sets[ci * 256 + x] = true }
+        } else {
+            n.sets[ci * 256 + lo] = true
+        }
+    }
+    // With -i a set holds both cases of everything in it, and only then is it turned around.
+    if p.fold {
+        for x in 0..256 { if n.sets[ci * 256 + x] { n.sets[ci * 256 + flip_case(x)] = true } }
+    }
+    if neg { for x in 0..256 { n.sets[ci * 256 + x] = not n.sets[ci * 256 + x] } }
+    ci
+}
+
+// What is at {: (low, high, where it ends), with high -1 for "no limit"; where = -1 if it is not a bound.
+fn bound(p: Pat) -> (int, int, int) {
+    j := p.pos + 1
+    lo := 0
+    digits := 0
+    while j < len(p.s) and p.s[j] >= 48 and p.s[j] <= 57 {
+        lo = lo * 10 + p.s[j] - 48
+        j += 1
+        digits += 1
+    }
+    if digits == 0 { return 0, 0, -1 }
+    hi := lo
+    if j < len(p.s) and p.s[j] == 44 {
+        j += 1
+        if j < len(p.s) and p.s[j] == 125 {
+            hi = -1
+        } else {
+            hi = 0
+            more := 0
+            while j < len(p.s) and p.s[j] >= 48 and p.s[j] <= 57 {
+                hi = hi * 10 + p.s[j] - 48
+                j += 1
+                more += 1
+            }
+            if more == 0 { return 0, 0, -1 }
+        }
+    }
+    if j >= len(p.s) or p.s[j] != 125 { return 0, 0, -1 }
+    if hi >= 0 and hi < lo { return 0, 0, -2 }
+    return lo, hi, j + 1
+}
+
+// One thing that can be repeated: a byte, a set, a group.
+fn atom(p: Pat) -> (int, int) {
+    n := p.n
+    c := p.s[p.pos]
+    p.pos += 1
+    if c == 40 {
+        g := alt(p)
+        if p.bad == "" and (p.pos >= len(p.s) or p.s[p.pos] != 41) { p.bad = "Unmatched ( or \\(" }
+        if p.bad == "" { p.pos += 1 }
+        return g
+    }
+    if c == 91 { return leaf(n, 2, bracket(p)) }
+    if c == 46 { return leaf(n, 1, 0) }
+    if c == 94 { return check(n, 5) }
+    if c == 36 { return check(n, 6) }
+    if c == 92 {
+        if p.pos >= len(p.s) {
+            p.bad = "Trailing backslash"
+            return nothing(n)
+        }
+        d := p.s[p.pos]
+        p.pos += 1
+        if d == 119 or d == 87 or d == 115 or d == 83 or d == 100 or d == 68 { return leaf(n, 2, escape_set(n, d)) }
+        return leaf(n, 0, d)
+    }
+    return leaf(n, 0, c)
+}
+
+// Parses the atom that starts at `at` again, for counted repeats.
+fn again(p: Pat, at: int) -> (int, int) {
+    back := p.pos
+    p.pos = at
+    g := atom(p)
+    p.pos = back
+    g
+}
+
+fn repeat(p: Pat) -> (int, int) {
+    n := p.n
+    at := p.pos
+    f := atom(p)
+    after := p.pos
+    while p.bad == "" and p.pos < len(p.s) {
+        q := p.s[p.pos]
+        if q == 42 {
+            p.pos += 1
+            f = star(n, f)
+        } else if q == 63 {
+            p.pos += 1
+            f = maybe(n, f)
+        } else if q == 43 {
+            p.pos += 1
+            f = then(n, f, star(n, again(p, at)))
+        } else if q == 123 {
+            lo, hi, end := bound(p)
+            if end == -2 {
+                p.bad = "Invalid content of \\\{\\\}"
+                break
+            }
+            if end < 0 or p.pos != after { break }
+            p.pos = end
+            g := nothing(n)
+            for k in 0..lo { g = then(n, g, again(p, at)) }
+            if hi < 0 {
+                g = then(n, g, star(n, again(p, at)))
+            } else {
+                for k in 0..hi - lo { g = then(n, g, maybe(n, again(p, at))) }
+            }
+            f = g
+        } else {
+            break
+        }
+    }
+    f
+}
+
+fn seq(p: Pat) -> (int, int) {
+    n := p.n
+    r := nothing(n)
+    while p.bad == "" and p.pos < len(p.s) {
+        c := p.s[p.pos]
+        if c == 124 or c == 41 { break }
+        r = then(n, r, repeat(p))
+    }
+    r
+}
+
+fn alt(p: Pat) -> (int, int) {
+    n := p.n
+    r := seq(p)
+    while p.bad == "" and p.pos < len(p.s) and p.s[p.pos] == 124 {
+        p.pos += 1
+        r = either(n, r, seq(p))
+    }
+    r
+}
+
+// One pattern, as a piece of machine. `fixed` means it is plain text. Sets p.bad on a mistake.
+fn parse(n: Nfa, text: str, fixed: bool, fold: bool) -> (int, int, str) {
+    p := Pat { s: [], pos: 0, n: n, bad: "", fold: fold }
+    for i in 0..len(text) { p.s.push(text[i]) }
+    if fixed {
+        r := nothing(n)
+        for c in p.s { r = then(n, r, leaf(n, 0, c)) }
+        a, b := r
+        return a, b, ""
+    }
+    f := alt(p)
+    if p.bad == "" and p.pos < len(p.s) { p.bad = "Unmatched ) or \\)" }
+    a, b := f
+    return a, b, p.bad
+}
+
+// The machine for all the patterns; `whole` for -x, `word` for -w. Gives the mistake, or "".
+fn build(n: Nfa, pats: [str], fixed: bool, whole: bool, word: bool, fold: bool) -> str {
+    all := nothing(n)
+    first := true
+    for text in pats {
+        a, b, bad := parse(n, text, fixed, fold)
+        if bad != "" { return bad }
+        if first {
+            all = (a, b)
+            first = false
+        } else {
+            all = either(n, all, (a, b))
+        }
+    }
+    if whole { all = then(n, then(n, check(n, 5), all), check(n, 6)) }
+    if word { all = then(n, then(n, check(n, 8), all), check(n, 9)) }
+    start, last := all
+    m := state(n, 4, -1, -1)
+    n.a[last] = m
+    n.start = start
+    ""
+}
+
+// ---- matching -------------------------------------------------------------------------------
+
+// Adds `s0` and everything reachable from it without reading a byte, at position i, to `list`.
+fn add(n: Nfa, m: Sim, list: [int], s0: int, i: int, text: str) {
+    m.stack.push(s0)
+    while len(m.stack) > 0 {
+        s := pop(m.stack)
+        if m.mark[s] == m.gen { continue }
+        m.mark[s] = m.gen
+        k := n.kind[s]
+        if k == 3 {
+            m.stack.push(n.a[s])
+            m.stack.push(n.b[s])
+        } else if k == 7 {
+            m.stack.push(n.a[s])
+        } else if k == 5 {
+            if i == 0 { m.stack.push(n.a[s]) }
+        } else if k == 6 {
+            if i == len(text) { m.stack.push(n.a[s]) }
+        } else if k == 8 {
+            if i == 0 or not is_word(text[i - 1]) { m.stack.push(n.a[s]) }
+        } else if k == 9 {
+            if i == len(text) or not is_word(text[i]) { m.stack.push(n.a[s]) }
+        } else {
+            list.push(s)
+        }
+    }
+}
+
+fn reads(n: Nfa, s: int, c: int, fold: bool) -> bool {
+    k := n.kind[s]
+    if k == 0 {
+        d := n.a[s]
+        return c == d or (fold and lower_of(c) == lower_of(d))
+    }
+    if k == 1 { return true }
+    if k == 2 {
+        return n.sets[n.a[s] * 256 + c]
+    }
+    false
+}
+
+fn fresh(n: Nfa) -> Sim {
+    marks: [int] := []
+    for i in 0..len(n.kind) { marks.push(0) }
+    stack: [int] := []
+    Sim { mark: marks, stack: stack, gen: 0 }
+}
+
+// The end of the longest match that starts exactly at `from`, or -1.
+fn longest(n: Nfa, m: Sim, text: str, from: int, fold: bool) -> int {
+    cur: [int] := []
+    m.gen += 1
+    add(n, m, cur, n.start, from, text)
+    best := -1
+    i := from
+    while true {
+        for s in cur { if n.kind[s] == 4 { best = i } }
+        if i >= len(text) or len(cur) == 0 { break }
+        c := text[i]
+        nxt: [int] := []
+        m.gen += 1
+        for s in cur { if reads(n, s, c, fold) { add(n, m, nxt, n.b[s], i + 1, text) } }
+        cur = nxt
+        i += 1
+    }
+    best
+}
+
+// Does the pattern match anywhere in the line? One pass, trying every start at once.
+fn found(n: Nfa, m: Sim, text: str, fold: bool) -> bool {
+    cur: [int] := []
+    m.gen += 1
+    add(n, m, cur, n.start, 0, text)
+    i := 0
+    while true {
+        for s in cur { if n.kind[s] == 4 { return true } }
+        if i >= len(text) { break }
+        c := text[i]
+        nxt: [int] := []
+        m.gen += 1
+        for s in cur { if reads(n, s, c, fold) { add(n, m, nxt, n.b[s], i + 1, text) } }
+        add(n, m, nxt, n.start, i + 1, text)
+        cur = nxt
+        i += 1
+    }
+    false
+}
+
+// ---- the program ----------------------------------------------------------------------------
+
+type Opt {
+    invert: bool, number: bool, count: bool, only: bool, quiet: bool, fold: bool,
+    listing: int, names: bool, limit: int
+}
+
+fn complain!(text: str) {
+    write!(stderr, "grep: {text}\n")
+}
+
+fn die!(text: str) {
+    complain!(text)
+    exit!(2)
+}
+
+fn usage!() {
+    write!(stderr, "Usage: grep [OPTION]... PATTERNS [FILE]...\n")
+    exit!(2)
+}
+
+// Reads one file a line at a time, prints what the options ask for, and gives how many lines were
+// selected. Only the current line is in memory, so -c, -q and -l work on files of any size.
+fn scan!(n: Nfa, o: Opt, name: str, file: File) -> int {
+    shown := 0
+    row := 0
+    prefix := if o.names { name + ":" } else { "" }
+    for line in lines!(file) {
+        row += 1
+        hit := [<
+            m := fresh(n)
+            found(n, m, line, o.fold)
+        >]
+        if hit == o.invert { continue }
+        shown += 1
+        if o.quiet { exit!(0) }
+        if o.listing == 1 { break }
+        if not o.count and o.listing == 0 {
+            if o.only {
+                [<
+                    m := fresh(n)
+                    at := 0
+                    while at <= len(line) {
+                        s := at
+                        end := -1
+                        while s <= len(line) and end < 0 {
+                            end = longest(n, m, line, s, o.fold)
+                            if end < 0 { s += 1 }
+                        }
+                        if end < 0 { break }
+                        if end > s {
+                            lead := if o.number { "{row}:" } else { "" }
+                            print! prefix + lead + slice(line, s, end)
+                            at = end
+                        } else {
+                            at = s + 1
+                        }
+                    }
+                >]
+            } else {
+                lead := if o.number { "{row}:" } else { "" }
+                print! prefix + lead + line
+            }
+        }
+        if o.limit > 0 and shown >= o.limit { break }
+    }
+    if o.count and o.listing == 0 and not o.quiet { print! prefix + str(shown) }
+    if o.listing == 1 and shown > 0 { print! name }
+    if o.listing == 2 and shown == 0 { print! name }
+    shown
+}
+
+argv := args!()
+pats: [str] := []
+rest: [str] := []
+o := Opt { invert: false, number: false, count: false, only: false, quiet: false, fold: false,
+           listing: 0, names: false, limit: 0 }
+fixed := false
+whole := false
+word := false
+force_names := 0
+have_e := false
+options_over := false
+i := 0
+while i < len(argv) {
+    a := argv[i]
+    i += 1
+    if options_over or len(a) < 2 or a[0] != 45 {
+        rest.push(a)
+        continue
+    }
+    if a == "--" {
+        options_over = true
+        continue
+    }
+    if a[1] == 45 {
+        // long options
+        if a == "--ignore-case" { o.fold = true }
+        else if a == "--invert-match" { o.invert = true }
+        else if a == "--line-number" { o.number = true }
+        else if a == "--count" { o.count = true }
+        else if a == "--files-with-matches" { o.listing = 1 }
+        else if a == "--files-without-match" { o.listing = 2 }
+        else if a == "--only-matching" { o.only = true }
+        else if a == "--quiet" or a == "--silent" { o.quiet = true }
+        else if a == "--fixed-strings" { fixed = true }
+        else if a == "--extended-regexp" { fixed = false }
+        else if a == "--with-filename" { force_names = 1 }
+        else if a == "--no-filename" { force_names = 2 }
+        else if a == "--word-regexp" { word = true }
+        else if a == "--line-regexp" { whole = true }
+        else if len(a) > 9 and slice(a, 0, 9) == "--regexp=" {
+            pats.push(slice(a, 9, len(a)))
+            have_e = true
+        } else if len(a) > 12 and slice(a, 0, 12) == "--max-count=" {
+            o.limit = int(slice(a, 12, len(a))) ?? 0
+        } else {
+            complain!("unrecognized option '{a}'")
+            usage!()
+        }
+        continue
+    }
+    j := 1
+    while j < len(a) {
+        f := slice(a, j, j + 1)
+        j += 1
+        if f == "e" or f == "m" {
+            value := slice(a, j, len(a))
+            j = len(a)
+            if value == "" {
+                if i >= len(argv) {
+                    complain!("option requires an argument -- '{f}'")
+                    usage!()
+                }
+                value = argv[i]
+                i += 1
+            }
+            if f == "e" {
+                pats.push(value)
+                have_e = true
+            } else {
+                o.limit = int(value) ?? -1
+                if o.limit < 0 { die!("{value}: invalid max count") }
+            }
+        } else if f == "i" or f == "y" { o.fold = true }
+        else if f == "v" { o.invert = true }
+        else if f == "n" { o.number = true }
+        else if f == "c" { o.count = true }
+        else if f == "l" { o.listing = 1 }
+        else if f == "L" { o.listing = 2 }
+        else if f == "o" { o.only = true }
+        else if f == "q" or f == "s" { o.quiet = f == "q" or o.quiet }
+        else if f == "F" { fixed = true }
+        else if f == "E" { fixed = false }
+        else if f == "H" { force_names = 1 }
+        else if f == "h" { force_names = 2 }
+        else if f == "w" { word = true }
+        else if f == "x" { whole = true }
+        else {
+            complain!("invalid option -- '{f}'")
+            usage!()
+        }
+    }
+}
+
+if not have_e {
+    if len(rest) == 0 { usage!() }
+    pats.push(rest[0])
+    rest = slice(rest, 1, len(rest))
+}
+// A pattern with a newline in it is several patterns.
+all: [str] := []
+for p in pats { for part in split(p, "\n") { all.push(part) } }
+if len(all) == 0 { all.push("") }
+
+n := Nfa { kind: [], a: [], b: [], sets: [], start: 0 }
+bad := build(n, all, fixed, whole, word, o.fold)
+if bad != "" { die!(bad) }
+
+o.names = if force_names == 0 { len(rest) > 1 } else { force_names == 1 }
+failed := false
+total := 0
+if len(rest) == 0 { total += scan!(n, o, "(standard input)", stdin) }
+for file in rest {
+    if file == "-" {
+        total += scan!(n, o, "(standard input)", stdin)
+        continue
+    }
+    with f := open! file else {
+        complain!("{file}: No such file or directory")
+        failed = true
+        continue
+    } {
+        total += scan!(n, o, file, f)
+    }
+}
+if failed { exit!(2) }
+if total == 0 { exit!(1) }

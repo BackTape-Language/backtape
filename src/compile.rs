@@ -155,6 +155,7 @@ pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Re
             Stmt::Break(line) | Stmt::Continue(line) | Stmt::Return(_, line) => *line,
             Stmt::Expr(e) | Stmt::While { cond: e, .. } => e.line,
             Stmt::For { body, .. } => body.first().map_or(1, |s| if let Stmt::Expr(e) = s { e.line } else { 1 }),
+            Stmt::With { line, .. } => *line,
         };
         return Err(Error::new(line, 1, "a library only defines things: move this into a function".into()));
     }
@@ -395,6 +396,13 @@ fn for_each_in_stmt(s: &mut Stmt, f: &mut Visit) -> Result<(), Error> {
         }
         Stmt::For { iter, body, .. } => {
             for_each_in_iter(iter, f)?;
+            body.iter_mut().try_for_each(|s| for_each_in_stmt(s, f))
+        }
+        Stmt::With { opener, fail, body, .. } => {
+            for_each_in_expr(opener, f)?;
+            if let Some(fail) = fail {
+                fail.iter_mut().try_for_each(|s| for_each_in_stmt(s, f))?;
+            }
             body.iter_mut().try_for_each(|s| for_each_in_stmt(s, f))
         }
         Stmt::Unpack { targets, value, .. } => {

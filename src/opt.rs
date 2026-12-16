@@ -2,13 +2,41 @@
 
 use crate::ir::*;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-/// A function this small is worth copying into its callers.
-const INLINE_INSTS: usize = 24;
-const INLINE_BLOCKS: usize = 8;
+/// A function this small is worth copying into its callers: instructions, blocks, and how many calls
+/// one function may have copied into it. `-O3` is willing to grow the program more.
+fn inline_limits() -> (usize, usize, usize) {
+    if level() >= 3 { (48, 16, 800) } else { (24, 8, 400) }
+}
+
+static LEVEL: AtomicU8 = AtomicU8::new(2);
+
+/// `-O0` to `-O3`; 2 is the default. No level changes what a program prints or when it stops.
+pub fn set_level(n: u8) {
+    LEVEL.store(n.min(3), Ordering::Relaxed);
+}
+
+pub fn level() -> u8 {
+    LEVEL.load(Ordering::Relaxed)
+}
 
 pub fn optimize(m: &mut Module) {
-    inline(m);
+    let level = level();
+    if level >= 2 {
+        inline(m);
+    }
+    if level >= 1 {
+        tidy(m);
+    }
+    if level >= 3 {
+        crate::opt3::run(m);
+        tidy(m);
+    }
+    prune(m);
+}
+
+fn tidy(m: &mut Module) {
     for f in &mut m.funcs {
         for _ in 0..3 {
             propagate(f);
@@ -17,7 +45,6 @@ pub fn optimize(m: &mut Module) {
             coalesce(f);
         }
     }
-    prune(m);
 }
 
 fn size(f: &Func) -> usize {
@@ -29,23 +56,27 @@ fn calls_self(f: &Func, id: usize) -> bool {
 }
 
 fn inline(m: &mut Module) {
+    let (max_insts, max_blocks, calls) = inline_limits();
     let small: Vec<bool> = m
         .funcs
         .iter()
         .enumerate()
         .map(|(id, f)| {
-            id != m.main && f.blocks.len() <= INLINE_BLOCKS && size(f) <= INLINE_INSTS && !calls_self(f, id)
+            id != m.main && f.blocks.len() <= max_blocks && size(f) <= max_insts && !calls_self(f, id)
         })
         .collect();
     let originals = m.funcs.clone();
     for id in 0..m.funcs.len() {
-        let mut budget = 400;
+        let mut budget = calls;
         let mut b = 0;
         while b < m.funcs[id].blocks.len() {
+            // At -O3 a call on the way to a stop is left alone: copying the failure code into every
+            // check made the hot function bigger and, measured on fib, twice as slow.
+            let cold = level() >= 3 && matches!(m.funcs[id].blocks[b].term, Term::Trap);
             let found = m.funcs[id].blocks[b]
                 .insts
                 .iter()
-                .position(|i| matches!(i, Inst::Call(_, g, _) if small[*g] && *g != id));
+                .position(|i| !cold && matches!(i, Inst::Call(_, g, _) if small[*g] && *g != id));
             let Some(at) = found.filter(|_| budget > 0) else {
                 b += 1;
                 continue;

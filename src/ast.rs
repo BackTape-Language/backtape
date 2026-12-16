@@ -14,6 +14,8 @@ pub enum Ty {
     Rec(usize),
     /// A closure: what it takes and what it gives.
     Fn(Vec<Ty>, Box<Ty>),
+    /// An open file. It lives only inside its `with` block and is a number to the runtime.
+    File,
     /// `return`, `break` and `exit!` never produce a value.
     Never,
 }
@@ -165,6 +167,8 @@ pub enum Stmt {
     Return(Option<Expr>, u32),
     /// `a, b := value` (`declare`) or `a, b = value`.
     Unpack { targets: Vec<Expr>, declare: bool, value: Expr, line: u32 },
+    /// `with f := open! path else { ... } { body }`: the file is closed when the body ends.
+    With { var: String, opener: Expr, fail: Option<Vec<Stmt>>, body: Vec<Stmt>, line: u32 },
 }
 
 #[derive(Debug, Clone)]

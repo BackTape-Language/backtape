@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 const KEYWORDS: &[&str] = &[
     "and", "or", "not", "if", "else", "while", "for", "in", "break", "continue", "return", "fn",
-    "type", "true", "false", "each", "where", "gpu", "match", "extern", "os", "export",
+    "type", "true", "false", "each", "where", "gpu", "match", "extern", "os", "export", "with",
 ];
 
 /// Deeper nesting than this is refused instead of overflowing the stack.
@@ -636,7 +636,33 @@ impl Parser {
                 return self.err("expected 'in'");
             }
             let iter = self.iter()?;
+            if let Iter::List(e) = &iter
+                && let ExprKind::Call(name, args) = &e.kind
+                && (name == "lines!" && args.len() == 1 || name == "chunks!" && args.len() == 2)
+            {
+                // A loop over a file is a `while` that takes the next piece, so that the whole
+                // file never has to be in memory.
+                if !matches!(args[0].kind, ExprKind::Var(_)) {
+                    return self.err(format!("'{name}' needs the name of an open file"));
+                }
+                let (line, col) = (e.line, e.col);
+                let (more, take) = if name == "lines!" { ("__f_more!", "__f_line!") } else { ("__f_more!", "__f_chunk!") };
+                let cond = Expr::new(ExprKind::Call(more.into(), vec![args[0].clone()]), line, col);
+                let value = Expr::new(ExprKind::Call(take.into(), args.clone()), line, col);
+                // Each trip is a rewind block, so the piece is given back before the next is read.
+                let mut once = vec![Stmt::Let { name: var, ann: None, value, line }];
+                once.extend(self.braces()?);
+                let body = vec![Stmt::Expr(Expr::new(ExprKind::Rewind(once), line, col))];
+                return Ok(Stmt::While { cond, body });
+            }
             return Ok(Stmt::For { var, iter, body: self.braces()? });
+        }
+        if self.eat_kw("with") {
+            let var = self.variable("a name for the file")?;
+            self.expect(":=")?;
+            let opener = self.expr()?;
+            let fail = if self.eat_kw("else") { Some(self.braces()?) } else { None };
+            return Ok(Stmt::With { var, opener, fail, body: self.braces()?, line });
         }
         if self.eat_kw("break") {
             return Ok(Stmt::Break(line));

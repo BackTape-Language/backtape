@@ -10,6 +10,7 @@ mod decompile;
 mod elf;
 mod git;
 mod image;
+mod inspect;
 mod ir;
 mod lex;
 mod lift;
@@ -19,12 +20,15 @@ mod modules;
 mod msl;
 mod native;
 mod opt;
+mod opt3;
 mod parse;
 mod pe;
 mod polyglot;
 mod python;
+mod same;
 mod sha256;
 mod unwasm;
+mod verify;
 mod vm;
 mod wasm;
 mod x64;
@@ -111,11 +115,28 @@ const HELP: &str = "BackTape
       --python               a Python module of the functions marked 'export fn'
       --lib [--mirror]       a C library of them, with its header; --mirror puts the source inside
   bt check FILE              report mistakes without building
+  -O0 -O1 -O2 -O3            optimisation level for run, build and check (default -O2); none changes any result
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
+  bt inspect FILE            say what a built file is: kind, target, version, -O level, mirrored or stripped
+  bt verify FILE [SOURCE]    rebuild FILE from its source (or SOURCE) and say whether it is exactly what that builds
+  bt same A B                say whether two programs are the same after normalising; never says they behave differently
   bt shader FILE             print the WGSL for each 'gpu each' loop
   bt --version
 ";
+
+/// The file name the compiler puts into stop messages.
+fn base_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| "main.bt".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// `-O0` to `-O3`.
+fn level_flag(arg: &str) -> Option<u8> {
+    match arg.strip_prefix("-O")?.as_bytes() {
+        [d @ b'0'..=b'3'] => Some(d - b'0'),
+        _ => None,
+    }
+}
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
@@ -157,9 +178,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
     }
     let mut module = compile::compile_module(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
-    if keep_source {
-        module.data.extend(btb::embed(source));
-    }
+    module.data.extend(btb::embed(keep_source.then_some(source), opt::level(), &base_name(path)));
     let arm = matches!(target, Target::MacArm | Target::LinuxArm);
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
@@ -175,9 +194,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
 fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, mirror: bool) -> Result<(Vec<u8>, String), String> {
     let (mut module, header, signatures) = compile::compile_clib(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
-    if mirror {
-        module.data.extend(btb::embed(source));
-    }
+    module.data.extend(btb::embed(mirror.then_some(source), opt::level(), &base_name(path)));
     if target == Target::Wasm {
         // Where a function starts is its number; the table travels beside the code.
         let numbers: Vec<usize> = (0..module.funcs.len()).collect();
@@ -244,9 +261,7 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
 /// A native program. `keep_source` tucks the source inside, for exact decompilation.
 fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> Result<Vec<u8>, String> {
     let mut module = build_module(source, path, target)?;
-    if keep_source {
-        module.data.extend(btb::embed(source));
-    }
+    module.data.extend(btb::embed(keep_source.then_some(source), opt::level(), &base_name(path)));
     if target == Target::Wasm {
         return wasm::write(&module, wasm::Kind::Program).map_err(|why| format!("{}: {why}", path.display()));
     }
@@ -332,7 +347,7 @@ fn run(path: &str, args: &[String], interpreted: bool) -> Result<i32, String> {
 }
 
 fn build(args: &[String]) -> Result<i32, String> {
-    let usage = "usage: bt build FILE [-o NAME] [--target T] [--btb] [--polyglot] [--strip] [--python] [--lib [--mirror]]";
+    let usage = "usage: bt build FILE [-o NAME] [--target T] [--btb] [--polyglot] [--strip] [--python] [--lib [--mirror]] [-O0..-O3]";
     let (mut input, mut out, mut target) = (None, None, None);
     let (mut portable, mut polyglot_file, mut keep, mut python_file) = (false, false, true, false);
     let (mut library, mut mirror) = (false, false);
@@ -350,6 +365,7 @@ fn build(args: &[String]) -> Result<i32, String> {
             "--lib" => library = true,
             "--mirror" => mirror = true,
             "--strip" => keep = false,
+            flag if level_flag(flag).is_some() => opt::set_level(level_flag(flag).unwrap_or(2)),
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n{usage}")),
             file if input.is_none() => input = Some(PathBuf::from(file)),
             _ => return Err(usage.into()),
@@ -394,7 +410,7 @@ fn build(args: &[String]) -> Result<i32, String> {
         (out.unwrap_or_else(|| default("cmd")), polyglot::script(&programs).into_bytes())
     } else if portable {
         let module = build_module(&source, &input, Target::Vm)?;
-        (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str())))
+        (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str()), opt::level(), &base_name(&input)))
     } else {
         let target = target.or_else(Target::host).ok_or("this computer has no native target; use --btb, or --target to build for another one")?;
         let extension = match target {
@@ -438,14 +454,26 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
     let rest = &args[1..];
     match command.as_str() {
         "run" => {
-            let interpreted = rest.first().is_some_and(|a| a == "--interpret");
-            let rest = &rest[interpreted as usize..];
+            let mut interpreted = false;
+            let mut rest = rest;
+            // Flags come before the file.
+            while let Some(flag) = rest.first() {
+                if flag == "--interpret" {
+                    interpreted = true;
+                } else if let Some(n) = level_flag(flag) {
+                    opt::set_level(n);
+                } else {
+                    break;
+                }
+                rest = &rest[1..];
+            }
             let path = rest.first().ok_or("usage: bt run FILE [ARGS...]")?;
             run(path, &rest[1..], interpreted)
         }
         "build" => build(rest),
         "check" => {
-            let path = rest.first().ok_or("usage: bt check FILE")?;
+            let rest = if rest.first().and_then(|a| level_flag(a)).is_some() { &rest[1..] } else { rest };
+            let path = rest.first().ok_or("usage: bt check [-O0..-O3] FILE")?;
             let source = read_source(Path::new(path))?;
             build_module(&source, Path::new(path), Target::Vm)?;
             Ok(0)
@@ -471,6 +499,88 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 None => print!("{text}"),
             }
             Ok(0)
+        }
+        "same" => {
+            let (Some(a), Some(b), None) = (rest.first(), rest.get(1), rest.get(2)) else {
+                return Err("usage: bt same A B".into());
+            };
+            let input = |path: &String| -> Result<same::Input, String> {
+                let bytes = read(Path::new(path))?;
+                // Anything that is not a built file but is text is source, with its imports.
+                let built = inspect::detect(&bytes).is_some() || btb::marker(&bytes).is_some();
+                if !built && std::str::from_utf8(&bytes).is_ok() {
+                    return Ok(same::Input::Source(read_source(Path::new(path))?));
+                }
+                Ok(same::Input::File(bytes, base_name(Path::new(path))))
+            };
+            let (x, y) = match input(a).and_then(|x| input(b).map(|y| (x, y))) {
+                Ok(pair) => pair,
+                Err(why) => {
+                    eprintln!("bt: {why}");
+                    return Ok(2);
+                }
+            };
+            match same::same(&x, &y) {
+                Ok(same::Outcome::Identical) => {
+                    println!("identical");
+                    Ok(0)
+                }
+                Ok(same::Outcome::CannotTell(why)) => {
+                    println!("cannot tell: {why}");
+                    Ok(1)
+                }
+                Err(why) => {
+                    eprintln!("bt: {why}");
+                    Ok(2)
+                }
+            }
+        }
+        "verify" => {
+            let usage = "usage: bt verify FILE [SOURCE]";
+            let path = rest.first().ok_or(usage)?;
+            let bytes = read(Path::new(path))?;
+            let given = match rest.get(1) {
+                Some(s) => Some(read_source(Path::new(s))?),
+                None => None,
+            };
+            if rest.len() > 2 {
+                return Err(usage.into());
+            }
+            let name = base_name(Path::new(path));
+            Ok(match verify::verify(&bytes, &name, given.as_deref()) {
+                verify::Verdict::Verified => {
+                    println!("verified: {path} is exactly what the source builds");
+                    0
+                }
+                verify::Verdict::Mismatch => {
+                    println!("mismatch: {path} is not what the source builds");
+                    1
+                }
+                verify::Verdict::CannotVerify(why) => {
+                    println!("cannot verify: {why}");
+                    3
+                }
+            })
+        }
+        "inspect" => {
+            let path = rest.first().ok_or("usage: bt inspect FILE")?;
+            let bytes = match read(Path::new(path)) {
+                Ok(b) => b,
+                Err(why) => {
+                    eprintln!("bt: {why}");
+                    return Ok(2);
+                }
+            };
+            match inspect::inspect(&bytes) {
+                Ok(report) => {
+                    print!("{report}");
+                    Ok(0)
+                }
+                Err(why) => {
+                    eprintln!("bt: {path}: {why}");
+                    Ok(2)
+                }
+            }
         }
         "shader" => shader(rest.first().ok_or("usage: bt shader FILE")?),
         "help" | "--help" | "-h" => {

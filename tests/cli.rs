@@ -32,7 +32,7 @@ fn source(name: &str) -> String {
 
 #[test]
 fn every_route_prints_the_same() {
-    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping", "math", "bools"] {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping", "math", "bools", "streams"] {
         let dir = scratch(name);
         let file = source(&format!("{name}.bt"));
         let expected = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
@@ -426,4 +426,417 @@ fn the_wrapping_pragma_survives_windows_line_endings() {
     let dir = scratch("crlf");
     std::fs::write(dir.join("w.bt"), "// bt: wrapping\r\nx := 9223372036854775807\r\nprint! x + 1\r\n").unwrap();
     assert_eq!(ok(run(&dir, BT, &["run", "w.bt"])).trim(), "-9223372036854775808");
+}
+
+#[test]
+fn builds_are_byte_identical_and_carry_a_marker() {
+    let dir = scratch("determinism");
+    let file = source("hello.bt");
+    for flags in [&[][..], &["--strip"], &["--btb"], &["--btb", "--strip"]] {
+        let mut outputs = Vec::new();
+        for n in 0..2 {
+            let out = dir.join(format!("p{n}"));
+            let out = if flags.contains(&"--btb") { out.with_extension("btb") } else { out };
+            let mut args = vec!["build", &file, "-o", out.to_str().unwrap()];
+            args.extend_from_slice(flags);
+            ok(run(&dir, BT, &args));
+            outputs.push(std::fs::read(&out).unwrap());
+        }
+        assert_eq!(outputs[0], outputs[1], "{flags:?}: two builds differ");
+    }
+    // Mirrored output decompiles to the exact source; stripped output still translates.
+    let exe = dir.join(if cfg!(windows) { "m.exe" } else { "m" });
+    let exe = exe.to_str().unwrap();
+    ok(run(&dir, BT, &["build", &file, "-o", exe]));
+    assert_eq!(ok(run(&dir, BT, &["decompile", exe])), std::fs::read_to_string(&file).unwrap());
+    ok(run(&dir, BT, &["build", &file, "--strip", "-o", exe]));
+    assert!(ok(run(&dir, BT, &["decompile", exe])).starts_with("// "));
+}
+
+fn built(dir: &Path, flags: &[&str], name: &str) -> PathBuf {
+    let out = dir.join(name);
+    let mut args = vec!["build", "tests/programs/hello.bt", "-o", out.to_str().unwrap()];
+    args.extend_from_slice(flags);
+    ok(Command::new(BT).args(&args).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap());
+    out
+}
+
+fn inspected(dir: &Path, file: &Path) -> Output {
+    run(dir, BT, &["inspect", file.to_str().unwrap()])
+}
+
+#[test]
+fn inspect_reports_mirrored_and_stripped() {
+    let dir = scratch("inspect");
+    let version = env!("CARGO_PKG_VERSION");
+    let mirrored = ok(inspected(&dir, &built(&dir, &[], "m")));
+    assert!(mirrored.contains("kind: program"), "{mirrored}");
+    assert!(mirrored.contains("source: mirrored, "), "{mirrored}");
+    assert!(mirrored.contains(&format!("built by: bt {version}")), "{mirrored}");
+    assert!(mirrored.contains("optimisation: -O2"), "{mirrored}");
+    let stripped = ok(inspected(&dir, &built(&dir, &["--strip"], "s")));
+    assert!(stripped.contains("source: stripped"), "{stripped}");
+    let btb = ok(inspected(&dir, &built(&dir, &["--btb"], "b.btb")));
+    assert!(btb.contains("kind: btb") && btb.contains("source: mirrored"), "{btb}");
+    let btb = ok(inspected(&dir, &built(&dir, &["--btb", "--strip"], "c.btb")));
+    assert!(btb.contains("source: stripped"), "{btb}");
+}
+
+#[test]
+fn inspect_old_and_foreign_files() {
+    let dir = scratch("inspect-old");
+    // A file from 1.6: the old source mark, no marker.
+    let mut old = b"some machine code".to_vec();
+    let packed = b"x";
+    old.extend_from_slice(b"\0\xB7BACKTAPE\x01\0");
+    old.extend_from_slice(&(packed.len() as u32 + 4).to_le_bytes());
+    old.extend_from_slice(&[1, 0, 0, 0, 0, b'x']);
+    std::fs::write(dir.join("old"), &old).unwrap();
+    // Not a recognised executable, but still must not panic.
+    let out = inspected(&dir, &dir.join("old"));
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(dir.join("junk"), [1u8, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+    assert_eq!(inspected(&dir, &dir.join("junk")).status.code(), Some(2));
+    assert_eq!(inspected(&dir, &dir.join("missing")).status.code(), Some(2));
+    // A real program that carries no marker: 1.6 style. Cut the marker's mark out of a build.
+    let exe = built(&dir, &["--strip"], "plain");
+    let mut bytes = std::fs::read(&exe).unwrap();
+    let at = bytes.windows(12).rposition(|w| w == b"\0\xB7BACKTAPE\x02\0").unwrap();
+    bytes[at + 10] = 9;
+    std::fs::write(dir.join("nomark"), &bytes).unwrap();
+    let out = ok(inspected(&dir, &dir.join("nomark")));
+    assert!(out.contains("no BackTape marker"), "{out}");
+}
+
+#[test]
+fn every_level_prints_the_same() {
+    for name in ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping", "math", "bools", "streams"] {
+        let dir = scratch(&format!("level-{name}"));
+        let file = source(&format!("{name}.bt"));
+        let base = run(&dir, BT, &["run", "-O2", &file]);
+        for level in ["-O0", "-O1", "-O3"] {
+            let out = run(&dir, BT, &["run", level, &file]);
+            assert_eq!(out.stdout, base.stdout, "{name} {level}: stdout");
+            assert_eq!(out.stderr, base.stderr, "{name} {level}: stderr");
+            assert_eq!(out.status.code(), base.status.code(), "{name} {level}: exit");
+        }
+    }
+}
+
+#[test]
+fn levels_change_the_size_and_bad_ones_are_refused() {
+    let dir = scratch("level-size");
+    let file = source("stress.bt");
+    let size = |level: &str| {
+        let out = dir.join(format!("s{level}.btb"));
+        ok(run(&dir, BT, &["build", level, &file, "--strip", "-o", out.to_str().unwrap()]));
+        std::fs::metadata(&out).unwrap().len()
+    };
+    // Cleanup shrinks the program; inlining at -O2 grows it again.
+    assert!(size("-O0") > size("-O1"));
+    let out = run(&dir, BT, &["build", "-O4", &file]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown option -O4"));
+    let inspected = ok(run(&dir, BT, &["inspect", dir.join("s-O0.btb").to_str().unwrap()]));
+    assert!(inspected.contains("optimisation: -O0"), "{inspected}");
+}
+
+fn verified(dir: &Path, args: &[&str]) -> (i32, String) {
+    let o = run(dir, BT, &[&["verify"], args].concat());
+    (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+fn path_of(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+#[test]
+fn verify_mirrored_and_stripped_programs() {
+    let dir = scratch("verify");
+    let hello = format!("{}/tests/programs/hello.bt", env!("CARGO_MANIFEST_DIR"));
+    let mirrored = built(&dir, &[], "m");
+    let (code, text) = verified(&dir, &[path_of(&mirrored)]);
+    assert_eq!((code, text.starts_with("verified:")), (0, true), "{text}");
+    let stripped = built(&dir, &["--strip"], "s");
+    let (code, text) = verified(&dir, &[path_of(&stripped)]);
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("stripped: no source to rebuild from"), "{text}");
+    let (code, text) = verified(&dir, &[path_of(&stripped), &hello]);
+    assert_eq!(code, 0, "{text}");
+    // A different source is a mismatch, not an error.
+    let other = format!("{}/tests/programs/bools.bt", env!("CARGO_MANIFEST_DIR"));
+    let (code, text) = verified(&dir, &[path_of(&stripped), &other]);
+    assert_eq!((code, text.starts_with("mismatch:")), (1, true), "{text}");
+}
+
+#[test]
+fn verify_other_levels_and_kinds() {
+    let dir = scratch("verify-kinds");
+    let hello = format!("{}/tests/programs/hello.bt", env!("CARGO_MANIFEST_DIR"));
+    for flags in [&["-O0"][..], &["-O1", "--strip"], &["-O3"], &["--btb"], &["--btb", "--strip", "-O0"], &["--target", "wasm"]] {
+        let name = format!("k{}", flags.join(""));
+        let file = built(&dir, flags, &name);
+        let strip = flags.contains(&"--strip");
+        let args: Vec<&str> = if strip { vec![path_of(&file), &hello] } else { vec![path_of(&file)] };
+        let (code, text) = verified(&dir, &args);
+        assert_eq!(code, 0, "{flags:?}: {text}");
+    }
+    // A library, stripped and mirrored.
+    let demo = format!("{}/tests/library/demo.bt", env!("CARGO_MANIFEST_DIR"));
+    for flags in [&[][..], &["--mirror"]] {
+        let out = dir.join(if flags.is_empty() { "libplain.so" } else { "libmirror.so" });
+        let mut args = vec!["build", &demo, "--lib", "-o", path_of(&out)];
+        args.extend_from_slice(flags);
+        ok(run(&dir, BT, &args));
+        let given: Vec<&str> = if flags.is_empty() { vec![path_of(&out), &demo] } else { vec![path_of(&out)] };
+        let (code, text) = verified(&dir, &given);
+        assert_eq!(code, 0, "library {flags:?}: {text}");
+    }
+}
+
+#[test]
+fn verify_catches_edited_markers_and_other_versions() {
+    let dir = scratch("verify-edit");
+    let hello = format!("{}/tests/programs/hello.bt", env!("CARGO_MANIFEST_DIR"));
+    let stripped = std::fs::read(built(&dir, &["--strip"], "s")).unwrap();
+    let at = stripped.windows(12).rposition(|w| w == b"\0\xB7BACKTAPE\x02\0").unwrap() + 12;
+    // Claim to be mirrored: the rebuild then carries the source, so the bytes differ.
+    let mut lie = stripped.clone();
+    lie[at] = 1;
+    std::fs::write(dir.join("lie"), &lie).unwrap();
+    let (code, text) = verified(&dir, &[path_of(&dir.join("lie")), &hello]);
+    assert_eq!(code, 1, "{text}");
+    // Another version: a byte comparison would mean nothing.
+    let mut old = stripped.clone();
+    old[at + 1] = 9;
+    std::fs::write(dir.join("old"), &old).unwrap();
+    let (code, text) = verified(&dir, &[path_of(&dir.join("old")), &hello]);
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("built by 9."), "{text}");
+    // Garbage and 1.6-style files are not verifiable, and not a crash.
+    std::fs::write(dir.join("junk"), [7u8; 40]).unwrap();
+    let (code, text) = verified(&dir, &[path_of(&dir.join("junk"))]);
+    assert_eq!(code, 3, "{text}");
+}
+
+fn same_says(dir: &Path, a: &str, b: &str) -> (i32, String) {
+    let o = run(dir, BT, &["same", a, b]);
+    (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+}
+
+const ROUTE_PROGRAMS: [&str; 20] = ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping", "math", "bools", "streams"];
+
+#[test]
+fn same_with_itself_however_it_was_built() {
+    for name in ROUTE_PROGRAMS {
+        let dir = scratch(&format!("same-{name}"));
+        std::fs::copy(programs().join(format!("{name}.bt")), dir.join("p.bt")).unwrap();
+        let build = |args: &[&str], out: &str| {
+            let mut a = vec!["build", "p.bt", "-o", out];
+            a.extend_from_slice(args);
+            ok(run(&dir, BT, &a));
+        };
+        build(&[], "mirrored");
+        build(&["-O3"], "o3");
+        build(&["-O0", "--btb"], "mirrored0.btb");
+        build(&["--btb", "--strip"], "stripped.btb");
+        build(&["-O0", "--btb", "--strip"], "stripped0.btb");
+        for other in ["mirrored", "o3", "mirrored0.btb", "stripped.btb", "stripped0.btb"] {
+            let (code, text) = same_says(&dir, "p.bt", other);
+            assert_eq!((code, text.trim()), (0, "identical"), "{name} vs {other}");
+        }
+        // A stripped native program is translated back from machine code: identical or cannot tell,
+        // and never a failure.
+        build(&["--strip"], "stripped");
+        let (code, text) = same_says(&dir, "p.bt", "stripped");
+        assert!(code == 0 || code == 1, "{name}: {text}");
+    }
+}
+
+#[test]
+fn same_says_cannot_tell_and_never_says_different() {
+    let dir = scratch("same-different");
+    std::fs::write(dir.join("a.bt"), "fn main!() {\n    x := int(args!()[0] ?? \"1\")\n    print!(\"{x + 1}\")\n}\nmain!()\n").unwrap();
+    std::fs::write(dir.join("b.bt"), "fn main!() {\n    x := int(args!()[0] ?? \"1\")\n    print!(\"{x + 2}\")\n}\nmain!()\n").unwrap();
+    std::fs::write(dir.join("c.bt"), "print!(\"one\")\n").unwrap();
+    std::fs::write(dir.join("d.bt"), "print!(\"two\")\n").unwrap();
+    for (a, b) in [("a.bt", "b.bt"), ("c.bt", "d.bt"), ("a.bt", "c.bt")] {
+        let (code, text) = same_says(&dir, a, b);
+        assert_eq!(code, 1, "{a} {b}: {text}");
+        assert!(text.starts_with("cannot tell"), "{text}");
+        assert!(!text.contains("differ") && !text.contains("different"), "{text}");
+    }
+    // Renaming a variable on the same lines changes nothing.
+    std::fs::write(dir.join("e.bt"), "fn main!() {\n    y := int(args!()[0] ?? \"1\")\n    print!(\"{y + 1}\")\n}\nmain!()\n").unwrap();
+    assert_eq!(same_says(&dir, "a.bt", "e.bt"), (0, "identical\n".into()));
+}
+
+#[test]
+fn same_refuses_what_it_cannot_read() {
+    let dir = scratch("same-bad");
+    std::fs::write(dir.join("empty"), "").unwrap();
+    std::fs::write(dir.join("junk"), [0u8, 159, 146, 150, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("ok.bt"), "print!(\"x\")\n").unwrap();
+    for bad in ["junk", "missing"] {
+        let (code, text) = same_says(&dir, "ok.bt", bad);
+        assert_eq!(code, 2, "{bad}: {text}");
+    }
+    // An empty file is an empty program, and not the same as one that prints.
+    let (code, _) = same_says(&dir, "ok.bt", "empty");
+    assert!(code == 1 || code == 2);
+}
+
+#[test]
+fn same_programs_built_for_other_targets_cannot_be_told() {
+    let dir = scratch("same-targets");
+    let file = source("hello.bt");
+    ok(run(&dir, BT, &["build", &file, "--target", "linux-x64", "-o", "l"]));
+    ok(run(&dir, BT, &["build", &file, "--target", "windows-x64", "-o", "w.exe"]));
+    let (code, text) = same_says(&dir, "l", "w.exe");
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("built for linux-x64 and windows-x64"), "{text}");
+}
+
+/// Builds `source` as a stripped .btb at each level and gives the file's bytes.
+fn btb_at(dir: &Path, source: &str, level: &str) -> Vec<u8> {
+    let src = dir.join("o3.bt");
+    std::fs::write(&src, source).unwrap();
+    let out = dir.join(format!("o3{level}.btb"));
+    ok(run(dir, BT, &["build", level, path_of(&src), "--strip", "-o", path_of(&out)]));
+    std::fs::read(out).unwrap()
+}
+
+fn prints_at(dir: &Path, source: &str, level: &str) -> (String, String) {
+    let src = dir.join("o3.bt");
+    std::fs::write(&src, source).unwrap();
+    let o = run(dir, BT, &["run", level, path_of(&src)]);
+    (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+const ARITHMETIC: &str = "fn scale(n: int) -> int { n * 7 + n / 4 + n % 8 + n * 5 }
+total := 0
+for i in -20..20 {
+    total = total + scale(i * 1000003) - 100
+}
+print!(\"{total}\")
+print!(\"{scale(-9223372036854775807 / 1000)}\")
+print!(\"{-9223372036854775807 - 1}\")
+";
+
+#[test]
+fn o3_rewrites_arithmetic_without_changing_a_result() {
+    let dir = scratch("o3-strength");
+    assert_ne!(btb_at(&dir, ARITHMETIC, "-O2"), btb_at(&dir, ARITHMETIC, "-O3"));
+    let base = prints_at(&dir, ARITHMETIC, "-O0");
+    assert!(!base.0.is_empty(), "{base:?}");
+    for level in ["-O1", "-O2", "-O3"] {
+        assert_eq!(prints_at(&dir, ARITHMETIC, level), base, "{level}");
+    }
+}
+
+#[test]
+fn o3_inlines_bigger_helpers() {
+    let dir = scratch("o3-inline");
+    // About thirty instructions: too big to copy at -O2, small enough at -O3.
+    let program = "fn mid(a: int, b: int) -> int {
+    c := a * b + a - b
+    d := c * 3 - a * 2 + b
+    e := d / 3 + c % 5
+    e * 2 + d - c + a * b - e / 7
+}
+t := 0
+for i in 1..50 {
+    t = t + mid(i, i + 1)
+}
+print!(\"{t}\")
+";
+    // Not always bigger: -O3 also removes checks and unrolls, and leaves stop paths alone. It is
+    // a different program that prints the same thing.
+    let (two, three) = (btb_at(&dir, program, "-O2"), btb_at(&dir, program, "-O3"));
+    assert_ne!(two, three);
+    assert_eq!(prints_at(&dir, program, "-O2"), prints_at(&dir, program, "-O3"));
+}
+
+#[test]
+fn o3_loop_hoisting_keeps_the_output() {
+    let dir = scratch("o3-licm");
+    let program = "fn main!() {
+    a := 7
+    b := 11
+    total := 0
+    for i in 0..30 {
+        for j in 0..i {
+            total = total + a * b + 3 + i * j
+            if j % 7 == 3 { total = total - a * b }
+        }
+        print!(\"row {i} {total}\")
+    }
+    k := 0
+    while k < 5 {
+        print!(\"k={k} {a * b - 3}\")
+        k = k + 1
+    }
+}
+main!()
+";
+    let base = prints_at(&dir, program, "-O0");
+    assert!(base.0.contains("k=4 74"), "{base:?}");
+    for level in ["-O1", "-O2", "-O3"] {
+        assert_eq!(prints_at(&dir, program, level), base, "{level}");
+    }
+}
+
+#[test]
+fn o3_range_proofs_keep_every_stop_and_every_result() {
+    let dir = scratch("o3-ranges");
+    let programs = [
+        // Bounded: none of these can overflow, so none may stop.
+        "t := 0\nfor i in 0..200 {\n    a := i & 255\n    b := i & 1023\n    t = t + a * b - (i + 1) + (a - b)\n}\nprint!(\"{t}\")\n",
+        // The counter stops the program on the eighth step, and the message names that line.
+        "x := 9223372036854775800\nfor i in 0..20 {\n    x = x + 1\n    print!(\"{i} {x}\")\n}\n",
+        "x := -9223372036854775800\nfor i in 0..20 {\n    x = x - 1\n    print!(\"{i} {x}\")\n}\n",
+        // A sum, a difference and a product of two values that can be large.
+        "a := 4611686018427387904\nb := a\nprint!(\"{a - 1 + b}\")\nprint!(\"{a + b}\")\n",
+        "a := 4611686018427387904\nfor i in 1..4 {\n    print!(\"{a * i}\")\n}\n",
+        "a := 3037000500\nprint!(\"{a * (a - 1)}\")\nprint!(\"{a * a}\")\n",
+        // A loop that reads one past the end of a list.
+        "xs := [1, 2, 3]\nt := 0\nfor i in 0..4 {\n    t = t + xs[i]\n}\nprint!(\"{t}\")\n",
+        // A loop whose bound is the smallest int: nothing runs, nothing stops.
+        "t := 0\nfor i in 0..(-9223372036854775807 - 1) {\n    t = t + i\n}\nprint!(\"{t}\")\n",
+    ];
+    for (n, program) in programs.iter().enumerate() {
+        let base = prints_at(&dir, program, "-O0");
+        for level in ["-O2", "-O3"] {
+            assert_eq!(prints_at(&dir, program, level), base, "program {n} at {level}\n{program}");
+        }
+    }
+    // The stop is still a stop, with its message, at -O3.
+    let (_, stopped) = prints_at(&dir, programs[1], "-O3");
+    assert!(stopped.contains("integer overflow"), "{stopped}");
+    let (_, bounds) = prints_at(&dir, programs[6], "-O3");
+    assert!(bounds.contains("index"), "{bounds}");
+}
+
+#[test]
+fn o3_unrolled_loops_stop_where_the_loop_would() {
+    let dir = scratch("o3-unroll");
+    let programs = [
+        // Stops on the third pass: same message, same line.
+        "x := 9223372036854775805\nfor i in 0..6 {\n    x = x + 1\n    print!(\"{i} {x}\")\n}\n",
+        "for i in 0..5 {\n    if i == 3 { continue }\n    for j in 0..3 {\n        print!(\"{i}{j}\")\n    }\n}\n",
+        "i := 0\nt := 1\nwhile i < 7 {\n    t = t * 3 + i\n    i = i + 1\n}\nprint!(\"{t} {i}\")\n",
+        "for i in 0..8 {\n    if i == 5 { break }\n    print!(\"{i}\")\n}\nprint!(\"after\")\n",
+        "xs := [1, 2, 3]\nfor i in 0..4 {\n    print!(\"{xs[i]}\")\n}\n",
+        "fn f(n: int) -> int {\n    t := 0\n    for i in 0..4 { t = t + n * i }\n    t\n}\nprint!(\"{f(3)} {f(-2)} {f(4611686018427387904)}\")\n",
+    ];
+    for (n, program) in programs.iter().enumerate() {
+        let base = prints_at(&dir, program, "-O0");
+        for level in ["-O2", "-O3"] {
+            assert_eq!(prints_at(&dir, program, level), base, "program {n} at {level}\n{program}");
+        }
+    }
+    let (_, stopped) = prints_at(&dir, programs[0], "-O3");
+    assert!(stopped.contains(":3: integer overflow"), "{stopped}");
+    // The loop really was rewritten.
+    assert_ne!(btb_at(&dir, programs[2], "-O2"), btb_at(&dir, programs[2], "-O3"));
 }

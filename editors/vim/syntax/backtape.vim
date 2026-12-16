@@ -14,17 +14,17 @@ syn region  btInterp    matchgroup=btDelimiter start="\\\@<!{" end="}" contained
 syn region  btBraces    start="{" end="}" contained transparent oneline contains=TOP,btBraces
 
 syn match   btNumber    "\<\%(0x[0-9a-fA-F_]\+\|0b[01_]\+\|\d[0-9_]*\%(\.\d[0-9_]*\)\=\%([eE][+-]\=\d\+\)\=\)\>"
-syn keyword btBoolean   true false none None
+syn keyword btBoolean   true false none None stdin stdout stderr
 
 syn keyword btDeclare   fn nextgroup=btDefined skipwhite
 syn keyword btDeclare   type enum nextgroup=btDeclared skipwhite
 syn match   btDefined   "\h\w*!\=" contained
 syn match   btDeclared  "\h\w*" contained
 syn keyword btModifier  export extern import os
-syn keyword btStatement if else while for in break continue return match each gpu where
+syn keyword btStatement if else while for in break continue return match each gpu where with
 syn keyword btWord      and or not
 syn keyword btType      int float bool str
-syn keyword btEffect    print! show! read! write! input! eof! args! exit! clock! sleep! random!
+syn keyword btEffect    print! show! read! write! open! create! append! lines! chunks! input! eof! args! exit! clock! sleep! random!
 syn keyword btBuiltin   len push pop sum min max abs sqrt floor ceil round sin cos tan asin acos atan atan2 exp log log2 log10 pow wadd wsub wmul sort split lines words join trim upper lower
 syn keyword btBuiltin   find slice repeat chr ord range copy assert get remove keys values filter
 " 'contains' is an argument of ':syn keyword', so it cannot be listed there.
