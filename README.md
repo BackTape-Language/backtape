@@ -679,8 +679,8 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   repository, or crates added with `bt add`.
 - The translators read a part of Rust, C and C++. Not translated, among others: `unsafe`, trait
   objects, threads, `async`, C pointers used as pointers, C++ exceptions, `virtual` and inheritance,
-  `union`, `goto`, `float`. `u64` and `usize` stop at 2^63. C and C++ were developed against Apple's
-  Clang; other versions may refuse things it accepts.
+  `union`, `goto`, `float`. `u64` and `usize` stop at 2^63. C and C++ are tested with the Clang on
+  GitHub's macOS, Linux and Windows machines; a much older or newer one may refuse more.
 - Module names are shared by the whole program. A fetched `util` and your own `util.bt` collide; rename
   yours.
 - `remove` from a map moves every later entry, so removing many keys from a big map is slow.
