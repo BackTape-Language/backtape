@@ -814,3 +814,27 @@ fn o3_range_proofs_keep_every_stop_and_every_result() {
     let (_, bounds) = prints_at(&dir, programs[6], "-O3");
     assert!(bounds.contains("index"), "{bounds}");
 }
+
+#[test]
+fn o3_unrolled_loops_stop_where_the_loop_would() {
+    let dir = scratch("o3-unroll");
+    let programs = [
+        // Stops on the third pass: same message, same line.
+        "x := 9223372036854775805\nfor i in 0..6 {\n    x = x + 1\n    print!(\"{i} {x}\")\n}\n",
+        "for i in 0..5 {\n    if i == 3 { continue }\n    for j in 0..3 {\n        print!(\"{i}{j}\")\n    }\n}\n",
+        "i := 0\nt := 1\nwhile i < 7 {\n    t = t * 3 + i\n    i = i + 1\n}\nprint!(\"{t} {i}\")\n",
+        "for i in 0..8 {\n    if i == 5 { break }\n    print!(\"{i}\")\n}\nprint!(\"after\")\n",
+        "xs := [1, 2, 3]\nfor i in 0..4 {\n    print!(\"{xs[i]}\")\n}\n",
+        "fn f(n: int) -> int {\n    t := 0\n    for i in 0..4 { t = t + n * i }\n    t\n}\nprint!(\"{f(3)} {f(-2)} {f(4611686018427387904)}\")\n",
+    ];
+    for (n, program) in programs.iter().enumerate() {
+        let base = prints_at(&dir, program, "-O0");
+        for level in ["-O2", "-O3"] {
+            assert_eq!(prints_at(&dir, program, level), base, "program {n} at {level}\n{program}");
+        }
+    }
+    let (_, stopped) = prints_at(&dir, programs[0], "-O3");
+    assert!(stopped.contains(":3: integer overflow"), "{stopped}");
+    // The loop really was rewritten.
+    assert_ne!(btb_at(&dir, programs[2], "-O2"), btb_at(&dir, programs[2], "-O3"));
+}

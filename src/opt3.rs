@@ -6,8 +6,9 @@ use crate::ir::*;
 pub fn run(m: &mut Module) {
     for f in &mut m.funcs {
         strength(f);
-        licm(f);
+        unroll(f);
         ranges(f);
+        licm(f);
     }
 }
 
@@ -73,6 +74,146 @@ fn reduce(next: &mut u32, out: &mut Vec<Inst>, k: BinK, d: V, a: Op, c: i64) -> 
         _ => return false,
     }
     true
+}
+
+/// Most trips a loop may have to be unrolled, and most instructions in the loop.
+const UNROLL_TRIPS: usize = 8;
+const UNROLL_INSTS: usize = 12;
+
+/// Replaces a loop that runs a known number of times by that many copies of its body in a row. The
+/// count is found by running the loop on the constants known when it starts, so a loop that
+/// depends on anything else is left alone. Every check inside stays, in every copy.
+pub fn unroll(f: &mut Func) {
+    let mut tried: Vec<usize> = Vec::new();
+    loop {
+        let (order, idom, preds) = dominators(f);
+        let loops = natural_loops(f, &order, &idom, &preds);
+        let next = loops.into_iter().find(|l| !tried.contains(&l.0));
+        let Some((header, body)) = next else { return };
+        tried.push(header);
+        let size: usize = (0..f.blocks.len()).filter(|b| body[*b]).map(|b| f.blocks[b].insts.len()).sum();
+        let outside: Vec<usize> = preds[header].iter().copied().filter(|p| !body[*p]).collect();
+        if size > UNROLL_INSTS || outside.len() != 1 {
+            continue;
+        }
+        let Some(trips) = trip_count(f, header, &body, outside[0]) else { continue };
+        copy_loop(f, header, &body, trips);
+    }
+}
+
+/// How many times the loop's test passes before it fails, by running the loop on known constants.
+fn trip_count(f: &Func, header: usize, body: &[bool], before: usize) -> Option<usize> {
+    use std::collections::HashMap;
+    let mut known: HashMap<V, i64> = HashMap::new();
+    let run = |insts: &[Inst], known: &mut HashMap<V, i64>| {
+        for inst in insts {
+            let value = |o: Op, known: &HashMap<V, i64>| match o {
+                Op::C(c) => Some(c),
+                Op::V(v) => known.get(&v).copied(),
+            };
+            let result = match *inst {
+                Inst::Mov(_, a) => value(a, known),
+                Inst::Bin(k, _, a, b) if inst.is_pure() => value(a, known).zip(value(b, known)).and_then(|(x, y)| k.eval(x, y)),
+                Inst::Un(k, _, a) => value(a, known).map(|x| k.eval(x)),
+                _ => None,
+            };
+            if let Some(d) = inst.def() {
+                match result {
+                    Some(r) => known.insert(d, r),
+                    None => known.remove(&d),
+                };
+            }
+        }
+    };
+    run(&f.blocks[before].insts, &mut known);
+    let (mut at, mut trips, mut fuel) = (header, 0usize, 400);
+    loop {
+        if fuel == 0 {
+            return None;
+        }
+        fuel -= 1;
+        run(&f.blocks[at].insts, &mut known);
+        let next = match f.blocks[at].term {
+            Term::Jmp(t) => t,
+            Term::Br(c, yes, no) => {
+                let c = match c {
+                    Op::C(c) => Some(c),
+                    Op::V(v) => known.get(&v).copied(),
+                };
+                match c {
+                    Some(c) => {
+                        let t = if c != 0 { yes } else { no };
+                        if at == header && !body[t] {
+                            return Some(trips);
+                        }
+                        t
+                    }
+                    // An unknown test is a check that either stops the program or goes on.
+                    None => {
+                        let stops = |t: usize| !body[t] && matches!(f.blocks[t].term, Term::Trap);
+                        match (stops(yes), stops(no)) {
+                            (true, false) if body[no] => no,
+                            (false, true) if body[yes] => yes,
+                            _ => return None,
+                        }
+                    }
+                }
+            }
+            _ => return None,
+        };
+        if !body[next] {
+            return None;
+        }
+        if next == header {
+            trips += 1;
+            if trips > UNROLL_TRIPS {
+                return None;
+            }
+        }
+        at = next;
+    }
+}
+
+/// `trips + 1` copies of the loop in a row: each copy's way back goes to the next copy, and the
+/// last copy's test, which the count says fails, goes out of the loop.
+fn copy_loop(f: &mut Func, header: usize, body: &[bool], trips: usize) {
+    if trips == 0 {
+        return;
+    }
+    let members: Vec<usize> = (0..f.blocks.len()).filter(|b| body[*b]).collect();
+    let base = f.blocks.len();
+    let at = |copy: usize, b: usize| base + copy * members.len() + members.iter().position(|m| *m == b).unwrap();
+    for copy in 0..=trips {
+        for &b in &members {
+            let mut block = f.blocks[b].clone();
+            block.term.each_target(&mut |t| {
+                if *t == header {
+                    *t = at((copy + 1).min(trips), header);
+                } else if body[*t] {
+                    *t = at(copy, *t);
+                }
+            });
+            if b == header {
+                if let Term::Br(c, yes, no) = f.blocks[b].term {
+                    let (stay, leave) = if body[yes] { (yes, no) } else { (no, yes) };
+                    let _ = c;
+                    block.term = Term::Jmp(if copy < trips { at(copy, stay) } else { leave });
+                }
+            }
+            f.blocks.push(block);
+        }
+    }
+    // A way back out of the last copy cannot be taken: its test left the loop.
+    let first = at(0, header);
+    for b in 0..base {
+        if !body[b] {
+            f.blocks[b].term.each_target(&mut |t| {
+                if *t == header {
+                    *t = first;
+                }
+            });
+        }
+    }
 }
 
 /// Blocks reachable from the entry, in reverse post-order, and the immediate dominator of each
@@ -159,35 +300,38 @@ pub fn licm(f: &mut Func) {
     let mut done: Vec<usize> = Vec::new();
     loop {
         let (order, idom, preds) = dominators(f);
-        // Natural loops, grouped by header, smallest first so inner loops hoist into outer ones.
-        let mut loops: Vec<(usize, Vec<bool>, usize)> = Vec::new();
-        for &u in &order {
-            for h in f.blocks[u].term.targets() {
-                if h == 0 || !dominates(&idom, h, u) {
-                    continue;
-                }
-                let mut body = vec![false; f.blocks.len()];
-                body[h] = true;
-                let mut work = vec![u];
-                while let Some(b) = work.pop() {
-                    if !std::mem::replace(&mut body[b], true) {
-                        work.extend(preds[b].iter().copied());
-                    }
-                }
-                match loops.iter_mut().find(|l| l.0 == h) {
-                    Some(l) => l.1.iter_mut().zip(&body).for_each(|(a, b)| *a |= *b),
-                    None => loops.push((h, body, 0)),
-                }
-            }
-        }
-        for l in &mut loops {
-            l.2 = l.1.iter().filter(|b| **b).count();
-        }
-        loops.sort_by_key(|l| l.2);
-        let Some((header, body, _)) = loops.into_iter().find(|l| !done.contains(&l.0)) else { return };
+        let loops = natural_loops(f, &order, &idom, &preds);
+        let Some((header, body)) = loops.into_iter().find(|l| !done.contains(&l.0)) else { return };
         done.push(header);
         hoist(f, header, &body, &order, &idom);
     }
+}
+
+/// The natural loops as (header, member blocks), smallest first so inner loops come before the
+/// loops around them. A loop is a header that dominates a block jumping back to it.
+fn natural_loops(f: &Func, order: &[usize], idom: &[usize], preds: &[Vec<usize>]) -> Vec<(usize, Vec<bool>)> {
+    let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
+    for &u in order {
+        for h in f.blocks[u].term.targets() {
+            if h == 0 || !dominates(idom, h, u) {
+                continue;
+            }
+            let mut body = vec![false; f.blocks.len()];
+            body[h] = true;
+            let mut work = vec![u];
+            while let Some(b) = work.pop() {
+                if !std::mem::replace(&mut body[b], true) {
+                    work.extend(preds[b].iter().copied());
+                }
+            }
+            match loops.iter_mut().find(|l| l.0 == h) {
+                Some(l) => l.1.iter_mut().zip(&body).for_each(|(a, b)| *a |= *b),
+                None => loops.push((h, body)),
+            }
+        }
+    }
+    loops.sort_by_key(|l| l.1.iter().filter(|b| **b).count());
+    loops
 }
 
 fn hoist(f: &mut Func, header: usize, body: &[bool], order: &[usize], idom: &[usize]) {
@@ -883,6 +1027,73 @@ mod tests {
         let mut g = checked(vec![Inst::Bin(ULt, 1, Op::C(2), Op::C(5))], 1, 0, 2);
         ranges(&mut g);
         assert!(goes_straight_on(&g));
+    }
+
+    /// Is there a way round in what the entry can reach?
+    fn has_loop(f: &Func) -> bool {
+        fn visit(f: &Func, b: usize, state: &mut Vec<u8>) -> bool {
+            match state[b] {
+                1 => return true,
+                2 => return false,
+                _ => {}
+            }
+            state[b] = 1;
+            let cyclic = f.blocks[b].term.targets().into_iter().any(|t| visit(f, t, state));
+            state[b] = 2;
+            cyclic
+        }
+        visit(f, 0, &mut vec![0; f.blocks.len()])
+    }
+
+    /// `i = 0; while i < bound { i = i + 1 }; return i`; `bound` is a constant or parameter 0.
+    fn counting(bound: Op) -> Func {
+        func(
+            1,
+            3,
+            vec![
+                block(vec![Inst::Mov(1, Op::C(0))], Term::Jmp(1)),
+                block(vec![Inst::Bin(BinK::Lt, 2, Op::V(1), bound)], Term::Br(Op::V(2), 2, 3)),
+                block(vec![Inst::Bin(BinK::Add, 1, Op::V(1), Op::C(1))], Term::Jmp(1)),
+                block(vec![], Term::Ret(Op::V(1))),
+            ],
+        )
+    }
+
+    #[test]
+    fn unrolls_small_constant_loop() {
+        let mut f = counting(Op::C(4));
+        assert!(has_loop(&f));
+        unroll(&mut f);
+        assert!(!has_loop(&f), "{:?}", f.blocks);
+        // Four trips: the increment appears four times on the way through.
+        let mut at = 0;
+        let mut adds = 0;
+        for _ in 0..40 {
+            adds += f.blocks[at].insts.iter().filter(|i| matches!(i, Inst::Bin(BinK::Add, ..))).count();
+            match f.blocks[at].term {
+                Term::Jmp(t) => at = t,
+                Term::Br(_, yes, _) => at = yes,
+                _ => break,
+            }
+        }
+        assert_eq!(adds, 4);
+    }
+
+    #[test]
+    fn leaves_unknown_and_long_trip_counts() {
+        for bound in [Op::V(0), Op::C(100), Op::C(0)] {
+            let mut f = counting(bound);
+            let before = f.blocks.len();
+            unroll(&mut f);
+            assert_eq!(f.blocks.len(), before, "{bound:?}");
+        }
+        // Exactly the most trips allowed, and one more.
+        let mut at_limit = counting(Op::C(UNROLL_TRIPS as i64));
+        unroll(&mut at_limit);
+        assert!(!has_loop(&at_limit));
+        let mut over = counting(Op::C(UNROLL_TRIPS as i64 + 1));
+        unroll(&mut over);
+        assert!(has_loop(&over));
     }
 
     #[test]
