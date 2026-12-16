@@ -70,10 +70,13 @@ fn inline(m: &mut Module) {
         let mut budget = calls;
         let mut b = 0;
         while b < m.funcs[id].blocks.len() {
+            // At -O3 a call on the way to a stop is left alone: copying the failure code into every
+            // check made the hot function bigger and, measured on fib, twice as slow.
+            let cold = level() >= 3 && matches!(m.funcs[id].blocks[b].term, Term::Trap);
             let found = m.funcs[id].blocks[b]
                 .insts
                 .iter()
-                .position(|i| matches!(i, Inst::Call(_, g, _) if small[*g] && *g != id));
+                .position(|i| !cold && matches!(i, Inst::Call(_, g, _) if small[*g] && *g != id));
             let Some(at) = found.filter(|_| budget > 0) else {
                 b += 1;
                 continue;
