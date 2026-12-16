@@ -1223,6 +1223,9 @@ pub fn peel(node: &Value) -> &Value {
     match node.kind() {
         "ParenExpr" | "ExprWithCleanups" | "MaterializeTemporaryExpr" | "CXXBindTemporaryExpr" | "ConstantExpr" => peel(node.child(0)),
         "ImplicitCastExpr" if matches!(node.get("castKind").str(), "NoOp" | "FunctionToPointerDecay" | "BuiltinFnToFnPtr" | "ArrayToPointerDecay" | "LValueToRValue") => peel(node.child(0)),
+        // A library may keep a method in a base class: MSVC's `map` has `size` in `_Tree`. A
+        // program's own classes cannot inherit, so nothing else casts to a base.
+        "ImplicitCastExpr" if matches!(node.get("castKind").str(), "UncheckedDerivedToBase" | "DerivedToBase") => peel(node.child(0)),
         _ => node,
     }
 }
@@ -1354,4 +1357,15 @@ pub fn indent(text: &str) -> String {
         depth = (depth + open).saturating_sub(close);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_on_a_base_class_names_the_object_itself() {
+        let cast = crate::json::parse(r#"{"kind":"ImplicitCastExpr","castKind":"UncheckedDerivedToBase","inner":[{"kind":"DeclRefExpr"}]}"#).unwrap();
+        assert_eq!(peel(&cast).kind(), "DeclRefExpr");
+    }
 }

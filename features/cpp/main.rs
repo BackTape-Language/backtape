@@ -84,7 +84,7 @@ fn translate(input: &str, flags: &[String]) -> Result<Result<String, Vec<Refusal
         return Err(format!("{compiler} failed on {input}"));
     }
     Ok(emit::translate(&declarations, &folder, header).map_err(|found| {
-        found.into_iter().map(|(file, line, construct)| Refusal { file: if file.is_empty() { input.to_string() } else { file }, line, construct }).collect()
+        found.into_iter().map(|(file, line, construct)| Refusal { file: if file.is_empty() { input.to_string() } else { file.trim_start_matches(r"\\?\").to_string() }, line, construct }).collect()
     }))
 }
 

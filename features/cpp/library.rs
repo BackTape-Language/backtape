@@ -375,7 +375,7 @@ impl F<'_> {
         if member.kind() != "MemberExpr" {
             return self.error("a call through a pointer to a member");
         }
-        let object = member.child(0);
+        let object = peel(member.child(0));
         let id = member.get("referencedMemberDecl").str();
         if let Some(i) = self.g.funcs.get(id).copied() {
             let object = self.value(object);
