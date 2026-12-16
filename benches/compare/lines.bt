@@ -1,0 +1,13 @@
+n := 0
+bytes := 0
+longest := 0
+hits := 0
+with f := open! "big.txt" {
+    for line in lines!(f) {
+        n += 1
+        bytes += len(line) + 1
+        if len(line) > longest { longest = len(line) }
+        if contains(line, "the") { hits += 1 }
+    }
+}
+print! "{n} {bytes} {longest} {hits}"
