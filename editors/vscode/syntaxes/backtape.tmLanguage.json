@@ -7,6 +7,7 @@
       "patterns": [
         { "include": "#comment" },
         { "include": "#string" },
+        { "match": "^(rust|c|cpp)!(?=\\s*\\{)", "name": "keyword.control.inline.backtape" },
         { "match": "\\b(0x[0-9a-fA-F_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?)\\b", "name": "constant.numeric.backtape" },
         { "match": "\\b(true|false|none|None|stdin|stdout|stderr)\\b", "name": "constant.language.backtape" },
         { "match": "\\b(fn)\\b(\\s+([A-Za-z_]\\w*!?))?", "captures": { "1": { "name": "storage.type.backtape" }, "3": { "name": "entity.name.function.backtape" } } },

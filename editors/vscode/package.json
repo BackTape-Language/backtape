@@ -2,7 +2,7 @@
   "name": "backtape",
   "displayName": "BackTape",
   "description": "Syntax highlighting for BackTape (.bt)",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "publisher": "BackTape-Language",
   "icon": "icon.png",
   "license": "BSD-3-Clause",

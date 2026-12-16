@@ -288,6 +288,19 @@ passes until a fixed point, renumbers functions, blocks and registers by first u
 encoded bytes; a stripped `.btb` built at `-O3` is `cannot tell` against its source because normalising
 at `-O2` cannot undo `-O3`'s inlining.
 
+## Other languages (1.8)
+
+Translators are separate programs (`bt-feature-rust`, `bt-feature-cpp`), downloaded per version, so
+`bt` itself stays small and needs nothing. Each translates into BackTape source rather than machine
+code: the result is read by the ordinary compiler, keeps overflow stops and `-O` levels, and can be
+decompiled and verified like any other program. The rule is that what a translator accepts behaves
+as the original did; everything else is refused with its construct, file and line.
+
+Rust is parsed by the feature itself, type-checked, monomorphised, and written out. C and C++ are
+read from the typed tree `clang -ast-dump=json` writes, streamed so that the headers cost no memory.
+Inline blocks are translated before anything else reads the file and appended behind a
+`//bt:inline` mark, so line numbers stay and the built program needs no feature.
+
 ## Python modules (v2)
 
 `bt build FILE --python` writes a CPython extension module (`NAME.abi3.so`, `NAME.pyd`): a Mach-O

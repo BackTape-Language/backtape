@@ -318,6 +318,78 @@ import "github.com/user/repo/path/shapes@v1"      // user/repo, the file path/sh
   system. Its `!` functions do what their names say when you call them, so read what you import.
 - `bt` fetches over https only and never asks for a password. `BT_CACHE` moves the cache.
 
+## Other languages
+
+`bt` can turn Rust, C and C++ source into BackTape. It reads a defined part of each language. What
+it cannot translate exactly it refuses, naming the construct, the file and the line. It never
+guesses. The two translators are optional downloads, checked against the release's `SHA256SUMS`:
+
+```sh
+bt feature add rust      # Rust, inline rust!, and bt add
+bt feature add cpp       # C and C++; needs clang on your machine
+bt feature list
+```
+
+A feature belongs to one version of `bt`; after upgrading, add it again.
+
+```sh
+bt translate main.rs                 # or lib.rs, a crate folder, .c, .cpp, .h, .hpp
+bt translate shapes.hpp -o out -I include -D NDEBUG
+```
+
+A translated program does what a debug build of the original does: overflow and out-of-range
+indexes stop it, and unsigned C arithmetic wraps.
+
+### Crates from crates.io
+
+```sh
+bt add levenshtein                   # needs cargo; --path DIR, --features a,b, NAME@VERSION
+bt update
+bt remove levenshtein
+```
+
+```
+import "levenshtein"
+print! levenshtein.levenshtein("kitten", "sitting")    // 3
+```
+
+`cargo` picks the versions and downloads them; `bt` translates the crate and everything it depends
+on into `bt_modules/`, records them in `bt.toml` and `bt.lock`, and writes nothing at all if any
+part is refused. Keep all three in version control. A translated file that was edited is refused
+unless you pass `--allow-edited`. A crate that is only a program is translated to
+`bt_modules/NAME-VERSION/main.bt` for you to `bt build`.
+
+**Expect many crates to be refused.** Of fourteen small ones tried, four were added. The usual
+reasons are a build script (`build.rs`), `unsafe`, `u128`, `impl Trait` as a return type, and
+procedural macros. A library offers its public functions; generic ones are left out, except those
+taking `impl AsRef<str>`, and so are the methods of traits.
+
+### A few lines of Rust or C inside a .bt file
+
+```
+print! double(21)
+print! square(9)
+
+rust! {
+    fn double(x: i64) -> i64 { x * 2 }
+}
+
+c! {
+    int square(int a) { return a * a; }
+}
+```
+
+`rust!`, `c!` and `cpp!` start at the left margin. Their functions, types and constants are
+translated when the file is built, so the finished program holds BackTape only: it can be
+decompiled, verified and rebuilt with no feature installed. A block cannot have a `main`, and a
+module fetched from GitHub cannot use one.
+
+### Without clang
+
+`bt translate --exe prog.c` compiles with your `clang` or `gcc` and decompiles the result. It works
+on macOS on Apple silicon only, needs a `main`, and gives the register-and-jump form described
+under **Decompiling, honestly**. The program is never run.
+
 ## Editors
 
 - **Visual Studio Code:** download `backtape.vsix` from the
@@ -348,6 +420,9 @@ bt same A B                compare two programs, sources or built files, after b
 bt decompile PROGRAM       turn an executable, .btb or bt library into BackTape (-o NAME.bt);
                            a translation goes to NAME.bt instead of the screen
 bt shader FILE             print the WGSL for each 'gpu each' loop, or why it stays on the CPU
+bt add NAME[@VERSION]      add a crates.io crate, translated (also: bt remove NAME, bt update)
+bt translate PATH...       Rust, C or C++ into BackTape (-o DIR; -I, -D for C; --exe)
+bt feature add NAME        install the rust or cpp translator (also: remove, list, path)
 ```
 
 ## Decompiling, honestly
@@ -383,7 +458,7 @@ $ bt inspect hello
 kind: program
 target: macos-arm64
 built from: hello.bt
-built by: bt 1.7.0
+built by: bt 1.8.0
 optimisation: -O2
 source: mirrored, 31 bytes inside
 note: the marker is a label; use 'bt verify' to check it
@@ -567,7 +642,8 @@ So: about twice the time of optimised C on call-heavy code, about 1.5 times on f
 on the sieve, and ahead where it can use more cores. The checks that stop integer overflow cost almost
 nothing here (`fib` went from 0.030 to 0.031 s); `sieve` got faster, 0.178 to 0.084 s, since `[bool]` is a
 byte per flag (its peak memory fell from 430 MB to 55 MB, and 22 MB when the list is built whole).
-Building a "hello" takes 3 ms (clang: 32 ms). The compiler is under 1 MB with no dependencies.
+Building a "hello" takes 3 ms (clang: 32 ms). The compiler is under 2 MB with no dependencies. Since 1.8, dividing by a
+constant uses a multiplication instead of the divide instruction.
 
 A stripped "hi" is 2 KB as WebAssembly, 1.4 KB on Linux x86-64, 1.5 KB on Linux arm64, 3 KB on Windows, 8.5 KB on Intel
 macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `benches/run.sh`.
@@ -599,7 +675,12 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   tuples, lists and enums holding values have no `==`; use `match`.
 - A `$` constant cannot be written through its own name. Another name for it can: after
   `ys := cubes`, `push(ys, 1)` changes what every function reads. `copy` it first.
-- No package registry: `import` takes files you have, or files in a public GitHub repository.
+- There is no BackTape package registry: `import` takes files you have, files in a public GitHub
+  repository, or crates added with `bt add`.
+- The translators read a part of Rust, C and C++. Not translated, among others: `unsafe`, trait
+  objects, threads, `async`, C pointers used as pointers, C++ exceptions, `virtual` and inheritance,
+  `union`, `goto`, `float`. `u64` and `usize` stop at 2^63. C and C++ were developed against Apple's
+  Clang; other versions may refuse things it accepts.
 - Module names are shared by the whole program. A fetched `util` and your own `util.bt` collide; rename
   yours.
 - `remove` from a map moves every later entry, so removing many keys from a big map is slow.
