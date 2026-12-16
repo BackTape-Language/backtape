@@ -234,3 +234,35 @@ fn fmt_g__(x: float, p: int) -> str {
     }
     sign + slice(digits, 0, x10 + 1) + "." + slice(digits, x10 + 1, n)
 }
+
+fn char_at__(s: str, i: int) -> int {
+    if i == len(s) {
+        return 0
+    }
+    (wadd(s[i], 128) & 255) - 128
+}
+
+fn set_c_char__(s: str, i: int, c: int) -> str {
+    if c == 0 {
+        assert(i >= 0 and i <= len(s), "writing past the end of a string")
+        return slice(s, 0, i)
+    }
+    assert(i >= 0 and i < len(s), "writing past the end of a string")
+    slice(s, 0, i) + chr(c & 255) + slice(s, i + 1, len(s))
+}
+
+fn put_text__(list: [int], at: int, s: str) -> int {
+    assert(at >= 0 and at + len(s) < len(list), "writing past the end of the memory")
+    for i in 0..len(s) {
+        list[at + i] = (wadd(s[i], 128) & 255) - 128
+    }
+    list[at + len(s)] = 0
+    len(s)
+}
+
+fn can_open__!(path: str) -> bool {
+    with f := open! path else {
+        return false
+    } { }
+    true
+}

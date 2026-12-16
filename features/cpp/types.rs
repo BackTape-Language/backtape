@@ -61,6 +61,19 @@ pub fn arguments(text: &str) -> Vec<&str> {
 /// `record` resolves a name the program declares.
 pub fn parse(text: &str, record: &dyn Fn(&str) -> Option<Ty>) -> Ty {
     let mut t = text.trim();
+    let unknown = || Ty::Unknown(text.to_string());
+    // Split off before any `const` is stripped: in `const char *[8]` it is about the characters.
+    if t.ends_with(']') {
+        // `int[3][4]` is three lists of four.
+        let Some(open) = t.find('[') else { return unknown() };
+        let (element, dims) = t.split_at(open);
+        let mut ty = parse(element, record);
+        for dim in dims.split(['[', ']']).filter(|d| !d.is_empty()).rev() {
+            let Ok(n) = dim.parse() else { return unknown() };
+            ty = Ty::Array(Box::new(ty), n);
+        }
+        return ty;
+    }
     // `const char *` is a string; the `const` is about the characters.
     let characters = t.strip_suffix("const").unwrap_or(t).trim_end();
     if matches!(characters, "const char *" | "const char*") {
@@ -83,18 +96,6 @@ pub fn parse(text: &str, record: &dyn Fn(&str) -> Option<Ty>) -> Ty {
     }
     if let Some(found) = record(t) {
         return found;
-    }
-    let unknown = || Ty::Unknown(text.to_string());
-    if t.ends_with(']') {
-        // `int[3][4]` is three lists of four.
-        let Some(open) = t.find('[') else { return unknown() };
-        let (element, dims) = t.split_at(open);
-        let mut ty = parse(element, record);
-        for dim in dims.split(['[', ']']).filter(|d| !d.is_empty()).rev() {
-            let Ok(n) = dim.parse() else { return unknown() };
-            ty = Ty::Array(Box::new(ty), n);
-        }
-        return ty;
     }
     if let Some(to) = t.strip_suffix('*') {
         let inner = parse(to, record);
@@ -130,6 +131,7 @@ pub fn parse(text: &str, record: &dyn Fn(&str) -> Option<Ty>) -> Ty {
         "long long" => Ty::Int(64, true),
         "unsigned long long" => Ty::Int(64, false),
         "size_t" => Ty::Int(64, false),
+        "ssize_t" | "__ssize_t" => Ty::Int(64, true),
         "double" => Ty::Float,
         "string" => Ty::Str,
         "ostream" => Ty::Stream,
@@ -147,6 +149,7 @@ mod tests {
         assert_eq!(parse("const std::vector<std::string> &", &none), Ty::List(Box::new(Ty::Str)));
         assert_eq!(parse("int[3][4]", &none), Ty::Array(Box::new(Ty::Array(Box::new(INT), 4)), 3));
         assert_eq!(parse("const char *", &none), Ty::Str);
+        assert_eq!(parse("const char *[8]", &none), Ty::Array(Box::new(Ty::Str), 8));
         assert_eq!(parse("char *", &none), Ty::Pointer(Box::new(Ty::Int(8, true))));
         assert_eq!(parse("std::map<std::string, int>", &none), Ty::Map(Box::new(Ty::Str), Box::new(INT)));
         assert_eq!(parse("float", &none), Ty::Unknown("float".into()));

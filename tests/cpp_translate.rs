@@ -41,11 +41,21 @@ fn translations_print_what_clang_builds_print() {
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "c" || e == "cpp"))
         .collect();
+    let compare = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/compare");
+    programs.extend(["fib", "mandel", "collatz", "sieve", "strings", "words", "lines"].map(|n| compare.join(format!("{n}.c"))));
+    // `getline` is POSIX, and MSVC's C library has none.
+    if cfg!(windows) {
+        programs.retain(|p| !["reading", "lines"].iter().any(|n| p.file_stem().is_some_and(|s| s == *n)));
+    }
     programs.sort();
     let mut wrong = Vec::new();
     for file in &programs {
         let name = file.file_stem().unwrap().to_str().unwrap();
         let dir = scratch(&format!("run-{name}"));
+        // What the programs that read files read: a carriage return, an empty line, no last newline.
+        let data = "alpha\r\nbeta\n\ngamma data\nthe last one";
+        std::fs::write(dir.join("data.txt"), data).unwrap();
+        std::fs::write(dir.join("big.txt"), data.repeat(3)).unwrap();
         let o = translate(&dir, file);
         if !o.status.success() {
             wrong.push(format!("{name}: {}{}", text(&o.stdout), text(&o.stderr)));
@@ -91,9 +101,9 @@ const REFUSED: [(&str, &str, &str, u32); 11] = [
     ("c", "int main(void) {\nagain:\n    goto again;\n}\n", "goto", 2),
     ("cpp", "int main() {\n    int *p = new int(3);\n    return *p;\n}\n", "new and delete", 2),
     ("cpp", "#include <thread>\nint main() {\n    std::thread t([] {});\n    t.join();\n}\n", "thread", 3),
-    ("c", "#include <stdlib.h>\nint main(void) {\n    int *p = malloc(4);\n    return 0;\n}\n", "memory managed by hand", 3),
+    ("c", "#include <stdlib.h>\nstruct N { int a; };\nint main(void) {\n    struct N *p = malloc(sizeof(struct N));\n    return 0;\n}\n", "memory managed by hand", 4),
     ("c", "int main(void) {\n    int a = 1;\n    int *p = &a;\n    return *p;\n}\n", "address", 3),
-    ("c", "int counter;\nint main(void) { return counter; }\n", "global variable that is not const", 1),
+    ("c", "int main(void) {\n    int a[3] = {0};\n    int *p = a + 1;\n    return *p;\n}\n", "pointers", 3),
     ("c", "int main(void) {\n    float f = 1.5f;\n    return (int)f;\n}\n", "float", 2),
 ];
 

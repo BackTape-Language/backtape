@@ -1,7 +1,7 @@
 //! Expressions. C and C++ copy records, vectors and maps where BackTape would share them; Clang
 //! marks each of those places in its tree, so the copies go exactly there.
 
-use crate::emit::{bare, peel, Node, Var, F};
+use crate::emit::{bare, peel, Node, Var, F, INDEXED};
 use crate::json::Value;
 use crate::types::{Ty, INT};
 
@@ -161,6 +161,9 @@ impl F<'_> {
     /// An expression as BackTape's `bool`: C asks `if (x)` of numbers, and calls `a < b` a number.
     pub fn condition(&mut self, node: &Value) -> String {
         self.at_node(node);
+        if let Some(found) = self.pointer_test(node) {
+            return found;
+        }
         match node.kind() {
             "ParenExpr" | "ExprWithCleanups" | "ConstantExpr" => self.condition(node.child(0)),
             "ImplicitCastExpr" if matches!(node.get("castKind").str(), "IntegralToBoolean" | "FloatingToBoolean") => self.condition(node.child(0)),
@@ -251,6 +254,7 @@ impl F<'_> {
             "CXXBoolLiteralExpr" => (if node.flag("value") { "true" } else { "false" }).into(),
             "DeclRefExpr" => {
                 let decl = node.get("referencedDecl");
+                self.state |= self.g.state_ids.contains(decl.id());
                 if let Some(v) = self.vars.get(decl.id()).or_else(|| self.g.globals.get(decl.id())) {
                     return v.text.clone();
                 }
@@ -263,10 +267,18 @@ impl F<'_> {
             }
             "MemberExpr" => self.member(node),
             "ArraySubscriptExpr" => {
+                let text = self.ty(node.child(0)) == Ty::Str;
                 let (base, index) = self.subscript(node);
-                format!("{base}[{}]", bare(&index))
+                // A string ends in a zero, and a `char` is signed.
+                if text { self.helper("char_at__", &[&base, &index]) } else { format!("{base}[{}]", bare(&index)) }
             }
-            "UnaryOperator" => self.unary(node),
+            "UnaryOperator" => {
+                let walked = (node.op() == "*").then(|| peel(node.child(0)).get("referencedDecl").id()).and_then(|id| self.vars.get(id));
+                match walked.and_then(|v| v.text.strip_prefix(INDEXED)) {
+                    Some(text) => text.to_string(),
+                    None => self.unary(node),
+                }
+            }
             "BinaryOperator" => self.binary(node),
             "CompoundAssignOperator" => self.compound(node),
             "ConditionalOperator" => self.conditional(node),
@@ -287,7 +299,11 @@ impl F<'_> {
             "LambdaExpr" => self.closure(node),
             "UnaryExprOrTypeTraitExpr" if node.name() == "sizeof" => {
                 let of = match node.get("argType").get("qualType").str() {
-                    "" => self.ty(node.child(0).child(0)),
+                    "" => {
+                        // The array itself, not the string it may be here.
+                        let inner = peel(node.child(0));
+                        self.g.resolve(inner.get("type").get("qualType").str())
+                    }
                     t => self.g.resolve(t),
                 };
                 match size_of(&of) {
@@ -350,7 +366,7 @@ impl F<'_> {
                 self.value(child)
             }
             "NullToPointer" => self.error("a null pointer"),
-            "BitCast" if is_allocation(child) => self.error("memory managed by hand"),
+            "BitCast" if is_allocation(child) => self.allocation(child, &to),
             other => {
                 let what = format!("a {other} conversion");
                 self.error(what)
@@ -462,6 +478,9 @@ impl F<'_> {
         match node.kind() {
             "ParenExpr" | "ImplicitCastExpr" | "ExprWithCleanups" | "MaterializeTemporaryExpr" => self.place(node.child(0)),
             "ArraySubscriptExpr" => {
+                if self.ty(node.child(0)) == Ty::Str {
+                    return self.error("changing one character of a string this way");
+                }
                 let (base, mut index) = self.subscript(node);
                 if has_effects(node.child(1)) {
                     let name = self.fresh("i");
@@ -492,6 +511,17 @@ impl F<'_> {
     /// `a = b`, returning the place written.
     pub fn assign(&mut self, target: &Value, from: &Value) -> String {
         let ty = self.ty(target);
+        let element = peel(target);
+        if element.kind() == "ArraySubscriptExpr" && self.ty(element.child(0)) == Ty::Str {
+            // Strings cannot be changed in place, so build a new one; a zero ends it.
+            let (_, index) = (element.child(0), element.child(1));
+            let at = self.value(index);
+            let c = self.value(from);
+            let s = self.place(peel(element.child(0)));
+            let set = self.helper("set_c_char__", &[&s, &at, &c]);
+            self.line(format!("{s} = {set}"));
+            return c;
+        }
         // A character of a string: strings cannot be changed in place, so build a new one.
         if let Some((string, index)) = self.string_character(target) {
             let at = self.value(index);
