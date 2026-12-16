@@ -157,6 +157,11 @@ impl Emitter {
         Self::unique(&mut self.used, base)
     }
 
+    /// A name for a variable or constant. `if i < N {` reads `N {` as a record in BackTape.
+    fn value_name(base: &str) -> String {
+        if base.starts_with(|c: char| c.is_uppercase()) { format!("k_{base}") } else { base.to_string() }
+    }
+
     fn named(&self, name: &str, depth: u32) -> Option<Ty> {
         if depth > 20 {
             return None;
@@ -422,7 +427,7 @@ impl Emitter {
                 }
             }
             let base = if node.get("scopedEnumTag").str().is_empty() { c.name().to_string() } else { format!("{}_{}", node.name(), c.name()) };
-            let name = self.global_name(&base);
+            let name = self.global_name(&Self::value_name(&base));
             self.constants.push(format!("{name} := $ {next}"));
             self.globals.insert(c.id().to_string(), Var { text: name, ty: INT });
             next = next.wrapping_add(1);
@@ -523,7 +528,7 @@ impl Emitter {
         if extra {
             self.error(node, "a global constant that has to be computed");
         }
-        let name = self.global_name(node.name());
+        let name = self.global_name(&Self::value_name(node.name()));
         let written = self.bt(&ty, &place_of(node));
         self.constants.push(format!("{name}: {written} := $ {value}"));
         self.globals.insert(node.id().to_string(), Var { text: name, ty });
@@ -574,7 +579,7 @@ impl<'a> F<'a> {
     }
 
     pub fn fresh(&mut self, base: &str) -> String {
-        Emitter::unique(&mut self.used, base)
+        Emitter::unique(&mut self.used, &Emitter::value_name(base))
     }
 
     pub fn at_node(&mut self, node: &Value) {
@@ -585,6 +590,11 @@ impl<'a> F<'a> {
     }
 
     pub fn ty(&self, node: &Value) -> Ty {
+        // `s.c_str()` is a `const value_type *` to Clang, and the string itself here.
+        let call = peel(node);
+        if call.kind() == "CXXMemberCallExpr" && call.child(0).name() == "c_str" {
+            return Ty::Str;
+        }
         self.g.ty(node)
     }
 

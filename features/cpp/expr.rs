@@ -253,6 +253,10 @@ impl F<'_> {
                 if let Some(v) = self.vars.get(decl.id()).or_else(|| self.g.globals.get(decl.id())) {
                     return v.text.clone();
                 }
+                // `std::string::npos`, the largest unsigned number.
+                if decl.name() == "npos" {
+                    return "-1".into();
+                }
                 let what = format!("the name {}", decl.name());
                 self.error(what)
             }

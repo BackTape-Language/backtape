@@ -108,7 +108,7 @@ pub fn parse(text: &str, record: &dyn Fn(&str) -> Option<Ty>) -> Ty {
         let args = arguments(rest);
         let of = |i: usize| Box::new(args.get(i).map_or_else(unknown, |a| parse(a, record)));
         return match name {
-            "vector" => Ty::List(of(0)),
+            "vector" | "initializer_list" => Ty::List(of(0)),
             "array" => args.get(1).and_then(|n| n.parse().ok()).map_or_else(unknown, |n| Ty::Array(of(0), n)),
             "map" | "unordered_map" if args.len() == 2 || args[2].starts_with("std::less") || args[2].starts_with("std::hash") => Ty::Map(of(0), of(1)),
             "basic_string" if args.first() == Some(&"char") => Ty::Str,
