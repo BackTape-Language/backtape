@@ -6,6 +6,8 @@ use crate::ir::*;
 pub fn run(m: &mut Module) {
     for f in &mut m.funcs {
         strength(f);
+        licm(f);
+        ranges(f);
     }
 }
 
@@ -73,6 +75,546 @@ fn reduce(next: &mut u32, out: &mut Vec<Inst>, k: BinK, d: V, a: Op, c: i64) -> 
     true
 }
 
+/// Blocks reachable from the entry, in reverse post-order, and the immediate dominator of each
+/// (`usize::MAX` for a block nothing reaches; the entry is its own).
+fn dominators(f: &Func) -> (Vec<usize>, Vec<usize>, Vec<Vec<usize>>) {
+    let n = f.blocks.len();
+    let mut seen = vec![false; n];
+    let mut post = Vec::new();
+    let mut stack = vec![(0usize, 0usize)];
+    seen[0] = true;
+    while let Some((b, i)) = stack.pop() {
+        let targets = f.blocks[b].term.targets();
+        if let Some(&t) = targets.get(i) {
+            stack.push((b, i + 1));
+            if !seen[t] {
+                seen[t] = true;
+                stack.push((t, 0));
+            }
+        } else {
+            post.push(b);
+        }
+    }
+    let order: Vec<usize> = post.into_iter().rev().collect();
+    let mut at = vec![usize::MAX; n];
+    for (i, &b) in order.iter().enumerate() {
+        at[b] = i;
+    }
+    let mut preds = vec![Vec::new(); n];
+    for &b in &order {
+        for t in f.blocks[b].term.targets() {
+            preds[t].push(b);
+        }
+    }
+    let mut idom = vec![usize::MAX; n];
+    idom[0] = 0;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in order.iter().skip(1) {
+            let mut new = usize::MAX;
+            for &p in &preds[b] {
+                if idom[p] == usize::MAX {
+                    continue;
+                }
+                new = if new == usize::MAX {
+                    p
+                } else {
+                    let (mut x, mut y) = (p, new);
+                    while x != y {
+                        while at[x] > at[y] {
+                            x = idom[x];
+                        }
+                        while at[y] > at[x] {
+                            y = idom[y];
+                        }
+                    }
+                    x
+                };
+            }
+            if new != idom[b] {
+                idom[b] = new;
+                changed = true;
+            }
+        }
+    }
+    (order, idom, preds)
+}
+
+fn dominates(idom: &[usize], a: usize, mut b: usize) -> bool {
+    loop {
+        if a == b {
+            return true;
+        }
+        if b == 0 || idom[b] == usize::MAX {
+            return false;
+        }
+        b = idom[b];
+    }
+}
+
+/// Moves arithmetic that gives the same value on every trip round a loop in front of it. Only
+/// pure instructions move: never a division (it can stop the program), a load, or a call.
+pub fn licm(f: &mut Func) {
+    let mut done: Vec<usize> = Vec::new();
+    loop {
+        let (order, idom, preds) = dominators(f);
+        // Natural loops, grouped by header, smallest first so inner loops hoist into outer ones.
+        let mut loops: Vec<(usize, Vec<bool>, usize)> = Vec::new();
+        for &u in &order {
+            for h in f.blocks[u].term.targets() {
+                if h == 0 || !dominates(&idom, h, u) {
+                    continue;
+                }
+                let mut body = vec![false; f.blocks.len()];
+                body[h] = true;
+                let mut work = vec![u];
+                while let Some(b) = work.pop() {
+                    if !std::mem::replace(&mut body[b], true) {
+                        work.extend(preds[b].iter().copied());
+                    }
+                }
+                match loops.iter_mut().find(|l| l.0 == h) {
+                    Some(l) => l.1.iter_mut().zip(&body).for_each(|(a, b)| *a |= *b),
+                    None => loops.push((h, body, 0)),
+                }
+            }
+        }
+        for l in &mut loops {
+            l.2 = l.1.iter().filter(|b| **b).count();
+        }
+        loops.sort_by_key(|l| l.2);
+        let Some((header, body, _)) = loops.into_iter().find(|l| !done.contains(&l.0)) else { return };
+        done.push(header);
+        hoist(f, header, &body, &order, &idom);
+    }
+}
+
+fn hoist(f: &mut Func, header: usize, body: &[bool], order: &[usize], idom: &[usize]) {
+    let n = f.nvregs as usize;
+    let mut defs = vec![0u32; n];
+    for p in 0..f.params {
+        defs[p as usize] += 1;
+    }
+    let mut in_loop = vec![false; n];
+    // Where each register is read, as (block, position); the terminator is one past the last inst.
+    let mut uses: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (b, block) in f.blocks.iter_mut().enumerate() {
+        for (i, inst) in block.insts.iter_mut().enumerate() {
+            if let Some(d) = inst.def() {
+                defs[d as usize] += 1;
+                in_loop[d as usize] |= body[b];
+            }
+            inst.each_use(&mut |op| {
+                if let Op::V(v) = op {
+                    uses[*v as usize].push((b, i));
+                }
+            });
+        }
+        let end = block.insts.len();
+        block.term.each_use(&mut |op| {
+            if let Op::V(v) = op {
+                uses[*v as usize].push((b, end));
+            }
+        });
+    }
+    let mut moved: Vec<(usize, usize)> = Vec::new();
+    let mut taken = std::collections::HashSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in order {
+            if !body[b] {
+                continue;
+            }
+            for i in 0..f.blocks[b].insts.len() {
+                if taken.contains(&(b, i)) {
+                    continue;
+                }
+                let mut inst = f.blocks[b].insts[i].clone();
+                let movable = inst.is_pure()
+                    && !matches!(&inst, Inst::Bin(BinK::SDiv | BinK::UDiv | BinK::SRem | BinK::URem, ..))
+                    && inst.def().is_some_and(|d| defs[d as usize] == 1);
+                if !movable {
+                    continue;
+                }
+                let mut steady = true;
+                inst.each_use(&mut |op| {
+                    if let Op::V(v) = op {
+                        steady &= !in_loop[*v as usize];
+                    }
+                });
+                let d = inst.def().unwrap();
+                // Every read must come after the one definition, or the first trip would see the old value.
+                let after_def = uses[d as usize].iter().all(|&(ub, up)| if ub == b { up > i } else { dominates(idom, b, ub) });
+                if steady && after_def {
+                    taken.insert((b, i));
+                    moved.push((b, i));
+                    in_loop[d as usize] = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    let pre = f.blocks.len();
+    let hoisted: Vec<Inst> = moved.iter().map(|&(b, i)| f.blocks[b].insts[i].clone()).collect();
+    for (b, block) in f.blocks.iter_mut().enumerate() {
+        let mut i = 0;
+        block.insts.retain(|_| {
+            i += 1;
+            !taken.contains(&(b, i - 1))
+        });
+        if !body[b] {
+            block.term.each_target(&mut |t| {
+                if *t == header {
+                    *t = pre;
+                }
+            });
+        }
+    }
+    f.blocks.push(Block { insts: hoisted, term: Term::Jmp(header) });
+}
+
+/// A closed range of values a register can hold.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Iv {
+    lo: i64,
+    hi: i64,
+}
+
+const TOP: Iv = Iv { lo: i64::MIN, hi: i64::MAX };
+
+impl Iv {
+    fn of(c: i64) -> Iv {
+        Iv { lo: c, hi: c }
+    }
+
+    /// From mathematical (not wrapped) bounds: anything that does not fit in an int may have wrapped.
+    fn fit(lo: i128, hi: i128) -> Iv {
+        if fits(lo, hi) { Iv { lo: lo as i64, hi: hi as i64 } } else { TOP }
+    }
+
+    /// The part of `self` inside `lo..=hi`, or `None` if nothing is left.
+    fn clamp(self, lo: i128, hi: i128) -> Option<Iv> {
+        let (l, h) = ((self.lo as i128).max(lo), (self.hi as i128).min(hi));
+        (l <= h).then_some(Iv { lo: l as i64, hi: h as i64 })
+    }
+
+    fn nonneg(self) -> bool {
+        self.lo >= 0
+    }
+}
+
+fn fits(lo: i128, hi: i128) -> bool {
+    lo >= i64::MIN as i128 && hi <= i64::MAX as i128
+}
+
+type State = Vec<Iv>;
+
+fn iv(state: &State, op: Op) -> Iv {
+    match op {
+        Op::C(c) => Iv::of(c),
+        Op::V(v) => state[v as usize],
+    }
+}
+
+fn bool_iv(yes: bool, no: bool) -> Iv {
+    match (yes, no) {
+        (true, _) => Iv::of(1),
+        (_, true) => Iv::of(0),
+        _ => Iv { lo: 0, hi: 1 },
+    }
+}
+
+fn corners(a: Iv, b: Iv) -> (i128, i128) {
+    let (al, ah, bl, bh) = (a.lo as i128, a.hi as i128, b.lo as i128, b.hi as i128);
+    let p = [al * bl, al * bh, ah * bl, ah * bh];
+    (*p.iter().min().unwrap(), *p.iter().max().unwrap())
+}
+
+/// The range of `a <k> b` for whole numbers; anything else is unknown.
+fn binary(k: BinK, a: Iv, b: Iv) -> Iv {
+    use BinK::*;
+    let single = b.lo == b.hi;
+    match k {
+        Add => Iv::fit(a.lo as i128 + b.lo as i128, a.hi as i128 + b.hi as i128),
+        Sub => Iv::fit(a.lo as i128 - b.hi as i128, a.hi as i128 - b.lo as i128),
+        Mul => {
+            let (lo, hi) = corners(a, b);
+            Iv::fit(lo, hi)
+        }
+        MulH => {
+            let (lo, hi) = corners(a, b);
+            Iv { lo: (lo >> 64) as i64, hi: (hi >> 64) as i64 }
+        }
+        And if single && b.lo >= 0 => Iv { lo: 0, hi: b.lo },
+        And if a.lo == a.hi && a.lo >= 0 => Iv { lo: 0, hi: a.lo },
+        And if a.nonneg() && b.nonneg() => Iv { lo: 0, hi: a.hi.min(b.hi) },
+        Shr if single && (1..64).contains(&b.lo) => {
+            if a.nonneg() { Iv { lo: a.lo >> b.lo, hi: a.hi >> b.lo } } else { Iv { lo: 0, hi: (u64::MAX >> b.lo) as i64 } }
+        }
+        Sar if single && (0..64).contains(&b.lo) => Iv { lo: a.lo >> b.lo, hi: a.hi >> b.lo },
+        Shl if single && (0..63).contains(&b.lo) && a.nonneg() => Iv::fit((a.lo as i128) << b.lo, (a.hi as i128) << b.lo),
+        SDiv if single && b.lo > 0 => Iv { lo: a.lo / b.lo, hi: a.hi / b.lo },
+        SRem if single && b.lo > 0 => {
+            if a.nonneg() { Iv { lo: 0, hi: a.hi.min(b.lo - 1) } } else { Iv { lo: 1 - b.lo, hi: b.lo - 1 } }
+        }
+        URem if single && b.lo > 0 => Iv { lo: 0, hi: b.lo - 1 },
+        Eq => bool_iv(a.lo == a.hi && single && a.lo == b.lo, a.hi < b.lo || b.hi < a.lo),
+        Ne => bool_iv(a.hi < b.lo || b.hi < a.lo, a.lo == a.hi && single && a.lo == b.lo),
+        Lt => bool_iv(a.hi < b.lo, a.lo >= b.hi),
+        Le => bool_iv(a.hi <= b.lo, a.lo > b.hi),
+        ULt if a.nonneg() && b.nonneg() => binary(Lt, a, b),
+        ULe if a.nonneg() && b.nonneg() => binary(Le, a, b),
+        ULt | ULe | FEq | FNe | FLt | FLe => Iv { lo: 0, hi: 1 },
+        _ => TOP,
+    }
+}
+
+fn unary(k: UnK, a: Iv) -> Iv {
+    match k {
+        UnK::Neg if a.lo > i64::MIN => Iv { lo: -a.hi, hi: -a.lo },
+        UnK::Not => Iv { lo: !a.hi, hi: !a.lo },
+        _ => TOP,
+    }
+}
+
+/// The instructions of the block so far that still say how a register got its value: an entry goes
+/// when its register or one of its inputs is written again.
+type Recent = Vec<Inst>;
+
+fn recent(seen: &Recent, v: V) -> Option<&Inst> {
+    seen.iter().find(|i| i.def() == Some(v))
+}
+
+fn recent_of(seen: &Recent, o: Op) -> Option<&Inst> {
+    match o {
+        Op::V(v) => recent(seen, v),
+        Op::C(_) => None,
+    }
+}
+
+fn pair(i: Option<&Inst>, k: BinK) -> Option<(Op, Op)> {
+    match i {
+        Some(Inst::Bin(kind, _, a, b)) if *kind == k => Some((*a, *b)),
+        _ => None,
+    }
+}
+
+/// Is this compare one of the lowering's "did it overflow" tests on arithmetic that cannot
+/// overflow? Then it always passes.
+fn cannot_overflow(k: BinK, a: Op, b: Op, seen: &Recent, state: &State) -> bool {
+    use BinK::*;
+    let range = |o: Op| iv(state, o);
+    let sum = |x: Op, y: Op| fits(range(x).lo as i128 + range(y).lo as i128, range(x).hi as i128 + range(y).hi as i128);
+    let diff = |x: Op, y: Op| fits(range(x).lo as i128 - range(y).hi as i128, range(x).hi as i128 - range(y).lo as i128);
+    match k {
+        // `r = x + c` then `x <= r` (c >= 0) or `r <= x` (c < 0); `r = x - c` the other way round.
+        Le if a != Op::C(0) => {
+            match recent_of(seen, b) {
+                Some(Inst::Bin(Add, _, y, Op::C(c))) if *y == a && *c >= 0 => return sum(a, Op::C(*c)),
+                Some(Inst::Bin(Sub, _, y, Op::C(c))) if *y == a && *c < 0 => return diff(a, Op::C(*c)),
+                _ => {}
+            }
+            match recent_of(seen, a) {
+                Some(Inst::Bin(Add, _, y, Op::C(c))) if *y == b && *c < 0 => sum(b, Op::C(*c)),
+                Some(Inst::Bin(Sub, _, y, Op::C(c))) if *y == b && *c >= 0 => diff(b, Op::C(*c)),
+                _ => false,
+            }
+        }
+        // `0 <= p & q` where p and q are the xors of a sum's inputs with its result (or, for a
+        // difference, of its inputs, and of the first input with the result).
+        Le => {
+            let Some((p, q)) = pair(recent_of(seen, b), And) else { return false };
+            let (Some(px), Some(qx)) = (pair(recent_of(seen, p), Xor), pair(recent_of(seen, q), Xor)) else { return false };
+            for ((u1, u2), (v1, v2)) in [(px, qx), (qx, px)] {
+                // sum: u = {x, r}, v = {y, r}, r = x + y
+                for (x, r) in [(u1, u2), (u2, u1)] {
+                    for (y, other) in [(v1, v2), (v2, v1)] {
+                        if other == r
+                            && let Some((l, rr)) = pair(recent_of(seen, r), Add)
+                            && ((l == x && rr == y) || (l == y && rr == x))
+                            && sum(l, rr)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                // difference: u = {x, y}, v = {x, r}, r = x - y
+                for (x, y) in [(u1, u2), (u2, u1)] {
+                    for (r, other) in [(v1, v2), (v2, v1)] {
+                        if other == x && pair(recent_of(seen, r), Sub) == Some((x, y)) && diff(x, y) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        // `mulh(x, y) == (x * y) >> 63`.
+        Eq => {
+            let (Some((x, y)), Some((r, shift))) = (pair(recent_of(seen, a), MulH), pair(recent_of(seen, b), Sar)) else { return false };
+            let (Some((x2, y2)), true) = (pair(recent_of(seen, r), Mul), shift == Op::C(63)) else { return false };
+            let (lo, hi) = corners(range(x), range(y));
+            ((x == x2 && y == y2) || (x == y2 && y == x2)) && fits(lo, hi)
+        }
+        _ => false,
+    }
+}
+
+/// Runs a block over `state`; gives what is still known about how its registers were made.
+fn step(block: &Block, state: &mut State) -> Recent {
+    let mut seen: Recent = Vec::new();
+    for inst in &block.insts {
+        let result = match *inst {
+            Inst::Mov(_, a) => iv(state, a),
+            Inst::Bin(k, _, a, b) if k.is_compare() && cannot_overflow(k, a, b, &seen, state) => Iv::of(1),
+            Inst::Bin(k, _, a, b) => binary(k, iv(state, a), iv(state, b)),
+            Inst::Un(k, _, a) => unary(k, iv(state, a)),
+            Inst::Load(_, _, _, size) if size < 8 => Iv { lo: 0, hi: (1i64 << (8 * size as u32)) - 1 },
+            _ => TOP,
+        };
+        if let Some(d) = inst.def() {
+            state[d as usize] = result;
+            seen.retain(|i| i.def() != Some(d) && !mentions(i, d));
+            if !mentions(inst, d) {
+                seen.push(inst.clone());
+            }
+        }
+    }
+    seen
+}
+
+fn mentions(inst: &Inst, v: V) -> bool {
+    let mut found = false;
+    inst.clone().each_use(&mut |op| found |= *op == Op::V(v));
+    found
+}
+
+/// What a taken (or not taken) compare tells about its two inputs, or `None` if it cannot happen.
+fn learn(k: BinK, x: Iv, y: Iv, taken: bool) -> Option<(Iv, Iv)> {
+    use BinK::*;
+    let (xl, xh, yl, yh) = (x.lo as i128, x.hi as i128, y.lo as i128, y.hi as i128);
+    let (below, above) = (i128::from(i64::MIN), i128::from(i64::MAX));
+    Some(match (k, taken) {
+        (Lt, true) => (x.clamp(below, yh - 1)?, y.clamp(xl + 1, above)?),
+        (Lt, false) => (x.clamp(yl, above)?, y.clamp(below, xh)?),
+        (Le, true) => (x.clamp(below, yh)?, y.clamp(xl, above)?),
+        (Le, false) => (x.clamp(yl + 1, above)?, y.clamp(below, xh - 1)?),
+        (Eq, true) | (Ne, false) => {
+            let both = x.clamp(yl, yh)?;
+            (both, both)
+        }
+        (ULt, true) if y.nonneg() => (x.clamp(0, yh - 1)?, y),
+        (ULe, true) if y.nonneg() => (x.clamp(0, yh)?, y),
+        _ => (x, y),
+    })
+}
+
+/// The states going to each successor; an edge that cannot be taken is left out.
+fn edges(block: &Block, seen: &Recent, state: &State) -> Vec<(usize, State)> {
+    match &block.term {
+        Term::Jmp(t) => vec![(*t, state.clone())],
+        Term::Ret(_) | Term::Trap => Vec::new(),
+        Term::Switch(_, cases, other) => cases.iter().map(|c| c.1).chain([*other]).map(|t| (t, state.clone())).collect(),
+        Term::Br(c, yes, no) => {
+            let cv = iv(state, *c);
+            let mut out = Vec::new();
+            for (taken, to) in [(true, *yes), (false, *no)] {
+                if (taken && cv.lo == 0 && cv.hi == 0) || (!taken && (cv.lo > 0 || cv.hi < 0)) {
+                    continue;
+                }
+                let mut s = state.clone();
+                if let Op::V(c) = c
+                    && let Some(Inst::Bin(k, _, a, b)) = recent(seen, *c)
+                {
+                    let Some((nx, ny)) = learn(*k, iv(state, *a), iv(state, *b), taken) else { continue };
+                    for (o, n) in [(*a, nx), (*b, ny)] {
+                        if let Op::V(v) = o {
+                            match s[v as usize].clamp(n.lo as i128, n.hi as i128) {
+                                Some(m) => s[v as usize] = m,
+                                None => {
+                                    s.clear();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if s.is_empty() {
+                        continue;
+                    }
+                }
+                out.push((to, s));
+            }
+            out
+        }
+    }
+}
+
+/// Finds branches that always go one way, from the ranges the registers can have, and makes them
+/// plain jumps. That removes the overflow checks of arithmetic that cannot overflow.
+pub fn ranges(f: &mut Func) {
+    let n = f.blocks.len();
+    let regs = f.nvregs as usize;
+    if n * regs > 2_000_000 {
+        return;
+    }
+    let mut entry: Vec<Option<State>> = vec![None; n];
+    entry[0] = Some(vec![TOP; regs]);
+    let mut changes = vec![0u32; n];
+    // Position in reverse post-order: an edge to an earlier or equal position closes a loop.
+    let mut at = vec![usize::MAX; n];
+    for (i, &b) in dominators(f).0.iter().enumerate() {
+        at[b] = i;
+    }
+    let mut work = std::collections::VecDeque::from([0usize]);
+    let mut fuel = 40 * n + 100;
+    while let Some(b) = work.pop_front() {
+        if fuel == 0 {
+            return;
+        }
+        fuel -= 1;
+        let mut state = entry[b].clone().unwrap();
+        let seen = step(&f.blocks[b], &mut state);
+        for (t, incoming) in edges(&f.blocks[b], &seen, &state) {
+            let merged = match &entry[t] {
+                None => incoming,
+                Some(old) => {
+                    // Only where a loop closes: elsewhere a branch's refinement must not be thrown away.
+                    let widen = changes[t] >= 2 && at[t] <= at[b];
+                    old.iter()
+                        .zip(&incoming)
+                        .map(|(o, i)| Iv {
+                            lo: if i.lo >= o.lo { o.lo } else if widen { i64::MIN } else { i.lo },
+                            hi: if i.hi <= o.hi { o.hi } else if widen { i64::MAX } else { i.hi },
+                        })
+                        .collect()
+                }
+            };
+            if entry[t].as_ref() != Some(&merged) {
+                entry[t] = Some(merged);
+                changes[t] += 1;
+                if !work.contains(&t) {
+                    work.push_back(t);
+                }
+            }
+        }
+    }
+    for b in 0..n {
+        let Some(mut state) = entry[b].clone() else { continue };
+        let Term::Br(_, yes, no) = f.blocks[b].term else { continue };
+        let seen = step(&f.blocks[b], &mut state);
+        let live = edges(&f.blocks[b], &seen, &state);
+        let (goes_yes, goes_no) = (live.iter().any(|e| e.0 == yes), live.iter().any(|e| e.0 == no));
+        if goes_yes != goes_no && yes != no {
+            f.blocks[b].term = Term::Jmp(if goes_yes { yes } else { no });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +666,223 @@ mod tests {
             check(BinK::SDiv, c, |x| x / c);
             check(BinK::SRem, c, |x| x % c);
         }
+    }
+
+    fn block(insts: Vec<Inst>, term: Term) -> Block {
+        Block { insts, term }
+    }
+
+    /// `i = 0; do { i = i + a * b + 3 } while i < 100; return i`, with `a` and `b` the parameters.
+    fn counting_loop(body: Vec<Inst>) -> Func {
+        let mut insts = body;
+        insts.push(Inst::Bin(BinK::Lt, 9, Op::V(2), Op::C(100)));
+        Func {
+            name: "t".into(),
+            params: 2,
+            nvregs: 10,
+            blocks: vec![
+                block(vec![Inst::Mov(2, Op::C(0))], Term::Jmp(1)),
+                block(insts, Term::Br(Op::V(9), 1, 2)),
+                block(vec![], Term::Ret(Op::V(2))),
+            ],
+        }
+    }
+
+    fn in_loop(f: &Func) -> Vec<Inst> {
+        f.blocks[1].insts.clone()
+    }
+
+    #[test]
+    fn hoists_invariant_arithmetic() {
+        let mut f = counting_loop(vec![
+            Inst::Bin(BinK::Mul, 3, Op::V(0), Op::V(1)),
+            Inst::Bin(BinK::Add, 4, Op::V(3), Op::C(3)),
+            Inst::Bin(BinK::Add, 2, Op::V(2), Op::V(4)),
+        ]);
+        licm(&mut f);
+        // Only the counter update and the compare stay; the multiply and add moved.
+        assert_eq!(in_loop(&f).len(), 2, "{:?}", f.blocks);
+        assert_eq!(f.blocks.last().unwrap().insts.len(), 2);
+        assert!(matches!(f.blocks[0].term, Term::Jmp(pre) if pre == f.blocks.len() - 1));
+        assert!(matches!(f.blocks[3].term, Term::Jmp(1)));
+        // A loop back to the header still goes to the header, not the new block.
+        assert!(matches!(f.blocks[1].term, Term::Br(_, 1, 2)));
+    }
+
+    #[test]
+    fn does_not_hoist_division_or_loads() {
+        let mut f = counting_loop(vec![
+            Inst::Bin(BinK::SDiv, 3, Op::V(0), Op::V(1)),
+            Inst::Load(4, Op::V(0), 0, 8),
+            Inst::Bin(BinK::Add, 5, Op::V(3), Op::V(4)),
+            Inst::Bin(BinK::Add, 2, Op::V(2), Op::V(5)),
+        ]);
+        licm(&mut f);
+        assert_eq!(f.blocks.len(), 3, "nothing moved, so no new block");
+        // The add of a division and a load is not safe to move either: its inputs stay in the loop.
+        assert_eq!(in_loop(&f).len(), 5);
+    }
+
+    #[test]
+    fn keeps_a_value_that_is_read_before_it_is_defined() {
+        // v3 is read at the top of the loop and defined further down: the first trip reads the old one.
+        let mut f = Func {
+            name: "t".into(),
+            params: 2,
+            nvregs: 10,
+            blocks: vec![
+                block(vec![Inst::Mov(2, Op::C(0))], Term::Jmp(1)),
+                block(vec![Inst::Bin(BinK::Add, 2, Op::V(2), Op::V(3))], Term::Jmp(2)),
+                block(
+                    vec![Inst::Bin(BinK::Mul, 3, Op::V(0), Op::V(1)), Inst::Bin(BinK::Lt, 9, Op::V(2), Op::C(100))],
+                    Term::Br(Op::V(9), 1, 3),
+                ),
+                block(vec![], Term::Ret(Op::V(2))),
+            ],
+        };
+        licm(&mut f);
+        assert_eq!(f.blocks.len(), 4, "{:?}", f.blocks);
+    }
+
+    fn func(params: u32, nvregs: u32, blocks: Vec<Block>) -> Func {
+        Func { name: "t".into(), params, nvregs, blocks }
+    }
+
+    /// One block that tests `ok` and goes to block 1 (all is well) or block 2 (the stop).
+    fn checked(insts: Vec<Inst>, ok: V, params: u32, nvregs: u32) -> Func {
+        func(
+            params,
+            nvregs,
+            vec![
+                block(insts, Term::Br(Op::V(ok), 1, 2)),
+                block(vec![], Term::Ret(Op::C(0))),
+                block(vec![], Term::Trap),
+            ],
+        )
+    }
+
+    fn goes_straight_on(f: &Func) -> bool {
+        matches!(f.blocks[0].term, Term::Jmp(1))
+    }
+
+    #[test]
+    fn drops_a_bounded_add_check() {
+        use BinK::*;
+        // i = 0; while i < 10 { r = i + 1; check; i = r }
+        let mut f = func(
+            0,
+            4,
+            vec![
+                block(vec![Inst::Mov(0, Op::C(0))], Term::Jmp(1)),
+                block(vec![Inst::Bin(Lt, 1, Op::V(0), Op::C(10))], Term::Br(Op::V(1), 2, 5)),
+                block(vec![Inst::Bin(Add, 2, Op::V(0), Op::C(1)), Inst::Bin(Le, 3, Op::V(0), Op::V(2))], Term::Br(Op::V(3), 3, 4)),
+                block(vec![Inst::Mov(0, Op::V(2))], Term::Jmp(1)),
+                block(vec![], Term::Trap),
+                block(vec![], Term::Ret(Op::C(0))),
+            ],
+        );
+        ranges(&mut f);
+        assert!(matches!(f.blocks[2].term, Term::Jmp(3)), "{:?}", f.blocks[2].term);
+        // The loop test itself still decides: it can go either way.
+        assert!(matches!(f.blocks[1].term, Term::Br(..)));
+    }
+
+    #[test]
+    fn keeps_a_check_that_can_fire() {
+        use BinK::*;
+        for add in [true, false] {
+            let kind = if add { Add } else { Sub };
+            // x is a parameter: anything. x + 1 and x - 1 can leave the range of an int.
+            let mut f = checked(
+                vec![
+                    Inst::Bin(kind, 1, Op::V(0), Op::C(1)),
+                    Inst::Bin(Le, 2, if add { Op::V(0) } else { Op::V(1) }, if add { Op::V(1) } else { Op::V(0) }),
+                ],
+                2,
+                3,
+                4,
+            );
+            ranges(&mut f);
+            assert!(matches!(f.blocks[0].term, Term::Br(..)), "add={add}");
+        }
+        // An unbounded counter in a loop: widening gives up, the check stays.
+        let mut f = func(
+            0,
+            4,
+            vec![
+                block(vec![Inst::Mov(0, Op::C(0))], Term::Jmp(1)),
+                block(vec![Inst::Bin(BinK::Add, 2, Op::V(0), Op::C(1)), Inst::Bin(BinK::Le, 3, Op::V(0), Op::V(2))], Term::Br(Op::V(3), 2, 3)),
+                block(vec![Inst::Mov(0, Op::V(2))], Term::Jmp(1)),
+                block(vec![], Term::Trap),
+            ],
+        );
+        ranges(&mut f);
+        assert!(matches!(f.blocks[1].term, Term::Br(..)));
+    }
+
+    #[test]
+    fn drops_the_general_add_and_multiply_checks_when_the_inputs_are_small() {
+        use BinK::*;
+        // a = x & 255, b = x & 1023
+        let small = |tail: Vec<Inst>, ok: V, nv: u32| {
+            let mut insts = vec![Inst::Bin(And, 1, Op::V(0), Op::C(255)), Inst::Bin(And, 2, Op::V(0), Op::C(1023))];
+            insts.extend(tail);
+            checked(insts, ok, 1, nv)
+        };
+        let add = vec![
+            Inst::Bin(Add, 3, Op::V(1), Op::V(2)),
+            Inst::Bin(Xor, 4, Op::V(1), Op::V(3)),
+            Inst::Bin(Xor, 5, Op::V(2), Op::V(3)),
+            Inst::Bin(And, 6, Op::V(4), Op::V(5)),
+            Inst::Bin(Le, 7, Op::C(0), Op::V(6)),
+        ];
+        let sub = vec![
+            Inst::Bin(Sub, 3, Op::V(1), Op::V(2)),
+            Inst::Bin(Xor, 4, Op::V(1), Op::V(2)),
+            Inst::Bin(Xor, 5, Op::V(1), Op::V(3)),
+            Inst::Bin(And, 6, Op::V(4), Op::V(5)),
+            Inst::Bin(Le, 7, Op::C(0), Op::V(6)),
+        ];
+        let mul = vec![
+            Inst::Bin(Mul, 3, Op::V(1), Op::V(2)),
+            Inst::Bin(MulH, 4, Op::V(1), Op::V(2)),
+            Inst::Bin(Sar, 5, Op::V(3), Op::C(63)),
+            Inst::Bin(Eq, 7, Op::V(4), Op::V(5)),
+        ];
+        for (name, tail) in [("add", add), ("sub", sub), ("mul", mul)] {
+            let mut f = small(tail.clone(), 7, 8);
+            ranges(&mut f);
+            assert!(goes_straight_on(&f), "{name} of small values cannot overflow");
+            // The same test on values nothing is known about stays.
+            let mut open = checked(tail.iter().cloned().map(widen_inputs).collect(), 7, 1, 9);
+            ranges(&mut open);
+            assert!(matches!(open.blocks[0].term, Term::Br(..)), "{name} on unknown values can overflow");
+        }
+    }
+
+    /// The same instruction, reading parameters 0 and 1 where the test above read the masked values.
+    fn widen_inputs(mut i: Inst) -> Inst {
+        i.each_use(&mut |op| {
+            if *op == Op::V(1) {
+                *op = Op::V(0);
+            } else if *op == Op::V(2) {
+                *op = Op::V(8);
+            }
+        });
+        i
+    }
+
+    #[test]
+    fn keeps_bounds_check_on_unproven_index() {
+        use BinK::*;
+        // idx is a parameter and the length is read from memory: nothing is known about either.
+        let mut f = checked(vec![Inst::Load(2, Op::V(1), 0, 8), Inst::Bin(ULt, 3, Op::V(0), Op::V(2))], 3, 2, 4);
+        ranges(&mut f);
+        assert!(matches!(f.blocks[0].term, Term::Br(..)));
+        // A constant index into a constant length is known.
+        let mut g = checked(vec![Inst::Bin(ULt, 1, Op::C(2), Op::C(5))], 1, 0, 2);
+        ranges(&mut g);
+        assert!(goes_straight_on(&g));
     }
 
     #[test]

@@ -754,3 +754,63 @@ print!(\"{t}\")
     assert!(three.len() > two.len(), "{} vs {}", two.len(), three.len());
     assert_eq!(prints_at(&dir, program, "-O2"), prints_at(&dir, program, "-O3"));
 }
+
+#[test]
+fn o3_loop_hoisting_keeps_the_output() {
+    let dir = scratch("o3-licm");
+    let program = "fn main!() {
+    a := 7
+    b := 11
+    total := 0
+    for i in 0..30 {
+        for j in 0..i {
+            total = total + a * b + 3 + i * j
+            if j % 7 == 3 { total = total - a * b }
+        }
+        print!(\"row {i} {total}\")
+    }
+    k := 0
+    while k < 5 {
+        print!(\"k={k} {a * b - 3}\")
+        k = k + 1
+    }
+}
+main!()
+";
+    let base = prints_at(&dir, program, "-O0");
+    assert!(base.0.contains("k=4 74"), "{base:?}");
+    for level in ["-O1", "-O2", "-O3"] {
+        assert_eq!(prints_at(&dir, program, level), base, "{level}");
+    }
+}
+
+#[test]
+fn o3_range_proofs_keep_every_stop_and_every_result() {
+    let dir = scratch("o3-ranges");
+    let programs = [
+        // Bounded: none of these can overflow, so none may stop.
+        "t := 0\nfor i in 0..200 {\n    a := i & 255\n    b := i & 1023\n    t = t + a * b - (i + 1) + (a - b)\n}\nprint!(\"{t}\")\n",
+        // The counter stops the program on the eighth step, and the message names that line.
+        "x := 9223372036854775800\nfor i in 0..20 {\n    x = x + 1\n    print!(\"{i} {x}\")\n}\n",
+        "x := -9223372036854775800\nfor i in 0..20 {\n    x = x - 1\n    print!(\"{i} {x}\")\n}\n",
+        // A sum, a difference and a product of two values that can be large.
+        "a := 4611686018427387904\nb := a\nprint!(\"{a - 1 + b}\")\nprint!(\"{a + b}\")\n",
+        "a := 4611686018427387904\nfor i in 1..4 {\n    print!(\"{a * i}\")\n}\n",
+        "a := 3037000500\nprint!(\"{a * (a - 1)}\")\nprint!(\"{a * a}\")\n",
+        // A loop that reads one past the end of a list.
+        "xs := [1, 2, 3]\nt := 0\nfor i in 0..4 {\n    t = t + xs[i]\n}\nprint!(\"{t}\")\n",
+        // A loop whose bound is the smallest int: nothing runs, nothing stops.
+        "t := 0\nfor i in 0..(-9223372036854775807 - 1) {\n    t = t + i\n}\nprint!(\"{t}\")\n",
+    ];
+    for (n, program) in programs.iter().enumerate() {
+        let base = prints_at(&dir, program, "-O0");
+        for level in ["-O2", "-O3"] {
+            assert_eq!(prints_at(&dir, program, level), base, "program {n} at {level}\n{program}");
+        }
+    }
+    // The stop is still a stop, with its message, at -O3.
+    let (_, stopped) = prints_at(&dir, programs[1], "-O3");
+    assert!(stopped.contains("integer overflow"), "{stopped}");
+    let (_, bounds) = prints_at(&dir, programs[6], "-O3");
+    assert!(bounds.contains("index"), "{bounds}");
+}
