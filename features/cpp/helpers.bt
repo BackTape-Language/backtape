@@ -1,0 +1,236 @@
+fn fit_i32__(x: int) -> int {
+    assert(x >= -2147483648 and x <= 2147483647, "integer overflow")
+    x
+}
+
+fn fit_i16__(x: int) -> int {
+    assert(x >= -32768 and x <= 32767, "integer overflow")
+    x
+}
+
+fn fit_i8__(x: int) -> int {
+    assert(x >= -128 and x <= 127, "integer overflow")
+    x
+}
+
+fn fit_u32__(x: int) -> int {
+    assert(x >= 0 and x <= 4294967295, "a number does not fit")
+    x
+}
+
+fn fit_u16__(x: int) -> int {
+    assert(x >= 0 and x <= 65535, "a number does not fit")
+    x
+}
+
+fn fit_u8__(x: int) -> int {
+    assert(x >= 0 and x <= 255, "a number does not fit")
+    x
+}
+
+fn wrap_i32__(x: int) -> int {
+    (wadd(x, 2147483648) & 4294967295) - 2147483648
+}
+
+fn wrap_i16__(x: int) -> int {
+    (wadd(x, 32768) & 65535) - 32768
+}
+
+fn wrap_i8__(x: int) -> int {
+    (wadd(x, 128) & 255) - 128
+}
+
+fn u64_text__(x: int) -> str {
+    if x >= 0 {
+        return str(x)
+    }
+    str(udiv(x, 10)) + str(urem(x, 10))
+}
+
+fn radix__(x: int, bits: int, upper: bool) -> str {
+    digits := "0123456789abcdef"
+    if upper {
+        digits = "0123456789ABCDEF"
+    }
+    v := x
+    out := ""
+    while true {
+        d := v & ((1 << bits) - 1)
+        out = slice(digits, d, d + 1) + out
+        v = ushr(v, bits)
+        if v == 0 {
+            break
+        }
+    }
+    out
+}
+
+fn pad__(s: str, width: int, left: bool) -> str {
+    if len(s) >= width {
+        return s
+    }
+    if left {
+        return s + repeat(" ", width - len(s))
+    }
+    repeat(" ", width - len(s)) + s
+}
+
+fn zeros__(s: str, width: int, prefix: int) -> str {
+    head := prefix
+    if len(s) > 0 and s[0] == 45 {
+        head = prefix + 1
+    }
+    if len(s) >= width {
+        return s
+    }
+    slice(s, 0, head) + repeat("0", width - len(s)) + slice(s, head, len(s))
+}
+
+fn strcmp__(a: str, b: str) -> int {
+    if a == b {
+        return 0
+    }
+    if a < b {
+        return -1
+    }
+    1
+}
+
+fn substr__(s: str, from: int, count: int) -> str {
+    assert(from >= 0 and from <= len(s), "substr starts past the end of the string")
+    end := len(s)
+    if count >= 0 and count < end - from {
+        end = from + count
+    }
+    slice(s, from, end)
+}
+
+fn set_char__(s: str, i: int, c: int) -> str {
+    assert(i >= 0 and i < len(s), "string index out of bounds")
+    slice(s, 0, i) + chr(c) + slice(s, i + 1, len(s))
+}
+
+fn big_mul__(a: [int], m: int) {
+    carry := 0
+    for i in 0..len(a) {
+        v := a[i] * m + carry
+        a[i] = v % 1000000000
+        carry = v / 1000000000
+    }
+    while carry > 0 {
+        a.push(carry % 1000000000)
+        carry = carry / 1000000000
+    }
+}
+
+// The `%g` of C: `p` significant digits of the number's exact value, a half going to the even digit.
+fn fmt_g__(x: float, p: int) -> str {
+    raw := bits(x)
+    sign := ""
+    if raw < 0 {
+        sign = "-"
+    }
+    exp := ushr(raw, 52) & 2047
+    frac := raw & 4503599627370495
+    if exp == 2047 {
+        if frac != 0 {
+            return "nan"
+        }
+        return sign + "inf"
+    }
+    if exp == 0 and frac == 0 {
+        return sign + "0"
+    }
+    mant := frac
+    e := -1074
+    if exp != 0 {
+        mant = frac | 4503599627370496
+        e = exp - 1075
+    }
+    // Every digit: mant * 2^e is mant * 5^-e with the point moved -e places.
+    limbs: [int] := [mant % 1000000000, mant / 1000000000]
+    if e >= 0 {
+        for i in 0..e {
+            big_mul__(limbs, 2)
+        }
+    } else {
+        for i in 0..0 - e {
+            big_mul__(limbs, 5)
+        }
+    }
+    top := len(limbs) - 1
+    while top > 0 and limbs[top] == 0 {
+        top -= 1
+    }
+    digits := str(limbs[top])
+    for k in 0..top {
+        part := str(limbs[top - 1 - k])
+        digits = digits + repeat("0", 9 - len(part)) + part
+    }
+    point := len(digits)
+    if e < 0 {
+        point = len(digits) + e
+    }
+    want := p
+    if want < 1 {
+        want = 1
+    }
+    if len(digits) > want {
+        next := digits[want]
+        up := next > 53
+        if next == 53 {
+            up = (digits[want - 1] - 48) % 2 == 1
+            for i in want + 1..len(digits) {
+                if digits[i] != 48 {
+                    up = true
+                }
+            }
+        }
+        digits = slice(digits, 0, want)
+        if up {
+            i := want - 1
+            while i >= 0 and digits[i] == 57 {
+                i -= 1
+                if i < 0 {
+                    break
+                }
+            }
+            if i < 0 {
+                digits = "1" + repeat("0", want - 1)
+                point += 1
+            } else {
+                digits = slice(digits, 0, i) + chr(digits[i] + 1) + repeat("0", want - 1 - i)
+            }
+        }
+    }
+    x10 := point - 1
+    n := len(digits)
+    while n > 1 and digits[n - 1] == 48 {
+        n -= 1
+    }
+    digits = slice(digits, 0, n)
+    if x10 < -4 or x10 >= want {
+        out := slice(digits, 0, 1)
+        if n > 1 {
+            out = out + "." + slice(digits, 1, n)
+        }
+        mark := "e+"
+        a := x10
+        if a < 0 {
+            mark = "e-"
+            a = 0 - a
+        }
+        t := str(a)
+        if len(t) < 2 {
+            t = "0" + t
+        }
+        return sign + out + mark + t
+    }
+    if x10 < 0 {
+        return sign + "0." + repeat("0", 0 - x10 - 1) + digits
+    }
+    if n <= x10 + 1 {
+        return sign + digits + repeat("0", x10 + 1 - n)
+    }
+    sign + slice(digits, 0, x10 + 1) + "." + slice(digits, x10 + 1, n)
+}

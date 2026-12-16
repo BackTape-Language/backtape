@@ -23,6 +23,7 @@ pub fn quote(s: &str) -> String {
 }
 
 /// A whole document. For the reports and `cargo metadata`, which are small enough to hold.
+#[derive(Clone)]
 pub enum Value {
     Null,
     Bool(bool),
