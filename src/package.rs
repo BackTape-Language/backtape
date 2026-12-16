@@ -481,10 +481,23 @@ fn translate_dependency(tree: &Tree, id: &str, out: &Path) -> Result<PathBuf, Ve
     report.written.first().map(PathBuf::from).ok_or_else(|| vec![format!("{}: the rust feature wrote nothing", label(package))])
 }
 
+/// A translated file that is no longer what was written.
+fn edited(project: &Path) -> Option<String> {
+    let lock = std::fs::read_to_string(project.join(LOCK)).unwrap_or_default();
+    lock.lines().map(|l| l.split(' ').collect::<Vec<_>>()).filter(|p| p.len() == 4 && matches!(p[0], "module" | "program")).find_map(|p| {
+        let text = std::fs::read(project.join(p[2])).ok()?;
+        (hex(&sha256::sha256(&text)) != p[3]).then(|| p[2].to_string())
+    })
+}
+
 /// Translates everything `manifest` asks for and only then replaces `bt_modules`, `bt.toml` and
 /// `bt.lock`. Returns what to tell the user.
 fn install(project: &Path, mut manifest: Manifest, keep_versions: bool) -> Result<String, String> {
     feature::path("rust")?;
+    // `bt update` is how an edit is thrown away; nothing else may do it.
+    if keep_versions && let Some(file) = edited(project) {
+        return Err(format!("{file} has changed since bt add wrote it, and this would discard the edit: copy your change elsewhere, then run bt update"));
+    }
     let work = Scratch::new()?;
     let new = work.0.join(MODULES);
     let mut lock_lines = Vec::new();

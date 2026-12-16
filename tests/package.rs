@@ -107,6 +107,10 @@ fn a_crate_and_what_it_uses_are_added_and_imported() {
     p.write(&format!("app/{file}"), &(p.read(file) + "// mine\n"));
     assert!(p.fails(&["run", "main.bt"]).contains("has changed since bt add wrote it"));
     assert_eq!(p.ok(&["run", "--allow-edited", "main.bt"]), "10\narea 17\n");
+    // Adding or removing translates everything again, which would lose the edit.
+    assert!(p.fails(&["add", "tool", "--path", "../tool"]).contains("would discard the edit"));
+    assert!(p.fails(&["remove", "my-shapes"]).contains("would discard the edit"));
+    assert!(p.read(file).ends_with("// mine\n"));
     p.ok(&["update"]);
     assert_eq!(p.ok(&["run", "main.bt"]), "10\narea 17\n");
 }
