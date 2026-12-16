@@ -87,6 +87,10 @@ pub enum Res {
 pub struct Module {
     pub name: String,
     pub parent: Option<usize>,
+    /// The root module of the crate this is part of: what `crate::` means.
+    pub root: usize,
+    /// On a crate's root: the crates it depends on, by the name it uses for each.
+    pub externs: HashMap<String, usize>,
     pub types: HashMap<String, Res>,
     pub values: HashMap<String, Res>,
     /// `use` declarations: the name they bind, and the path it comes from.
@@ -124,6 +128,14 @@ impl Program {
             Some(Res::Adt(a)) => Some(*a),
             _ => None,
         }
+    }
+
+    /// Adds a dependency's crate and returns its root module.
+    pub fn add_crate(&mut self, name: &str, items: &[Item]) -> usize {
+        let id = self.mods.len();
+        self.mods.push(Module { name: name.into(), root: id, ..Default::default() });
+        self.collect(items, id, false);
+        id
     }
 
     pub fn build(items: &[Item], tests: bool) -> Program {
@@ -245,7 +257,8 @@ impl Program {
                 ItemKind::Mod { name, items } if name.ends_with('!') => self.collect(items, m, tests),
                 ItemKind::Mod { name, items } => {
                     let id = self.mods.len();
-                    self.mods.push(Module { name: name.clone(), parent: Some(m), ..Default::default() });
+                    let root = self.mods[m].root;
+                    self.mods.push(Module { name: name.clone(), parent: Some(m), root, ..Default::default() });
                     self.mods[m].types.insert(name.clone(), Res::Mod(id));
                     self.collect(items, id, tests);
                 }
@@ -351,7 +364,7 @@ impl Program {
         // The root of the path.
         match segs[0].as_str() {
             "crate" => {
-                cur = Some(Res::Mod(0));
+                cur = Some(Res::Mod(self.mods[m].root));
                 i = 1;
             }
             "self" => {
@@ -376,7 +389,10 @@ impl Program {
                 None => {
                     let found = self.lookup_in(m, name, want_values, depth).or_else(|| if want_values { None } else { self.lookup_in(m, name, false, depth) });
                     // A path like `Shape::Circle` starts at a type; `foo()` at a value.
-                    found.or_else(|| if !last { self.lookup_in(m, name, false, depth) } else { self.lookup_in(m, name, !values, depth) })
+                    found
+                        .or_else(|| if !last { self.lookup_in(m, name, false, depth) } else { self.lookup_in(m, name, !values, depth) })
+                        // Then the crates this one depends on.
+                        .or_else(|| self.mods[self.mods[m].root].externs.get(name).map(|r| Res::Mod(*r)))
                 }
                 Some(Res::Mod(g)) => self.lookup_in(g, name, want_values, depth).or_else(|| self.lookup_in(g, name, !want_values, depth)),
                 Some(Res::Adt(id)) => {

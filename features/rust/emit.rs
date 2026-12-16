@@ -53,6 +53,7 @@ pub struct FnOut {
     pub body: String,
     pub effect: bool,
     pub calls: Vec<usize>,
+    pub line: u32,
 }
 
 pub struct Emitter<'p> {
@@ -111,7 +112,9 @@ pub struct Output {
 
 /// Translates a crate. With a `main`, everything reachable from it; otherwise every public function
 /// that is not generic.
-pub fn translate(prog: &Program) -> Output {
+/// `files` are the sources by the number carried in each line, for the comments saying where a
+/// function came from.
+pub fn translate(prog: &Program, files: &[String]) -> Output {
     let mut g = Emitter {
         prog,
         insts: vec![],
@@ -134,7 +137,7 @@ pub fn translate(prog: &Program) -> Output {
     } else {
         for def in 0..prog.fns.len() {
             let f = &prog.fns[def];
-            if f.public && f.trait_id.is_none() && f.decl.body.is_some() && check::generic_names(prog, def).is_empty() {
+            if f.public && prog.mods[f.module].root == 0 && f.trait_id.is_none() && f.decl.body.is_some() && check::generic_names(prog, def).is_empty() {
                 let self_ty = None;
                 g.instance(def, vec![], self_ty);
             }
@@ -147,7 +150,7 @@ pub fn translate(prog: &Program) -> Output {
             break;
         }
     }
-    let text = g.assemble(main_inst);
+    let text = g.assemble(main_inst, files);
     let mut errors = std::mem::take(&mut g.errors);
     errors.sort();
     errors.dedup();
@@ -178,12 +181,19 @@ impl<'p> Emitter<'p> {
             return *i;
         }
         let f = &self.prog.fns[def];
+        // `pub use inner::quad;` at the root publishes it under that name.
+        let root = &self.prog.mods[0];
+        let published = (self_ty.is_none() && f.impl_id.is_none())
+            .then(|| root.uses.iter().find(|(name, path)| self.prog.resolve_from(0, path, true, 0) == Found::Item(Res::Fn(def)) && !name.is_empty()))
+            .flatten()
+            .map(|(name, _)| name.clone());
         let owner = match (&self_ty, f.impl_id.or(f.trait_id)) {
             (Some(Ty::Adt(id, _)), _) => Some(self.prog.adts[*id].name.clone()),
             (Some(t), Some(_)) => Some(self.mangle(&t.clone())),
             _ => None,
         };
         let base = match owner {
+            _ if published.is_some() => published.unwrap_or_default(),
             Some(o) => format!("{o}_{}", f.name),
             None if f.module != 0 => format!("{}_{}", self.prog.mods[f.module].name, f.name),
             None => f.name.clone(),
@@ -303,10 +313,11 @@ impl<'p> Emitter<'p> {
             body: lines.join("\n"),
             effect,
             calls,
+            line: f.line,
         });
     }
 
-    fn assemble(&mut self, main: Option<usize>) -> String {
+    fn assemble(&mut self, main: Option<usize>, files: &[String]) -> String {
         // A function needs `!` if it prints, or calls one that does.
         let mut effect: Vec<bool> = self.fns.iter().map(|f| f.as_ref().is_some_and(|f| f.effect)).collect();
         loop {
@@ -330,7 +341,8 @@ impl<'p> Emitter<'p> {
             .enumerate()
             .map(|(i, x)| if effect[i] { format!("{}!", x.name) } else { x.name.clone() })
             .collect();
-        let mut out = String::from("// Translated from Rust by bt-feature-rust.\n\n");
+        // Not "Translated from": that header means arithmetic wraps, and here it stops as Rust does.
+        let mut out = format!("// From Rust, by bt-feature-rust {}.\n\n", env!("CARGO_PKG_VERSION"));
         for t in &self.types {
             out.push_str(t);
             out.push('\n');
@@ -341,6 +353,9 @@ impl<'p> Emitter<'p> {
         }
         for (i, f) in self.fns.iter().enumerate() {
             let Some(f) = f else { continue };
+            if let Some(file) = files.get((f.line / crate::LINES_PER_FILE) as usize) {
+                out.push_str(&format!("// from {file}:{}\n", f.line % crate::LINES_PER_FILE));
+            }
             let text = format!("fn {}{} {{\n{}\n}}", full[i], f.head, f.body);
             out.push_str(&indent(&names(&text, &full)));
             out.push('\n');
