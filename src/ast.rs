@@ -222,6 +222,8 @@ pub struct Program {
     pub module_consts: Vec<Stmt>,
     /// Where each imported module starts in the source: first line and path.
     pub sections: Vec<(u32, String)>,
+    /// From each of these lines on, faults name the second: what an inline block was translated from.
+    pub inlined: Vec<(u32, u32)>,
     /// A translation of machine code: its `+`, `-` and `*` wrap around, as the machine's do.
     pub wrapping: bool,
 }

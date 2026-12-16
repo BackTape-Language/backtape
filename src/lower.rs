@@ -571,9 +571,12 @@ impl<'a> Lowerer<'a> {
 
     fn place(&mut self, cx: &mut Cx, line: u32) -> Op {
         let section = self.prog.sections.iter().rev().find(|s| s.0 <= line);
+        let start = section.map_or(1, |s| s.0);
+        let inlined = self.prog.inlined.iter().rev().find(|i| i.0 <= line && i.0 >= start);
+        let here = inlined.map_or(line - start + 1, |i| i.1);
         let text = match section {
-            Some((start, spec)) => format!("{spec}.bt:{}: ", line - start + 1),
-            None => format!("{}:{line}: ", self.file),
+            Some((_, spec)) => format!("{spec}.bt:{here}: "),
+            None => format!("{}:{here}: ", self.file),
         };
         self.data(cx, text.as_bytes())
     }

@@ -169,7 +169,7 @@ pub fn resolve(project: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     Ok(Some(file))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -177,8 +177,19 @@ fn hex(bytes: &[u8]) -> String {
 
 pub struct Report {
     pub written: Vec<String>,
-    /// `file:line: construct`
-    pub refused: Vec<String>,
+    pub refused: Vec<Refused>,
+}
+
+pub struct Refused {
+    pub file: String,
+    pub line: u32,
+    pub construct: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}:{}: {} is not supported", self.file, self.line, self.construct)
+    }
 }
 
 /// Runs `FEATURE translate` and reads what it says.
@@ -191,7 +202,12 @@ pub fn feature_translate(name: &str, args: &[String]) -> Result<Report, String> 
     let report = json::parse(&String::from_utf8_lossy(&out.stdout)).map_err(|e| format!("the {name} feature printed something else than a report: {e}"))?;
     Ok(Report {
         written: report.get("written").list().iter().map(|v| v.str().to_string()).collect(),
-        refused: report.get("refused").list().iter().map(|r| format!("{}:{}: {} is not supported", r.get("file").str(), r.get("line").num(), r.get("construct").str())).collect(),
+        refused: report
+            .get("refused")
+            .list()
+            .iter()
+            .map(|r| Refused { file: r.get("file").str().to_string(), line: r.get("line").num() as u32, construct: r.get("construct").str().to_string() })
+            .collect(),
     })
 }
 
@@ -288,10 +304,10 @@ fn checksum(lock: &str, name: &str, version: &str) -> String {
 }
 
 /// A folder that is removed when dropped.
-struct Scratch(PathBuf);
+pub struct Scratch(pub PathBuf);
 
 impl Scratch {
-    fn new() -> Result<Scratch, String> {
+    pub fn new() -> Result<Scratch, String> {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!("bt-add-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
@@ -452,7 +468,7 @@ fn translate_dependency(tree: &Tree, id: &str, out: &Path) -> Result<PathBuf, Ve
     args.push(package.root.display().to_string());
     let report = feature_translate("rust", &args).map_err(|e| vec![e])?;
     if !report.refused.is_empty() {
-        return Err(report.refused);
+        return Err(report.refused.iter().map(Refused::to_string).collect());
     }
     report.written.first().map(PathBuf::from).ok_or_else(|| vec![format!("{}: the rust feature wrote nothing", label(package))])
 }
@@ -630,7 +646,7 @@ pub fn update(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-const TRANSLATE: &str = "usage: bt translate PATH... [-o DIR]   (.rs, .c, .cpp, .h, .hpp, or a crate folder)";
+const TRANSLATE: &str = "usage: bt translate PATH... [-o DIR] [-I DIR] [-D NAME[=V]] [--exe]   (.rs, .c, .cpp, .h, .hpp, or a crate folder)";
 
 /// Which feature reads a file.
 fn reader(path: &Path) -> Option<&'static str> {
@@ -644,10 +660,16 @@ fn reader(path: &Path) -> Option<&'static str> {
 pub fn translate(args: &[String]) -> Result<i32, String> {
     let mut out = PathBuf::from(".");
     let mut paths = Vec::new();
+    // What C and C++ need to be read, and nothing else takes.
+    let mut flags = Vec::new();
+    let mut executable = false;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = rest.next().ok_or(TRANSLATE)?.into(),
+            "--exe" => executable = true,
+            "-I" | "-D" => flags.extend([a.clone(), rest.next().ok_or(TRANSLATE)?.clone()]),
+            a if a.starts_with("-I") || a.starts_with("-D") || a.starts_with("-std=") => flags.push(a.to_string()),
             a if a.starts_with('-') => return Err(TRANSLATE.into()),
             a => paths.push(PathBuf::from(a)),
         }
@@ -657,6 +679,10 @@ pub fn translate(args: &[String]) -> Result<i32, String> {
     }
     let mut refused = Vec::new();
     for path in &paths {
+        if executable {
+            println!("wrote {}", through_executable(path, &out, &flags)?.display());
+            continue;
+        }
         if path.join("Cargo.toml").is_file() {
             match translate_folder(path, &out) {
                 Ok(written) => println!("wrote {}", written.display()),
@@ -665,12 +691,56 @@ pub fn translate(args: &[String]) -> Result<i32, String> {
             continue;
         }
         let feature = reader(path).ok_or(TRANSLATE)?;
-        let report = feature_translate(feature, &["translate".into(), "--out".into(), out.display().to_string(), path.display().to_string()])?;
+        let mut args = vec!["translate".to_string(), "--out".into(), out.display().to_string()];
+        if feature == "cpp" {
+            args.extend(flags.iter().cloned());
+        }
+        args.push(path.display().to_string());
+        let report = feature_translate(feature, &args)?;
         report.written.iter().for_each(|w| println!("wrote {w}"));
-        refused.extend(report.refused);
+        refused.extend(report.refused.iter().map(Refused::to_string));
     }
     refused.iter().for_each(|r| eprintln!("{r}"));
     Ok(if refused.is_empty() { 0 } else { 1 })
+}
+
+/// The way without Clang: build the program with whatever C or C++ compiler there is, and
+/// decompile what it made. The program is never run.
+fn through_executable(path: &Path, out: &Path, flags: &[String]) -> Result<PathBuf, String> {
+    let c = path.extension().is_some_and(|e| e == "c");
+    if reader(path) != Some("cpp") {
+        return Err("--exe takes a C or C++ program".into());
+    }
+    let source = path.canonicalize().map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let found = if c { ["clang", "gcc", "cl"] } else { ["clang++", "g++", "cl"] };
+    let compiler = found
+        .into_iter()
+        .find(|name| Command::new(name).arg(if *name == "cl" { "/?" } else { "--version" }).output().is_ok())
+        .ok_or("no C or C++ compiler found: install gcc, clang or MSVC")?;
+    let work = Scratch::new()?;
+    let program = work.0.join(if cfg!(windows) { "program.exe" } else { "program" });
+    let mut command = Command::new(compiler);
+    command.current_dir(&work.0);
+    if compiler == "cl" {
+        command.args(["/nologo", "/O1", "/EHsc"]).args(flags.iter().map(|f| f.replacen('-', "/", 1))).arg(format!("/Fe:{}", program.display())).arg(&source);
+    } else {
+        command.arg("-O1").args(flags).arg("-o").arg(&program).arg(&source);
+        if cfg!(target_os = "linux") {
+            command.arg("-lm");
+        }
+    }
+    let built = command.output().map_err(|e| format!("cannot run {compiler}: {e}"))?;
+    if !built.status.success() {
+        let said = [built.stdout, built.stderr].concat();
+        return Err(format!("{compiler} could not build {}:\n{}", path.display(), String::from_utf8_lossy(&said).trim()));
+    }
+    eprintln!("bt: built with {compiler} and decompiling the result (the fallback: it is not a translation of the source)");
+    let bytes = std::fs::read(&program).map_err(|e| format!("cannot read what {compiler} built: {e}"))?;
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let text = crate::decompile::decompile(&bytes, &name)?;
+    let to = out.join(path.file_stem().unwrap_or_default()).with_extension("bt");
+    write(&to, text.as_bytes())?;
+    Ok(to)
 }
 
 /// A crate on disk, with what it depends on.

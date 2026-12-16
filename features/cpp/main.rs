@@ -2,7 +2,7 @@
 //!
 //!     bt-feature-cpp translate --out DIR [-I DIR]... [-D NAME=V]... [-std=STD] INPUT...
 //!
-//! Tested with Clang 17 to 21 (Apple clang 21 and LLVM's releases). A kind of node it does not know is
+//! Developed against Apple clang 21; CI runs the tests with each runner's Clang. A kind of node it does not know is
 //! refused, so another version cannot change what a program means without a word.
 
 // Only `bt` reads the reports; a feature writes them.

@@ -113,8 +113,8 @@ pub struct Output {
 /// Translates a crate. With a `main`, everything reachable from it; otherwise every public function
 /// that is not generic.
 /// `files` are the sources by the number carried in each line, for the comments saying where a
-/// function came from.
-pub fn translate(prog: &Program, files: &[String]) -> Output {
+/// function came from. `all` takes the private ones too.
+pub fn translate(prog: &Program, files: &[String], all: bool) -> Output {
     let mut g = Emitter {
         prog,
         insts: vec![],
@@ -137,7 +137,7 @@ pub fn translate(prog: &Program, files: &[String]) -> Output {
     } else {
         for def in 0..prog.fns.len() {
             let f = &prog.fns[def];
-            if f.public && prog.mods[f.module].root == 0 && f.trait_id.is_none() && f.decl.body.is_some() && check::generic_names(prog, def).is_empty() {
+            if (f.public || all && f.line / crate::LINES_PER_FILE < 999) && prog.mods[f.module].root == 0 && f.trait_id.is_none() && f.decl.body.is_some() && check::generic_names(prog, def).is_empty() {
                 let self_ty = None;
                 g.instance(def, vec![], self_ty);
             }

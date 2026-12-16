@@ -72,6 +72,8 @@ fn main() {
                     },
                 }
             }
+            // Without a `main`, translate private functions too: an inline block's are all called.
+            "--all" => crates.all = true,
             flag @ ("--crate" | "--feature" | "--link") => {
                 i += 1;
                 let Some((left, right)) = args.get(i).and_then(|a| a.split_once('=')) else {
@@ -188,6 +190,7 @@ impl Loader {
 /// The crates around the input: `--crate`, `--feature` and `--link`.
 #[derive(Default)]
 struct Crates {
+    all: bool,
     /// Id and root file, in the order given.
     roots: Vec<(String, PathBuf)>,
     features: Vec<(String, String)>,
@@ -231,7 +234,7 @@ fn translate(out: &Path, cfg: &parser::Cfg, crates: &Crates, inputs: &[String]) 
                 };
                 prog.mods[from].externs.insert(name.clone(), to);
             }
-            let done = emit::translate(&prog, &loader.names);
+            let done = emit::translate(&prog, &loader.names, crates.all);
             text = done.text;
             loader.refused = done.errors;
         }
