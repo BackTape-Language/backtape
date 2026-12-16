@@ -44,9 +44,14 @@ fn translate(input: &str, flags: &[String]) -> Result<Result<String, Vec<Refusal
     if !flags.iter().any(|f| f.starts_with("-std=")) {
         command.arg(if plain_c { "-std=c17" } else { "-std=c++17" });
     }
+    // The newest MSVC library refuses a Clang older than the one it was shipped with. Only its
+    // headers are read here, never compiled into anything.
+    if cfg!(windows) && !plain_c {
+        command.arg("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH");
+    }
     command.args(flags).arg(path).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| {
-        format!("cannot run {compiler}: {e}. The cpp feature needs Clang; without it, `bt translate --exe` compiles with another compiler and decompiles")
+        format!("cannot run {compiler}: {e}. The cpp feature needs Clang (on macOS arm64 `bt translate --exe` can do without it)")
     })?;
     // Read on the side: a full error pipe would stop Clang while its output is being read.
     let mut diagnostics = child.stderr.take().ok_or("no error pipe")?;
