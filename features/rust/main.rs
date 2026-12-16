@@ -9,10 +9,13 @@
 mod json;
 
 mod ast;
+mod check;
 mod lexer;
 mod macros;
 mod parser;
+mod program;
 mod refuse;
+mod types;
 
 use std::path::{Path, PathBuf};
 
@@ -100,6 +103,15 @@ fn translate(out: &Path, cfg: &parser::Cfg, inputs: &[String]) -> Result<(Vec<St
                 found.extend(r.found);
                 found.sort();
                 found.dedup();
+                if found.is_empty() {
+                    let prog = program::Program::build(&parsed.file.items, false);
+                    for def in 0..prog.fns.len() {
+                        if check::generic_names(&prog, def).is_empty() && prog.fns[def].trait_id.is_none() && prog.fns[def].decl.body.is_some() {
+                            let c = check::check(&prog, &check::Instance { def, targs: vec![], self_ty: None });
+                            found.extend(c.errors);
+                        }
+                    }
+                }
                 for (line, what) in found {
                     refused.push(Refusal { file: input.clone(), line, construct: what });
                 }

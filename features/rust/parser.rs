@@ -50,6 +50,14 @@ pub struct Parser<'a> {
     depth: u32,
 }
 
+/// A type written as text, for the tables of standard-library signatures.
+pub fn parse_type_str(src: &str) -> Option<Type> {
+    let toks = crate::lexer::lex(src).ok()?;
+    let cfg = Cfg::host();
+    let mut p = Parser { toks, pos: 0, next_id: 0, refusals: vec![], cfg: &cfg, macros: HashMap::new(), depth: 0 };
+    p.ty().ok()
+}
+
 pub struct Parsed {
     pub file: File,
     pub refusals: Vec<(u32, String)>,

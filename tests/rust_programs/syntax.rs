@@ -86,7 +86,7 @@ fn expressions(n: i32, v: &mut Vec<i32>, s: &str) -> Option<i32> {
     println!("{} {n} {:>8.3} {0:?} {name}", a, f, name = "x");
     assert!(a < b, "ordering {}", a);
     assert_eq!(a + 1, b);
-    let ok: Result<i32, String> = Ok(1);
+    let ok: Option<i32> = Some(1);
     let y2 = ok.clone()?;
     return Some(y2);
 }
