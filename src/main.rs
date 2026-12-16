@@ -10,6 +10,7 @@ mod decompile;
 mod elf;
 mod git;
 mod image;
+mod inspect;
 mod ir;
 mod lex;
 mod lift;
@@ -113,6 +114,7 @@ const HELP: &str = "BackTape
   bt check FILE              report mistakes without building
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
+  bt inspect FILE            say what a built file is: kind, target, version, -O level, mirrored or stripped
   bt shader FILE             print the WGSL for each 'gpu each' loop
   bt --version
 ";
@@ -465,6 +467,26 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 None => print!("{text}"),
             }
             Ok(0)
+        }
+        "inspect" => {
+            let path = rest.first().ok_or("usage: bt inspect FILE")?;
+            let bytes = match read(Path::new(path)) {
+                Ok(b) => b,
+                Err(why) => {
+                    eprintln!("bt: {why}");
+                    return Ok(2);
+                }
+            };
+            match inspect::inspect(&bytes) {
+                Ok(report) => {
+                    print!("{report}");
+                    Ok(0)
+                }
+                Err(why) => {
+                    eprintln!("bt: {path}: {why}");
+                    Ok(2)
+                }
+            }
         }
         "shader" => shader(rest.first().ok_or("usage: bt shader FILE")?),
         "help" | "--help" | "-h" => {

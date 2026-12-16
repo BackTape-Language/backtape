@@ -452,3 +452,58 @@ fn builds_are_byte_identical_and_carry_a_marker() {
     ok(run(&dir, BT, &["build", &file, "--strip", "-o", exe]));
     assert!(ok(run(&dir, BT, &["decompile", exe])).starts_with("// "));
 }
+
+fn built(dir: &Path, flags: &[&str], name: &str) -> PathBuf {
+    let out = dir.join(name);
+    let mut args = vec!["build", "tests/programs/hello.bt", "-o", out.to_str().unwrap()];
+    args.extend_from_slice(flags);
+    ok(Command::new(BT).args(&args).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap());
+    out
+}
+
+fn inspected(dir: &Path, file: &Path) -> Output {
+    run(dir, BT, &["inspect", file.to_str().unwrap()])
+}
+
+#[test]
+fn inspect_reports_mirrored_and_stripped() {
+    let dir = scratch("inspect");
+    let version = env!("CARGO_PKG_VERSION");
+    let mirrored = ok(inspected(&dir, &built(&dir, &[], "m")));
+    assert!(mirrored.contains("kind: program"), "{mirrored}");
+    assert!(mirrored.contains("source: mirrored, "), "{mirrored}");
+    assert!(mirrored.contains(&format!("built by: bt {version}")), "{mirrored}");
+    assert!(mirrored.contains("optimisation: -O2"), "{mirrored}");
+    let stripped = ok(inspected(&dir, &built(&dir, &["--strip"], "s")));
+    assert!(stripped.contains("source: stripped"), "{stripped}");
+    let btb = ok(inspected(&dir, &built(&dir, &["--btb"], "b.btb")));
+    assert!(btb.contains("kind: btb") && btb.contains("source: mirrored"), "{btb}");
+    let btb = ok(inspected(&dir, &built(&dir, &["--btb", "--strip"], "c.btb")));
+    assert!(btb.contains("source: stripped"), "{btb}");
+}
+
+#[test]
+fn inspect_old_and_foreign_files() {
+    let dir = scratch("inspect-old");
+    // A file from 1.6: the old source mark, no marker.
+    let mut old = b"some machine code".to_vec();
+    let packed = b"x";
+    old.extend_from_slice(b"\0\xB7BACKTAPE\x01\0");
+    old.extend_from_slice(&(packed.len() as u32 + 4).to_le_bytes());
+    old.extend_from_slice(&[1, 0, 0, 0, 0, b'x']);
+    std::fs::write(dir.join("old"), &old).unwrap();
+    // Not a recognised executable, but still must not panic.
+    let out = inspected(&dir, &dir.join("old"));
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(dir.join("junk"), [1u8, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+    assert_eq!(inspected(&dir, &dir.join("junk")).status.code(), Some(2));
+    assert_eq!(inspected(&dir, &dir.join("missing")).status.code(), Some(2));
+    // A real program that carries no marker: 1.6 style. Cut the marker's mark out of a build.
+    let exe = built(&dir, &["--strip"], "plain");
+    let mut bytes = std::fs::read(&exe).unwrap();
+    let at = bytes.windows(12).rposition(|w| w == b"\0\xB7BACKTAPE\x02\0").unwrap();
+    bytes[at + 10] = 9;
+    std::fs::write(dir.join("nomark"), &bytes).unwrap();
+    let out = ok(inspected(&dir, &dir.join("nomark")));
+    assert!(out.contains("no BackTape marker"), "{out}");
+}
