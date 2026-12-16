@@ -6,6 +6,8 @@
 //! prints `{"written":[...],"refused":[{"file":..,"line":..,"construct":..}]}`. Exit 0: every input
 //! was translated. 1: something was refused, nothing is written for that input. 2: a usage or I/O error.
 
+// Only `bt` reads the reports; a feature writes them.
+#[allow(dead_code)]
 #[path = "../common/json.rs"]
 mod json;
 

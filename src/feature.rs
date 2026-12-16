@@ -80,7 +80,6 @@ pub fn path(name: &str) -> Result<PathBuf, String> {
 }
 
 /// Runs the feature with arguments and waits for it. The translators call this from `bt translate`.
-#[allow(dead_code)]
 pub fn run(name: &str, args: &[String]) -> Result<Output, String> {
     let program = path(name)?;
     Command::new(&program).args(args).output().map_err(|e| format!("cannot run {}: {e}", program.display()))

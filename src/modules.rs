@@ -167,7 +167,16 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
             if name.is_empty() || !word || matches!(name.as_str(), "int" | "float" | "bool" | "str") {
                 return fail(format!("'{name}' cannot be a module name: use letters, digits and '_'"));
             }
+            // A bare name may be a crate `bt add` translated; that comes before a file beside us.
+            let added = match &fence {
+                None if folder.is_empty() && !spec.contains('/') => match crate::package::resolve(root, &spec) {
+                    Ok(found) => found,
+                    Err(why) => return fail(why),
+                },
+                _ => None,
+            };
             let file = match &fence {
+                _ if added.is_some() => added.unwrap_or_default(),
                 Some((repo, dir)) => dir.join(format!("{}.bt", &spec[repo.len() + 1..])),
                 None => root.join(format!("{spec}.bt")),
             };
