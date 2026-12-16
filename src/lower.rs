@@ -34,6 +34,8 @@ struct Cx {
     /// continue target, break target, rewind level
     loops: Vec<(usize, usize, u32)>,
     level: u32,
+    /// Files opened by the `with` blocks being lowered, and how many loops were open then.
+    withs: Vec<(V, usize)>,
     ret: Ty,
     /// Whole-number arithmetic wraps around instead of stopping the program: the runtime, and
     /// translations of machine code.
@@ -49,6 +51,7 @@ impl Cx {
             scopes: vec![Vec::new()],
             loops: Vec::new(),
             level: 0,
+            withs: Vec::new(),
             ret: Ty::Unit,
             wrap: false,
         }
@@ -881,8 +884,45 @@ impl<'a> Lowerer<'a> {
                 cx.end(Term::Jmp(head), done);
                 cx.scopes.pop();
             }
+            Stmt::With { var, opener, fail, body, .. } => {
+                let ExprKind::Call(name, args) = &opener.kind else { return internal(opener.line, "internal: with".into()) };
+                let mode = match name.as_str() {
+                    "create!" => 1,
+                    "append!" => 2,
+                    _ => 0,
+                };
+                let path = self.expr(cx, &args[0])?;
+                let path = Op::V(cx.copy(path));
+                let h = self.call(cx, "__f_open", vec![path, Op::C(mode)], true)?;
+                let h = cx.copy(h);
+                let (bad, good, done) = (cx.block(), cx.block(), cx.block());
+                let failed = cx.bin(BinK::Lt, Op::V(h), Op::C(0));
+                cx.end(Term::Br(failed, bad, good), bad);
+                match fail {
+                    Some(stmts) => {
+                        self.body_value(cx, stmts)?;
+                    }
+                    None => {
+                        self.call(cx, "__f_cannot_open", vec![path], false)?;
+                    }
+                }
+                cx.end(Term::Jmp(done), good);
+                cx.scopes.push(Vec::new());
+                cx.declare(var, h, Ty::File);
+                cx.withs.push((h, cx.loops.len()));
+                self.body_value(cx, body)?;
+                cx.withs.pop();
+                cx.scopes.pop();
+                self.call(cx, "__f_close", vec![Op::V(h)], false)?;
+                cx.end(Term::Jmp(done), done);
+            }
             Stmt::Break(_) | Stmt::Continue(_) => {
                 let &(next, done, level) = cx.loops.last().expect("checked: inside a loop");
+                // Files opened inside this loop are closed on the way out of it.
+                let inside: Vec<V> = cx.withs.iter().rev().take_while(|w| w.1 >= cx.loops.len()).map(|w| w.0).collect();
+                for h in inside {
+                    self.call(cx, "__f_close", vec![Op::V(h)], false)?;
+                }
                 for _ in level..cx.level {
                     self.call(cx, "__leave", vec![], false)?;
                 }
@@ -903,6 +943,10 @@ impl<'a> Lowerer<'a> {
                     }
                     None => Op::C(0),
                 };
+                let open: Vec<V> = cx.withs.iter().rev().map(|w| w.0).collect();
+                for h in open {
+                    self.call(cx, "__f_close", vec![Op::V(h)], false)?;
+                }
                 for _ in 0..cx.level {
                     self.call(cx, "__leave", vec![], false)?;
                 }
@@ -1044,6 +1088,9 @@ impl<'a> Lowerer<'a> {
                     let v = l.v;
                     Op::V(cx.copy(Op::V(v)))
                 }
+                None if name == "stdin" => Op::C(0),
+                None if name == "stdout" => Op::C(1),
+                None if name == "stderr" => Op::C(2),
                 None => return internal(e.line, format!("'{name}' does not exist")),
             },
             ExprKind::Unary(op, x) => {
@@ -1415,6 +1462,9 @@ impl<'a> Lowerer<'a> {
                 "sleep!" => ("__sleep", false),
                 "random!" => ("__random", true),
                 "write!" => ("__write_file", false),
+                "__f_more!" => ("__f_have", true),
+                "__f_line!" => ("__f_next_line", true),
+                "__f_chunk!" => ("__f_next_chunk", true),
                 "split" => ("__split", true),
                 "lines" => ("__lines", true),
                 "words" => ("__words", true),
@@ -1433,6 +1483,9 @@ impl<'a> Lowerer<'a> {
         };
         if name == "filter" && elem == Ty::Bool {
             return self.call(cx, "__filter_b", a, true);
+        }
+        if name == "write!" && args[0].ty == Ty::File {
+            return self.call(cx, "__f_write", a, false);
         }
         if let Some((f, value)) = simple(name) {
             return self.call(cx, f, a, value);

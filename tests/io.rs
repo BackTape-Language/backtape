@@ -1,0 +1,248 @@
+//! Files, `with`, and standard error: the checker's rules and what programs do at run time.
+
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+const BT: &str = env!("CARGO_BIN_EXE_bt");
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bt-io-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Runs `program` by the real `bt`, in a folder of its own, with `flags` before the file name.
+fn go(name: &str, program: &str, flags: &[&str], stdin: &str) -> Output {
+    let dir = scratch(name);
+    std::fs::write(dir.join("p.bt"), program).unwrap();
+    let mut child = Command::new(BT)
+        .arg("run")
+        .args(flags)
+        .arg("p.bt")
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// The program is refused by `bt check` with a message containing `why`.
+fn refused(name: &str, program: &str, why: &str) {
+    let dir = scratch(name);
+    std::fs::write(dir.join("p.bt"), program).unwrap();
+    let o = Command::new(BT).args(["check", "p.bt"]).current_dir(&dir).output().unwrap();
+    assert!(!o.status.success(), "{name}: should have been refused");
+    assert!(err(&o).contains(why), "{name}: {}", err(&o));
+}
+
+#[test]
+fn file_cannot_outlive_with() {
+    refused("outlive", "fn main!() {\n    with f := open! \"x\" {\n        print!(\"hi\")\n    }\n    write!(f, \"late\")\n}\nmain!()\n", "'f' is a file and only lives inside its 'with' block");
+}
+
+#[test]
+fn file_cannot_be_assigned() {
+    refused("assign", "fn main!() {\n    with f := open! \"x\" {\n        g := f\n    }\n}\nmain!()\n", "a file cannot be stored");
+}
+
+#[test]
+fn file_cannot_be_returned() {
+    refused("return", "fn pick!(f: File) -> File {\n    return f\n}\n", "cannot give back a file");
+}
+
+#[test]
+fn file_cannot_go_in_a_list() {
+    refused("list", "fn main!() {\n    with f := open! \"x\" {\n        xs := [f]\n    }\n}\nmain!()\n", "a file cannot be stored");
+}
+
+#[test]
+fn file_cannot_be_captured() {
+    refused("capture", "fn main!() {\n    with f := open! \"x\" {\n        g := fn() { f }\n    }\n}\nmain!()\n", "a closure cannot use a file");
+}
+
+#[test]
+fn open_only_in_with() {
+    refused("opener", "fn main!() {\n    f := open! \"x\"\n}\nmain!()\n", "a file has to be opened by 'with'");
+}
+
+#[test]
+fn lines_only_in_for() {
+    refused("lines", "fn main!() {\n    with f := open! \"x\" {\n        n := lines!(f)\n    }\n}\nmain!()\n", "'lines!' only works in a for loop");
+}
+
+#[test]
+fn with_needs_a_bang_name() {
+    refused("bang", "fn main() {\n    with f := open! \"x\" {\n        print!(\"hi\")\n    }\n}\n", "needs '!' in its name");
+}
+
+#[test]
+fn writes_then_reads_lines() {
+    let program = r#"fn main!() {
+    with f := create! "t.txt" {
+        write!(f, "one\ntwo\r\nthree")
+    }
+    with f := append! "t.txt" {
+        write!(f, "\nfour\n")
+    }
+    n := 0
+    with f := open! "t.txt" {
+        for line in lines!(f) {
+            n += 1
+            print!("{n}:{line}|")
+        }
+    }
+    with f := open! "t.txt" {
+        for c in chunks!(f, 7) { print!("<{len(c)}>") }
+    }
+}
+main!()
+"#;
+    for flags in [&[][..], &["--interpret"]] {
+        let o = go("lines", program, flags, "");
+        assert_eq!(out(&o), "1:one|\n2:two|\n3:three|\n4:four|\n<7>\n<7>\n<6>\n", "{}", err(&o));
+    }
+}
+
+#[test]
+fn lines_edge_cases() {
+    let program = r#"fn count!(path: str) -> int {
+    n := 0
+    with f := open! path {
+        for line in lines!(f) { n += 1 }
+    }
+    n
+}
+fn longest!(path: str) -> int {
+    best := 0
+    with f := open! path {
+        for line in lines!(f) { if len(line) > best { best = len(line) } }
+    }
+    best
+}
+fn main!() {
+    with f := create! "empty.txt" { }
+    with f := create! "nonl.txt" { write!(f, "a\nb") }
+    with f := create! "blank.txt" { write!(f, "\n\n") }
+    with f := create! "long.txt" { write!(f, repeat("x", 200000) + "\nend\n") }
+    print!("{count!("empty.txt")} {count!("nonl.txt")} {count!("blank.txt")} {count!("long.txt")} {longest!("long.txt")}")
+}
+main!()
+"#;
+    let o = go("edge", program, &[], "");
+    assert_eq!(out(&o), "0 2 2 2 200000\n", "{}", err(&o));
+}
+
+#[test]
+fn leaving_with_closes_the_file() {
+    let program = r#"fn first!(path: str) -> int {
+    with f := open! path {
+        for line in lines!(f) { return len(line) }
+    }
+    0
+}
+fn main!() {
+    with f := create! "t.txt" { write!(f, "abc\ndef\n") }
+    total := 0
+    i := 0
+    while i < 100 {
+        with f := open! "t.txt" {
+            if i % 3 == 0 { i += 1; continue }
+            if i % 3 == 1 { i += 1; break }
+        }
+        total += first!("t.txt")
+        i += 1
+    }
+    print!("{total}")
+}
+main!()
+"#;
+    let o = go("close", program, &[], "");
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).trim().parse::<i64>().is_ok(), "{}", out(&o));
+}
+
+#[test]
+fn many_files_in_a_loop_do_not_run_out() {
+    let program = r#"fn main!() {
+    with f := create! "t.txt" { write!(f, "x\n") }
+    i := 0
+    while i < 100 {
+        for j in 0..3 {
+            with f := open! "t.txt" {
+                if j == 1 { break }
+                if j == 2 { continue }
+            }
+        }
+        i += 1
+    }
+    print!("ok")
+}
+main!()
+"#;
+    let o = go("many", program, &[], "");
+    assert_eq!(out(&o), "ok\n", "{}", err(&o));
+}
+
+#[test]
+fn a_stop_inside_with_still_flushes() {
+    let program = r#"fn main!() {
+    with f := create! "t.txt" {
+        write!(f, "kept")
+        x := 0
+        y := 5 / x
+    }
+}
+main!()
+"#;
+    let o = go("crash", program, &[], "");
+    assert!(!o.status.success());
+    let dir = std::env::temp_dir().join(format!("bt-io-{}-crash", std::process::id()));
+    assert_eq!(std::fs::read_to_string(dir.join("t.txt")).unwrap(), "kept");
+}
+
+#[test]
+fn open_failure_ends_with_a_message() {
+    let program = "fn main!() {\n    with f := open! \"nope.txt\" {\n        print!(\"unreachable\")\n    }\n}\nmain!()\n";
+    let o = go("missing", program, &[], "");
+    assert!(!o.status.success());
+    assert!(err(&o).contains("cannot open 'nope.txt'"), "{}", err(&o));
+    assert_eq!(out(&o), "");
+}
+
+#[test]
+fn open_failure_else_continues() {
+    let program = "fn main!() {\n    with f := open! \"nope.txt\" else {\n        print!(\"handled\")\n    } {\n        print!(\"unreachable\")\n    }\n    print!(\"after\")\n}\nmain!()\n";
+    let o = go("else", program, &[], "");
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "handled\nafter\n");
+}
+
+#[test]
+fn stderr_is_separate() {
+    let program = "fn main!() {\n    print!(\"out\")\n    write!(stderr, \"err\\n\")\n    write!(stdout, \"more\\n\")\n}\nmain!()\n";
+    for flags in [&[][..], &["--interpret"]] {
+        let o = go("stderr", program, flags, "");
+        assert_eq!(out(&o), "out\nmore\n");
+        assert_eq!(err(&o), "err\n");
+    }
+}
+
+#[test]
+fn stdin_lines() {
+    let program = "fn main!() {\n    for line in lines!(stdin) {\n        print!(\"[{line}]\")\n    }\n}\nmain!()\n";
+    let o = go("stdin", program, &[], "a\r\nb\n\nlast");
+    assert_eq!(out(&o), "[a]\n[b]\n[]\n[last]\n", "{}", err(&o));
+}

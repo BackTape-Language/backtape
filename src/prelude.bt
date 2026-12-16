@@ -1309,11 +1309,13 @@ fn __err(s: int) { __write_all(2, s + 16, peek64(s + 8)) }
 // A program ends the process; a Python module hands the error to Python (see pyglue.bt).
 os "exe" {
     fn __rt_exit(code: int) {
+        __f_close_all()
         __flush()
         __os_exit(code)
     }
 
     fn __fail(place: int, message: int) {
+        __f_close_all()
         __flush()
         __err(place)
         __err(message)
@@ -1333,6 +1335,7 @@ os "python" {
     // this, which would make the allocator recursive and put a stack guard on all of it.
     fn __fail(place: int, message: int) {
         __worker_bail()
+        __f_close_all()
         text := __global(24576 + 200)
         at := peek64(place + 8)
         if at > 1000 { at = 1000 }
@@ -1473,6 +1476,204 @@ fn __write_file(path: int, content: int) {
         left -= done
     }
     __os_close(fd)
+}
+
+// ---- open files ------------------------------------------------------------------------------
+// A file is a number: 0, 1 and 2 are standard input, output and error, and 3 and up are slots of a
+// table with 16 records of 8 words, at global word 11: in use, fd, mode (0 read, 1 create,
+// 2 append), buffer, bytes in the buffer, read position, end reached. Programs only get one from a
+// 'with' block, which closes it however the block is left.
+
+fn __ftab() -> int {
+    t := peek64(__global(11))
+    if t == 0 {
+        t = __os_alloc(16 * 64)
+        if t == 0 { __die("out of memory") }
+        poke64(__global(11), t)
+    }
+    t
+}
+
+// The table exists once a file has been opened. Nothing here may stop the program: closing everything
+// is what a stop does, and a stop that can stop is a loop.
+fn __f_rec(h: int) -> int { peek64(__global(11)) + (h - 3) * 64 }
+
+// The slot number, or -1 when the file cannot be opened.
+fn __f_open(path: int, mode: int) -> int {
+    t := __ftab()
+    i := 0
+    while i < 16 {
+        r := t + i * 64
+        if peek64(r) == 0 {
+            fd := __os_open(path + 16, mode)
+            if fd < 0 { return -1 }
+            poke64(r, 1)
+            poke64(r + 8, fd)
+            poke64(r + 16, mode)
+            poke64(r + 32, 0)
+            poke64(r + 40, 0)
+            poke64(r + 48, 0)
+            if peek64(r + 24) == 0 {
+                b := __os_alloc(65536)
+                if b == 0 { __die("out of memory") }
+                poke64(r + 24, b)
+            }
+            return i + 3
+        }
+        i += 1
+    }
+    __die("too many files open at once")
+    -1
+}
+
+fn __f_cannot_open(path: int) { __cannot("cannot open", path) }
+
+fn __f_flush(r: int) {
+    n := peek64(r + 32)
+    if n > 0 {
+        poke64(r + 32, 0)
+        __write_all(peek64(r + 8), peek64(r + 24), n)
+    }
+}
+
+fn __f_close(h: int) {
+    if h < 3 { return }
+    r := __f_rec(h)
+    if peek64(r) == 0 { return }
+    if peek64(r + 16) != 0 { __f_flush(r) }
+    __os_close(peek64(r + 8))
+    poke64(r, 0)
+}
+
+// Whatever the program leaves open is flushed and closed, even when it stops with a mistake.
+fn __f_close_all() {
+    if peek64(__global(11)) == 0 { return }
+    i := 3
+    while i < 19 {
+        __f_close(i)
+        i += 1
+    }
+}
+
+fn __f_write(h: int, s: int) {
+    n := peek64(s + 8)
+    if h == 1 {
+        __out_raw(s + 16, n)
+        return
+    }
+    if h == 2 {
+        __flush()
+        __write_all(2, s + 16, n)
+        return
+    }
+    if h == 0 { __die("cannot write to standard input") }
+    r := __f_rec(h)
+    if peek64(r + 16) == 0 { __die("this file was opened to be read; use create! or append! to write") }
+    used := peek64(r + 32)
+    if used + n > 65536 {
+        __f_flush(r)
+        used = 0
+        if n > 65536 {
+            __write_all(peek64(r + 8), s + 16, n)
+            return
+        }
+    }
+    __copy1(peek64(r + 24) + used, s + 16, n)
+    poke64(r + 32, used + n)
+}
+
+fn __f_posp(h: int) -> int {
+    if h == 0 { return __global(6) }
+    __f_rec(h) + 40
+}
+
+fn __f_fillp(h: int) -> int {
+    if h == 0 { return __global(5) }
+    __f_rec(h) + 32
+}
+
+fn __f_bufp(h: int) -> int {
+    if h == 0 { return __global(0) + 66560 }
+    peek64(__f_rec(h) + 24)
+}
+
+// Makes sure there are unread bytes in the buffer; false at the end of the file.
+fn __f_have(h: int) -> bool {
+    if h == 0 { return __fill() }
+    if h < 3 { __die("cannot read from standard output or error") }
+    r := __f_rec(h)
+    if peek64(r + 16) != 0 { __die("this file was opened to be written; use open! to read") }
+    if peek64(r + 40) < peek64(r + 32) { return true }
+    if peek64(r + 48) != 0 { return false }
+    n := __os_read(peek64(r + 8), peek64(r + 24), 65536)
+    if n <= 0 {
+        poke64(r + 48, 1)
+        return false
+    }
+    poke64(r + 32, n)
+    poke64(r + 40, 0)
+    true
+}
+
+// A line without its line ending; a carriage return before it goes too.
+fn __f_text(at: int, n: int) -> int {
+    if n > 0 and peek8(at + n - 1) == 13 { n -= 1 }
+    __str_from(at, n)
+}
+
+fn __f_next_line(h: int) -> int {
+    posp := __f_posp(h)
+    fillp := __f_fillp(h)
+    acc := 0
+    cap := 0
+    total := 0
+    while __f_have(h) {
+        buf := __f_bufp(h)
+        pos := peek64(posp)
+        fill := peek64(fillp)
+        i := pos
+        while i < fill and peek8(buf + i) != 10 { i += 1 }
+        len := i - pos
+        found := i < fill
+        if found and total == 0 {
+            poke64(posp, i + 1)
+            return __f_text(buf + pos, len)
+        }
+        if total + len > cap {
+            cap = (total + len) * 2
+            if cap < 4096 { cap = 4096 }
+            bigger := __alloc(cap)
+            __copy1(bigger, acc, total)
+            acc = bigger
+        }
+        __copy1(acc + total, buf + pos, len)
+        total += len
+        if found {
+            poke64(posp, i + 1)
+            return __f_text(acc, total)
+        }
+        poke64(posp, i)
+    }
+    __f_text(acc, total)
+}
+
+fn __f_next_chunk(h: int, n: int) -> int {
+    if n <= 0 { __die("chunks! needs a size above 0") }
+    s := __str_new(n)
+    posp := __f_posp(h)
+    fillp := __f_fillp(h)
+    got := 0
+    while got < n and __f_have(h) {
+        pos := peek64(posp)
+        take := peek64(fillp) - pos
+        if take > n - got { take = n - got }
+        __copy1(s + 16 + got, __f_bufp(h) + pos, take)
+        poke64(posp, pos + take)
+        got += take
+    }
+    poke64(s + 8, got)
+    poke8(s + 16 + got, 0)
+    s
 }
 
 fn __clock() -> int { __os_clock() }
@@ -1639,11 +1840,17 @@ os "wasm" {
         out := __wasi_scratch() + 32
         how := 0
         rights := 2
+        fdflags := 0
         if write != 0 {
             how = 9
             rights = 64
         }
-        if __wasi_open(3, 1, path, n, how, rights, 0, 0, out) != 0 { return -1 }
+        // Appending keeps what is there and writes at the end.
+        if write == 2 {
+            how = 1
+            fdflags = 1
+        }
+        if __wasi_open(3, 1, path, n, how, rights, 0, fdflags, out) != 0 { return -1 }
         peek32(out)
     }
     fn __os_close(fd: int) { __wasi_close(fd) }
@@ -1723,6 +1930,16 @@ os "macos" {
     fn __int(v: int) -> int { v << 32 >> 32 }
 
     fn __os_open(path: int, write: int) -> int {
+        if write == 2 {
+            // O_WRONLY | O_APPEND; a missing file is created first (open's mode argument does not
+            // go through this call the way C passes it).
+            fd := __int(__c_open(path, 9))
+            if fd >= 0 { return fd }
+            made := __int(__c_creat(path, 420))
+            if made < 0 { return made }
+            __c_close(made)
+            return __int(__c_open(path, 9))
+        }
         if write != 0 { return __int(__c_creat(path, 420)) }
         __int(__c_open(path, 0))
     }
@@ -1869,7 +2086,8 @@ os "linux-x64" "linux-arm64" {
     fn __os_read(fd: int, at: int, n: int) -> int { syscall!(__nr_read(), fd, at, n) }
     fn __os_open(path: int, write: int) -> int {
         flags := 0
-        if write != 0 { flags = 577 }
+        if write == 1 { flags = 577 }
+        if write == 2 { flags = 1089 }
         syscall!(__nr_openat(), -100, path, flags, 420)
     }
     fn __os_close(fd: int) { syscall!(__nr_close(), fd) }
@@ -1992,6 +2210,8 @@ os "windows" {
         peek32(done)
     }
     fn __os_open(path: int, write: int) -> int {
+        // FILE_APPEND_DATA, and OPEN_ALWAYS so that a missing file is made.
+        if write == 2 { return __w_create(path, 4, 0, 0, 4, 128, 0) }
         if write != 0 { return __w_create(path, 1073741824, 0, 0, 2, 128, 0) }
         __w_create(path, 2147483648, 1, 0, 3, 128, 0)
     }

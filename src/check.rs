@@ -81,9 +81,15 @@ struct Checker<'a> {
     errors: Vec<Error>,
     /// Names whose declaration was a mistake: using them is not another one.
     poisoned: HashSet<String>,
+    /// Files whose `with` block has ended.
+    dead_files: HashSet<String>,
+    /// The next call is the opener of a `with`.
+    in_opener: bool,
 }
 
 type R<T> = Result<T, Error>;
+
+const NO_STORE: &str = "a file cannot be stored: pass it to a function or use it where it was opened";
 
 fn err<T>(e: &Expr, msg: impl Into<String>) -> R<T> {
     Err(Error::new(e.line, e.col, msg.into()))
@@ -108,6 +114,7 @@ pub fn type_name(t: &Ty, records: &[RecInfo]) -> String {
             format!("fn({}){ret}", params.join(", "))
         }
         Ty::Unit => "nothing".into(),
+        Ty::File => "file".into(),
         Ty::Never => "never".into(),
         Ty::Unknown => "?".into(),
     }
@@ -141,6 +148,7 @@ impl Types {
                 "float" => Ty::Float,
                 "bool" => Ty::Bool,
                 "str" => Ty::Str,
+                "File" => Ty::File,
                 _ => match self.names.get(n) {
                     Some(i) => Ty::Rec(*i),
                     None if self.templates.contains_key(n) => {
@@ -446,6 +454,9 @@ pub fn check(prog: &mut Program) -> R<Checked> {
             Some(t) => types.resolve(t, &none)?,
             None => Ty::Unit,
         };
+        if ret == Ty::File && !f.prelude {
+            return err_at(f.line, "a function cannot give back a file: a file lives only inside its 'with' block");
+        }
         if !f.prelude && f.name.starts_with("__") {
             return err_at(f.line, "names starting with '__' belong to the runtime");
         }
@@ -474,6 +485,8 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         comptime_floor: 0,
         errors: Vec::new(),
         poisoned: HashSet::new(),
+        dead_files: HashSet::new(),
+        in_opener: false,
     };
 
     // Top-level `$` constants are visible inside every function.
@@ -801,7 +814,7 @@ impl Checker<'_> {
     fn expect(&mut self, e: &mut Expr, want: &Ty) -> R<()> {
         let got = self.expr(e, Some(want))?;
         // The runtime sees every value as the word it is.
-        let raw = self.prelude && *want == Ty::Int && got.is_heap();
+        let raw = self.prelude && *want == Ty::Int && (got.is_heap() || got == Ty::File);
         if got != *want && got != Ty::Never && !raw {
             return err(e, format!("expected {}, found {}", self.name_of(want), self.name_of(&got)));
         }
@@ -870,6 +883,22 @@ impl Checker<'_> {
                 self.block(body, None)?;
                 self.loops -= 1;
                 self.scopes.pop();
+            }
+            Stmt::With { var, opener, fail, body, .. } => {
+                self.in_opener = true;
+                let got = self.expr(opener, None);
+                self.in_opener = false;
+                if got? != Ty::File {
+                    return err(opener, "'with' needs open!, create! or append!");
+                }
+                if let Some(fail) = fail {
+                    self.block(fail, None)?;
+                }
+                self.scopes.push(vec![Var { name: var.clone(), ty: Ty::File, constant: false, shared: false }]);
+                let result = self.block(body, None);
+                self.scopes.pop();
+                self.dead_files.insert(var.clone());
+                result?;
             }
             Stmt::Break(line) | Stmt::Continue(line) => {
                 if self.loops == 0 {
@@ -1273,9 +1302,22 @@ impl Checker<'_> {
                             return fail(format!("'$' runs while compiling, so it cannot see '{name}'"));
                         }
                         let ty = v.ty.clone();
+                        if ty == Ty::File && !self.prelude {
+                            if self.lambdas.last().is_some_and(|l| depth < l.0) {
+                                return fail("a closure cannot use a file".into());
+                            }
+                            if depth < self.each_floor {
+                                return fail("an 'each' body cannot use a file".into());
+                            }
+                            return fail(NO_STORE.into());
+                        }
                         self.capture(name, depth, &ty);
                         ty
                     }
+                    None if self.dead_files.contains(name) => {
+                        return fail(format!("'{name}' is a file and only lives inside its 'with' block"));
+                    }
+                    None if matches!(name.as_str(), "stdin" | "stdout" | "stderr") => return fail(NO_STORE.into()),
                     None if self.sigs.contains_key(name) || self.templates.contains_key(name) => {
                         return fail(format!("'{name}' is a function; to pass it as a value write 'fn(...) {{ {name}(...) }}'"));
                     }
@@ -1688,6 +1730,13 @@ impl Checker<'_> {
 
     /// `!` functions only from `!` functions and the top level.
     fn may_call(&self, name: &str, line: u32, col: u32) -> R<()> {
+        // A loop over a file calls the runtime; the user wrote `lines!` or `chunks!`.
+        let shown = match name {
+            "__f_more!" | "__f_line!" => "lines!",
+            "__f_chunk!" => "chunks!",
+            n => n,
+        };
+        let name = shown;
         if name.ends_with('!') && !self.effects && !(self.comptime && name == "read!") {
             return Err(Error::new(line, col, if !self.lambdas.is_empty() {
                 format!("a closure cannot touch the outside world, so it cannot call '{name}'")
@@ -1702,8 +1751,34 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// A file may be handed to a function: the one place a file can go besides where it was opened.
+    fn file_arg(&mut self, a: &mut Expr) -> bool {
+        let ExprKind::Var(name) = &mut a.kind else { return false };
+        self.qualify(name);
+        let known = match self.lookup(name) {
+            Some((depth, v)) => {
+                v.ty == Ty::File
+                    && !self.lambdas.last().is_some_and(|l| depth < l.0)
+                    && depth >= self.each_floor
+            }
+            None => matches!(name.as_str(), "stdin" | "stdout" | "stderr"),
+        };
+        if known {
+            a.ty = Ty::File;
+        }
+        known
+    }
+
     fn call(&mut self, name: &str, args: &mut [Expr], want: Option<&Ty>, line: u32, col: u32) -> R<Ty> {
         let fail = |msg: String| Err::<Ty, _>(Error::new(line, col, msg));
+        let opener = std::mem::take(&mut self.in_opener);
+        let opens = matches!(name, "open!" | "create!" | "append!");
+        if opens && !opener {
+            return fail(format!("a file has to be opened by 'with': with f := {name} path {{ ... }}"));
+        }
+        if matches!(name, "lines!" | "chunks!") {
+            return fail(format!("'{name}' only works in a for loop: for x in {name}(f) {{ ... }}"));
+        }
         let visible = self.visible(name);
         let user = self.sigs.get(name).filter(|_| visible).map(|s| (s.params.clone(), s.ret.clone()));
         let external = self.externs.iter().find(|x| visible && x.name == name);
@@ -1713,6 +1788,12 @@ impl Checker<'_> {
                 return fail(format!("'{name}' takes {} values, given {}", params.len(), args.len()));
             }
             for (a, t) in args.iter_mut().zip(&params) {
+                if self.file_arg(a) {
+                    if *t != Ty::File && !(self.prelude && *t == Ty::Int) {
+                        return err(a, format!("expected {}, found file", self.name_of(t)));
+                    }
+                    continue;
+                }
                 self.expect(a, t)?;
             }
             return Ok(ret);
@@ -1738,6 +1819,10 @@ impl Checker<'_> {
         };
         let mut types = Vec::with_capacity(args.len());
         for (i, a) in args.iter_mut().enumerate() {
+            if self.file_arg(a) {
+                types.push(Ty::File);
+                continue;
+            }
             // `push(xs, [])` needs the list type as a hint for its second value.
             let hint = match (name, i, types.first()) {
                 ("push" | "contains", 1, Some(Ty::List(t))) => Some((**t).clone()),
@@ -1754,7 +1839,11 @@ impl Checker<'_> {
             ("print!" | "show!", _) => Unit,
             ("read!", [Str]) => Str,
             ("read!", [Str, Int]) => list(Int),
-            ("write!", [Str, Str]) => Unit,
+            ("write!", [Str, Str] | [File, Str]) => Unit,
+            ("open!" | "create!" | "append!", [Str]) => File,
+            ("__f_more!", [File]) => Bool,
+            ("__f_line!", [File]) => Str,
+            ("__f_chunk!", [File, Int]) => Str,
             ("input!", []) => Str,
             ("eof!", []) => Bool,
             ("args!", []) => list(Str),
@@ -1828,7 +1917,7 @@ impl Checker<'_> {
                 if self.lookup(name).is_some() {
                     return fail(format!("'{name}' is a variable, not a function"));
                 }
-                let known = ["print!", "show!", "read!", "write!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
+                let known = ["print!", "show!", "read!", "write!", "open!", "create!", "append!", "lines!", "chunks!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
                 if known.contains(&name) {
                     return fail(format!("'{name}' does not work with ({})", given.join(", ")));
                 }
@@ -1970,6 +2059,13 @@ fn walk(body: &[Stmt], f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
                 }
                 walk(body, f, g);
             }
+            Stmt::With { opener, fail, body, .. } => {
+                walk_expr(opener, f, g);
+                if let Some(fail) = fail {
+                    walk(fail, f, g);
+                }
+                walk(body, f, g);
+            }
             Stmt::Return(Some(e), _) => walk_expr(e, f, g),
             Stmt::Return(None, _) | Stmt::Break(_) | Stmt::Continue(_) => {}
         }
@@ -2010,7 +2106,7 @@ pub fn const_reads(e: &Expr, module: &str, funcs: &[Func], known: &HashSet<&str>
                 _ => {}
             },
             &mut |s| match s {
-                Stmt::Let { name, .. } | Stmt::For { var: name, .. } => declared.borrow_mut().push(name.clone()),
+                Stmt::Let { name, .. } | Stmt::For { var: name, .. } | Stmt::With { var: name, .. } => declared.borrow_mut().push(name.clone()),
                 Stmt::Unpack { targets, declare: true, .. } => {
                     for t in targets {
                         if let ExprKind::Var(n) = &t.kind {
