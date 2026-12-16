@@ -157,9 +157,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
     }
     let mut module = compile::compile_module(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
-    if keep_source {
-        module.data.extend(btb::embed(source));
-    }
+    module.data.extend(btb::embed(keep_source.then_some(source), 2));
     let arm = matches!(target, Target::MacArm | Target::LinuxArm);
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
@@ -175,9 +173,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
 fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, mirror: bool) -> Result<(Vec<u8>, String), String> {
     let (mut module, header, signatures) = compile::compile_clib(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
-    if mirror {
-        module.data.extend(btb::embed(source));
-    }
+    module.data.extend(btb::embed(mirror.then_some(source), 2));
     if target == Target::Wasm {
         // Where a function starts is its number; the table travels beside the code.
         let numbers: Vec<usize> = (0..module.funcs.len()).collect();
@@ -244,9 +240,7 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
 /// A native program. `keep_source` tucks the source inside, for exact decompilation.
 fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> Result<Vec<u8>, String> {
     let mut module = build_module(source, path, target)?;
-    if keep_source {
-        module.data.extend(btb::embed(source));
-    }
+    module.data.extend(btb::embed(keep_source.then_some(source), 2));
     if target == Target::Wasm {
         return wasm::write(&module, wasm::Kind::Program).map_err(|why| format!("{}: {why}", path.display()));
     }
@@ -394,7 +388,7 @@ fn build(args: &[String]) -> Result<i32, String> {
         (out.unwrap_or_else(|| default("cmd")), polyglot::script(&programs).into_bytes())
     } else if portable {
         let module = build_module(&source, &input, Target::Vm)?;
-        (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str())))
+        (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str()), 2))
     } else {
         let target = target.or_else(Target::host).ok_or("this computer has no native target; use --btb, or --target to build for another one")?;
         let extension = match target {

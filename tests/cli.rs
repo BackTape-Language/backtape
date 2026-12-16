@@ -427,3 +427,28 @@ fn the_wrapping_pragma_survives_windows_line_endings() {
     std::fs::write(dir.join("w.bt"), "// bt: wrapping\r\nx := 9223372036854775807\r\nprint! x + 1\r\n").unwrap();
     assert_eq!(ok(run(&dir, BT, &["run", "w.bt"])).trim(), "-9223372036854775808");
 }
+
+#[test]
+fn builds_are_byte_identical_and_carry_a_marker() {
+    let dir = scratch("determinism");
+    let file = source("hello.bt");
+    for flags in [&[][..], &["--strip"], &["--btb"], &["--btb", "--strip"]] {
+        let mut outputs = Vec::new();
+        for n in 0..2 {
+            let out = dir.join(format!("p{n}"));
+            let out = if flags.contains(&"--btb") { out.with_extension("btb") } else { out };
+            let mut args = vec!["build", &file, "-o", out.to_str().unwrap()];
+            args.extend_from_slice(flags);
+            ok(run(&dir, BT, &args));
+            outputs.push(std::fs::read(&out).unwrap());
+        }
+        assert_eq!(outputs[0], outputs[1], "{flags:?}: two builds differ");
+    }
+    // Mirrored output decompiles to the exact source; stripped output still translates.
+    let exe = dir.join(if cfg!(windows) { "m.exe" } else { "m" });
+    let exe = exe.to_str().unwrap();
+    ok(run(&dir, BT, &["build", &file, "-o", exe]));
+    assert_eq!(ok(run(&dir, BT, &["decompile", exe])), std::fs::read_to_string(&file).unwrap());
+    ok(run(&dir, BT, &["build", &file, "--strip", "-o", exe]));
+    assert!(ok(run(&dir, BT, &["decompile", exe])).starts_with("// "));
+}

@@ -4,13 +4,42 @@
 use crate::ir::*;
 
 const MAGIC: &[u8; 4] = b"BTB\x01";
-/// Marks embedded source inside a native executable.
+/// The mark 1.6 and earlier put before embedded source in a native file.
 pub const SOURCE_MARK: &[u8; 12] = b"\0\xB7BACKTAPE\x01\0";
+/// The mark every build from 1.7 on carries: a [`Marker`], then the source if it was kept.
+pub const MARK: &[u8; 12] = b"\0\xB7BACKTAPE\x02\0";
 const MAX_VREGS: u64 = 1 << 20;
 
 pub struct Btb {
     pub module: Module,
     pub source: Option<String>,
+    pub marker: Option<Marker>,
+}
+
+/// What a build says about itself. A label anyone can edit, not a proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marker {
+    /// The exact source is inside.
+    pub mirrored: bool,
+    pub version: [u8; 3],
+    pub level: u8,
+}
+
+impl Marker {
+    pub fn current(mirrored: bool, level: u8) -> Marker {
+        let mut parts = env!("CARGO_PKG_VERSION").split('.').map(|p| p.parse().unwrap_or(0));
+        let mut next = || parts.next().unwrap_or(0);
+        Marker { mirrored, version: [next(), next(), next()], level }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 5] {
+        [self.mirrored as u8, self.version[0], self.version[1], self.version[2], self.level]
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Marker> {
+        let b: &[u8; 5] = b.get(..5)?.try_into().ok()?;
+        (b[0] <= 1 && b[4] <= 3).then_some(Marker { mirrored: b[0] == 1, version: [b[1], b[2], b[3]], level: b[4] })
+    }
 }
 
 pub fn is_btb(bytes: &[u8]) -> bool {
@@ -87,19 +116,44 @@ pub fn decompress(data: &[u8]) -> Option<Vec<u8>> {
     (out.len() == size).then_some(out)
 }
 
-/// The bytes to append to an executable's constants so that it can be decompiled exactly.
-pub fn embed(source: &str) -> Vec<u8> {
-    let packed = compress(source.as_bytes());
-    let mut out = SOURCE_MARK.to_vec();
-    out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
-    out.extend_from_slice(&packed);
+/// The bytes to append to an executable's constants: the marker, and the source if it is kept,
+/// so that the file can be decompiled exactly.
+pub fn embed(source: Option<&str>, level: u8) -> Vec<u8> {
+    let mut out = MARK.to_vec();
+    out.extend_from_slice(&Marker::current(source.is_some(), level).to_bytes());
+    if let Some(source) = source {
+        let packed = compress(source.as_bytes());
+        out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&packed);
+    }
     out
 }
 
-pub fn embedded_source(file: &[u8]) -> Option<String> {
-    let at = file.windows(SOURCE_MARK.len()).rposition(|w| w == SOURCE_MARK)? + SOURCE_MARK.len();
+/// Where the last [`MARK`] ends, and the marker after it.
+fn marked(file: &[u8]) -> Option<(usize, Marker)> {
+    let at = file.windows(MARK.len()).rposition(|w| w == MARK)? + MARK.len();
+    Some((at + 5, Marker::from_bytes(file.get(at..)?)?))
+}
+
+/// The marker of a build from 1.7 or later: a program, library, Python module, wasm or `.btb`.
+pub fn marker(file: &[u8]) -> Option<Marker> {
+    if is_btb(file) {
+        return decode(file)?.marker;
+    }
+    marked(file).map(|m| m.1)
+}
+
+fn unpack(file: &[u8], at: usize) -> Option<String> {
     let len = u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?) as usize;
     String::from_utf8(decompress(file.get(at + 4..at.checked_add(4 + len)?)?)?).ok()
+}
+
+pub fn embedded_source(file: &[u8]) -> Option<String> {
+    if let Some((at, marker)) = marked(file) {
+        return if marker.mirrored { unpack(file, at) } else { None };
+    }
+    let at = file.windows(SOURCE_MARK.len()).rposition(|w| w == SOURCE_MARK)? + SOURCE_MARK.len();
+    unpack(file, at)
 }
 
 struct Writer(Vec<u8>);
@@ -258,14 +312,12 @@ impl Writer {
     }
 }
 
-pub fn encode(m: &Module, source: Option<&str>) -> Vec<u8> {
+pub fn encode(m: &Module, source: Option<&str>, level: u8) -> Vec<u8> {
     let mut w = Writer(MAGIC.to_vec());
-    match source {
-        Some(s) => {
-            w.0.push(1);
-            w.bytes(&compress(s.as_bytes()));
-        }
-        None => w.0.push(0),
+    w.0.push(2);
+    w.0.extend_from_slice(&Marker::current(source.is_some(), level).to_bytes());
+    if let Some(s) = source {
+        w.bytes(&compress(s.as_bytes()));
     }
     w.num(m.main as u64);
     w.num(m.bss as u64);
@@ -429,9 +481,19 @@ impl FuncLimits {
 
 pub fn decode(file: &[u8]) -> Option<Btb> {
     let mut r = Reader { data: file.strip_prefix(MAGIC)? };
-    let source = match r.byte()? {
-        0 => None,
-        1 => Some(String::from_utf8(decompress(&r.bytes()?)?).ok()?),
+    // Files from 1.6 and earlier have format 0 or 1 and no marker.
+    let (marker, source) = match r.byte()? {
+        0 => (None, None),
+        1 => (None, Some(String::from_utf8(decompress(&r.bytes()?)?).ok()?)),
+        2 => {
+            let mut raw = [0; 5];
+            for b in &mut raw {
+                *b = r.byte()?;
+            }
+            let marker = Marker::from_bytes(&raw)?;
+            let source = if marker.mirrored { Some(String::from_utf8(decompress(&r.bytes()?)?).ok()?) } else { None };
+            (Some(marker), source)
+        }
         _ => return None,
     };
     let main = r.num()? as usize;
@@ -478,7 +540,7 @@ pub fn decode(file: &[u8]) -> Option<Btb> {
         return None;
     }
     let guard = vec![false; funcs.len()];
-    Some(Btb { module: Module { exports: Vec::new(), floats: Vec::new(), funcs, imports, data, bss, main, guard, overflow: None }, source })
+    Some(Btb { module: Module { exports: Vec::new(), floats: Vec::new(), funcs, imports, data, bss, main, guard, overflow: None }, source, marker })
 }
 
 #[cfg(test)]
@@ -499,7 +561,7 @@ mod tests {
     fn damaged_files_are_refused_not_trusted() {
         let source = "print! \"hi\"";
         let module = crate::compile::compile(source, std::path::Path::new("t.bt"), crate::compile::Target::Vm).unwrap();
-        let good = encode(&module, Some(source));
+        let good = encode(&module, Some(source), 2);
         assert_eq!(decode(&good).unwrap().source.as_deref(), Some(source));
         for cut in 0..good.len() {
             assert!(decode(&good[..cut]).is_none());
@@ -510,5 +572,70 @@ mod tests {
             bad[at] ^= 0x5A;
             let _ = decode(&bad);
         }
+    }
+
+    #[test]
+    fn marker_round_trips() {
+        let m = Marker { mirrored: true, version: [1, 7, 0], level: 3 };
+        assert_eq!(Marker::from_bytes(&m.to_bytes()), Some(m));
+        assert_eq!(Marker::from_bytes(&[2, 1, 7, 0, 3]), None);
+        assert_eq!(Marker::from_bytes(&[1, 1, 7, 0, 4]), None);
+    }
+
+    #[test]
+    fn old_source_mark_still_decodes() {
+        let packed = compress(b"print! \"old\"");
+        let mut file = b"junk".to_vec();
+        file.extend_from_slice(SOURCE_MARK);
+        file.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        file.extend_from_slice(&packed);
+        assert_eq!(embedded_source(&file).as_deref(), Some("print! \"old\""));
+        assert_eq!(marker(&file), None);
+    }
+
+    #[test]
+    fn stripped_embed_has_marker_and_no_source() {
+        let file = [&b"code"[..], &embed(None, 1)].concat();
+        let m = marker(&file).unwrap();
+        assert!(!m.mirrored);
+        assert_eq!(m.level, 1);
+        assert_eq!(embedded_source(&file), None);
+        let kept = [&b"code"[..], &embed(Some("x := 1"), 3)].concat();
+        assert_eq!(marker(&kept).map(|m| (m.mirrored, m.level)), Some((true, 3)));
+        assert_eq!(embedded_source(&kept).as_deref(), Some("x := 1"));
+    }
+
+    #[test]
+    fn btb_with_and_without_source_keeps_marker() {
+        let module = crate::compile::compile("print! \"hi\"", std::path::Path::new("t.bt"), crate::compile::Target::Vm).unwrap();
+        let with = decode(&encode(&module, Some("print! \"hi\""), 2)).unwrap();
+        assert_eq!(with.marker.map(|m| m.mirrored), Some(true));
+        assert!(with.source.is_some());
+        let without = decode(&encode(&module, None, 0)).unwrap();
+        assert_eq!(without.marker.map(|m| (m.mirrored, m.level)), Some((false, 0)));
+        assert!(without.source.is_none());
+        assert_eq!(marker(&encode(&module, None, 1)).map(|m| m.level), Some(1));
+    }
+
+    #[test]
+    fn old_btb_formats_zero_and_one_still_decode() {
+        let module = crate::compile::compile("print! \"hi\"", std::path::Path::new("t.bt"), crate::compile::Target::Vm).unwrap();
+        let new = encode(&module, None, 2);
+        // Rebuild the old layout: format byte 0, no marker.
+        let mut old = MAGIC.to_vec();
+        old.push(0);
+        old.extend_from_slice(&new[MAGIC.len() + 1 + 5..]);
+        let d = decode(&old).unwrap();
+        assert!(d.marker.is_none() && d.source.is_none());
+        let src = "print! \"hi\"";
+        let mut old1 = MAGIC.to_vec();
+        old1.push(1);
+        let packed = compress(src.as_bytes());
+        old1.push(packed.len() as u8);
+        old1.extend_from_slice(&packed);
+        old1.extend_from_slice(&new[MAGIC.len() + 1 + 5..]);
+        let d = decode(&old1).unwrap();
+        assert!(d.marker.is_none());
+        assert_eq!(d.source.as_deref(), Some(src));
     }
 }
