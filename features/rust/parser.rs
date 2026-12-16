@@ -63,9 +63,14 @@ pub struct Parsed {
     pub refusals: Vec<(u32, String)>,
 }
 
-pub fn parse_file(src: &str, cfg: &Cfg) -> Result<Parsed, ParseError> {
-    let toks = crate::lexer::lex(src).map_err(|(line, what)| ParseError { line, what })?;
-    let mut p = Parser { toks, pos: 0, next_id: 0, refusals: vec![], cfg, macros: HashMap::new(), depth: 0 };
+/// `ids` numbers the nodes and `first_line` is added to every line, so that the files of one
+/// program do not share either.
+pub fn parse_file(src: &str, cfg: &Cfg, ids: &mut u32, first_line: u32) -> Result<Parsed, ParseError> {
+    let mut toks = crate::lexer::lex(src).map_err(|(line, what)| ParseError { line: line + first_line, what })?;
+    for t in &mut toks {
+        t.line += first_line;
+    }
+    let mut p = Parser { toks, pos: 0, next_id: *ids, refusals: vec![], cfg, macros: HashMap::new(), depth: 0 };
     // Inner attributes (`#![allow(...)]`) say nothing a translation needs.
     while p.is_p("#") && p.peek_at(1) == &Tok::P("!") {
         p.pos += 2;
@@ -77,6 +82,7 @@ pub fn parse_file(src: &str, cfg: &Cfg) -> Result<Parsed, ParseError> {
             items.push(item);
         }
     }
+    *ids = p.next_id;
     Ok(Parsed { file: File { items }, refusals: p.refusals })
 }
 
@@ -399,8 +405,8 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let name = self.ident()?;
                 if self.eat_p(";") {
-                    // The driver reads the file this names.
-                    return Ok(Some(ItemKind::Mod { name, items: vec![] }));
+                    // The driver reads the file this names; the `;` marks it.
+                    return Ok(Some(ItemKind::Mod { name: format!("{name};"), items: vec![] }));
                 }
                 self.expect_open('{')?;
                 let mut items = Vec::new();
@@ -2292,7 +2298,7 @@ fn rewrite_format(
                         k = j + 1;
                         continue;
                     }
-                    if sc[k] == '*' {
+                    if sc[k] == '*' && k > 0 && sc[k - 1] == '.' {
                         return Err("the '.*' precision in a format string".into());
                     }
                     spec2.push(sc[k]);

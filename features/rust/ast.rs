@@ -1,6 +1,9 @@
 //! What the parser makes of Rust. Every expression has an id so the type checker can note what it
 //! found there, and a line for the messages a translated program stops with.
 
+// The tree and the types keep more than the translator reads so far.
+#![allow(dead_code)]
+
 use crate::lexer::Token;
 
 pub type Id = u32;

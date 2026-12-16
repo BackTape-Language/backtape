@@ -35,7 +35,7 @@ fn every_form_of_the_syntax_is_read() {
 }
 
 /// Each snippet, the construct the translator must name, and the line it is on.
-const REFUSED: [(&str, &str, u32); 13] = [
+const REFUSED: [(&str, &str, u32); 18] = [
     ("fn main() {\n    unsafe { let x = 1; }\n}\n", "unsafe", 2),
     ("fn f(x: Box<dyn Fn(i32) -> i32>) {}\nfn main() {}\n", "dyn Trait", 1),
     ("async fn f() {}\nfn main() {}\n", "async", 1),
@@ -49,6 +49,12 @@ const REFUSED: [(&str, &str, u32); 13] = [
     ("fn f() -> impl Iterator<Item = i32> { 0..3 }\nfn main() {}\n", "impl Trait in return position", 1),
     ("use std::sync::Mutex;\nfn main() {}\n", "Mutex", 1),
     ("fn main() {\n    thread_it!();\n}\n", "the macro thread_it!", 2),
+    // What only the translation itself finds.
+    ("fn main() {\n    let mut it = [1].iter().peekable();\n}\n", "an iterator kept in a variable", 2),
+    ("fn main() {\n    let mut n = 0;\n    let mut f = || n += 1;\n    f();\n}\n", "a stored closure that changes a variable it captured", 3),
+    ("fn main() {\n    let x = std::fs::read_to_string(\"a\");\n}\n", "std::fs", 2),
+    ("use std::collections::VecDeque;\nfn main() {\n    let q: VecDeque<i32> = VecDeque::new();\n}\n", "VecDeque", 3),
+    ("fn main() {\n    for i in [1].iter().zip((1..).map(|x| x)) {}\n}\n", "an iterator that never ends", 2),
 ];
 
 #[test]
@@ -65,4 +71,52 @@ fn what_is_outside_the_subset_is_refused_by_name_with_its_line() {
         assert!(!dir.join("out").join("x.bt").exists(), "{construct}: a refused file was written");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// Every program under `tests/rust_programs/run`, and the comparison programs, built by `rustc` and
+/// by way of BackTape: the same output, and both succeed or both fail.
+#[test]
+fn translations_print_what_rustc_builds_print() {
+    if Command::new("rustc").arg("--version").output().is_err() {
+        assert!(std::env::var_os("BT_REQUIRE_RUSTC").is_none(), "rustc is required and missing");
+        eprintln!("skipped: no rustc");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut programs: Vec<PathBuf> = std::fs::read_dir(fixture("run")).unwrap().map(|e| e.unwrap().path()).collect();
+    // `lines.rs` reads files, which is outside the subset.
+    programs.extend(["fib", "sieve", "mandel", "strings", "collatz", "words"].map(|n| root.join(format!("benches/compare/{n}.rs"))));
+    programs.sort();
+    let mut wrong = Vec::new();
+    for file in &programs {
+        let name = file.file_stem().unwrap().to_str().unwrap();
+        let dir = scratch(&format!("run-{name}"));
+        let o = translate(&dir, file);
+        if !o.status.success() {
+            wrong.push(format!("{name}: {}{}", json_of(&o), String::from_utf8_lossy(&o.stderr)));
+            continue;
+        }
+        let exe = dir.join("native");
+        let built = Command::new("rustc")
+            .args(["--edition", "2024", "-O", "-C", "overflow-checks=on", "-A", "warnings", "-o"])
+            .arg(&exe)
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let want = Command::new(&exe).current_dir(&dir).output().unwrap();
+        let got = Command::new(env!("CARGO_BIN_EXE_bt")).arg("run").arg(dir.join("out").join(format!("{name}.bt"))).current_dir(&dir).output().unwrap();
+        if want.stdout != got.stdout || want.status.success() != got.status.success() {
+            wrong.push(format!(
+                "{name}: rustc ({}) printed\n{}\nthe translation ({}) printed\n{}\n{}",
+                want.status,
+                String::from_utf8_lossy(&want.stdout),
+                got.status,
+                String::from_utf8_lossy(&got.stdout),
+                String::from_utf8_lossy(&got.stderr),
+            ));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    assert!(wrong.is_empty(), "{} of {} differ:\n{}", wrong.len(), programs.len(), wrong.join("\n\n"));
 }

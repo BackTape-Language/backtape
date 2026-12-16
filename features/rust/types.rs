@@ -1,6 +1,9 @@
 //! Types and their unification. References and `Box` are erased: a `&mut Vec<T>` is a `Vec<T>`,
 //! because BackTape shares lists, maps and records by reference already.
 
+// The tree and the types keep more than the translator reads so far.
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -1,6 +1,9 @@
 //! A crate as a set of definitions: modules, functions, types, impls, traits and constants, and the
 //! rules for finding what a path names.
 
+// The tree and the types keep more than the translator reads so far.
+#![allow(dead_code)]
+
 use crate::ast::*;
 use std::collections::HashMap;
 
@@ -114,6 +117,15 @@ pub enum Found {
 }
 
 impl Program {
+    /// A type declared in `prelude.rs`.
+    pub fn std_adt(&self, name: &str) -> Option<usize> {
+        let Some(Res::Mod(m)) = self.mods.first()?.types.get("__std") else { return None };
+        match self.mods[*m].types.get(name) {
+            Some(Res::Adt(a)) => Some(*a),
+            _ => None,
+        }
+    }
+
     pub fn build(items: &[Item], tests: bool) -> Program {
         let mut p = Program::default();
         p.mods.push(Module { name: "crate".into(), ..Default::default() });

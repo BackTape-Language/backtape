@@ -3,6 +3,9 @@
 //! output: each use with different types is checked again with those types, so everything here is
 //! concrete (apart from variables still being solved).
 
+// The tree and the types keep more than the translator reads so far.
+#![allow(dead_code)]
+
 #[path = "stdcheck.rs"]
 mod stdcheck;
 
@@ -95,6 +98,8 @@ pub struct Cx<'p> {
     closure_rets: Vec<Ty>,
     /// `collect()` calls whose target type was not known yet: the target, the item type.
     pending: Vec<(Ty, Ty, u32)>,
+    /// `parse()` calls whose error type waits for the number type: (number, error, line).
+    parses: Vec<(Ty, Ty, u32)>,
 }
 
 type Err = (u32, String);
@@ -126,6 +131,7 @@ pub fn check(prog: &Program, inst: &Instance) -> Checked {
         loops: vec![],
         closure_rets: vec![],
         pending: vec![],
+        parses: vec![],
     };
     if cx.self_ty.is_none()
         && let Some(i) = f.impl_id
@@ -475,7 +481,7 @@ impl<'p> Cx<'p> {
         };
         let env: HashMap<String, Ty> = adt.generics.iter().cloned().zip(targs.iter().cloned()).collect();
         let module = adt.module;
-        let mut lower = |t: &Type, inf: &mut Infer, prog: &Program| lower_type(prog, inf, module, &env, None, None, t);
+        let lower = |t: &Type, inf: &mut Infer, prog: &Program| lower_type(prog, inf, module, &env, None, None, t);
         match fields {
             Fields::Unit => Fields2::Unit,
             Fields::Tuple(ts) => Fields2::Tuple(
@@ -1411,6 +1417,19 @@ impl<'p> Cx<'p> {
     // ---- the standard library ----
 
     pub fn flush(&mut self, last: bool) {
+        for (number, error, line) in std::mem::take(&mut self.parses) {
+            let name = match self.inf.shallow(&number) {
+                Ty::Int(_) => "ParseIntError",
+                Ty::Float => "ParseFloatError",
+                _ => {
+                    self.parses.push((number, error, line));
+                    continue;
+                }
+            };
+            if let Some(a) = self.prog.std_adt(name) {
+                self.unify_at(line, &error, &Ty::Adt(a, vec![]), "parse()");
+            }
+        }
         let pending = std::mem::take(&mut self.pending);
         for (target, item, line) in pending {
             if !self.collect_into(&target, &item, line, last) {
@@ -1600,7 +1619,7 @@ pub fn lower_type(
     impl_id: Option<usize>,
     t: &Type,
 ) -> Result<Ty, Err> {
-    let mut go = |t: &Type, inf: &mut Infer| lower_type(prog, inf, module, env, self_ty, impl_id, t);
+    let go = |t: &Type, inf: &mut Infer| lower_type(prog, inf, module, env, self_ty, impl_id, t);
     Ok(match t {
         Type::Ref(inner, _) => go(inner, inf)?,
         Type::Tuple(ts) if ts.is_empty() => Ty::Unit,
@@ -1667,7 +1686,8 @@ pub fn lower_type(
                 "f64" => Ty::Float,
                 "bool" => Ty::Bool,
                 "char" => Ty::Char,
-                "str" | "String" => Ty::Str,
+                // `Display::fmt` writes into the text it is handed.
+                "str" | "String" | "Formatter" => Ty::Str,
                 "Box" => match args.first() {
                     Some(a) => go(a, inf)?,
                     None => return Err((line, "Box without a type".into())),
@@ -1720,6 +1740,10 @@ pub fn lower_type(
                     None => Ty::Range(Box::new(inf.fresh())),
                 },
                 "Ordering" => Ty::Ordering,
+                "ParseIntError" | "ParseFloatError" => match prog.std_adt(name) {
+                    Some(a) => Ty::Adt(a, vec![]),
+                    None => return Err((line, format!("the type {name}"))),
+                },
                 "Iter" => Ty::Iter(Box::new(match args.first() {
                     Some(a) => go(a, inf)?,
                     None => inf.fresh(),

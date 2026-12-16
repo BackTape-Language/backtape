@@ -661,7 +661,10 @@ impl<'p> Cx<'p> {
                     None => self.inf.fresh(),
                 };
                 self.out.res.insert(e.id, Resolved::StdMethod("parse".into()));
-                return Ty::Result(Box::new(t), Box::new(Ty::Str));
+                let error = self.inf.fresh();
+                self.parses.push((t.clone(), error.clone(), line));
+                self.flush(false);
+                return Ty::Result(Box::new(t), Box::new(error));
             }
             "sum" | "product" if matches!(lookup, Ty::Iter(_)) => {
                 if let (Ty::Iter(item), Some(t)) = (&lookup, turbofish.first()) {
