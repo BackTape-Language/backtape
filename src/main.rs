@@ -8,6 +8,7 @@ mod clib;
 mod compile;
 mod decompile;
 mod elf;
+mod feature;
 mod git;
 mod image;
 mod inspect;
@@ -122,6 +123,8 @@ const HELP: &str = "BackTape
   bt verify FILE [SOURCE]    rebuild FILE from its source (or SOURCE) and say whether it is exactly what that builds
   bt same A B                say whether two programs are the same after normalising; never says they behave differently
   bt shader FILE             print the WGSL for each 'gpu each' loop
+  bt feature add|remove NAME | list | path NAME
+                             optional helpers (rust, cpp), downloaded for this version and checked
   bt --version
 ";
 
@@ -582,6 +585,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 }
             }
         }
+        "feature" => feature::cli(rest),
         "shader" => shader(rest.first().ok_or("usage: bt shader FILE")?),
         "help" | "--help" | "-h" => {
             print!("{HELP}");

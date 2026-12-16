@@ -14,6 +14,16 @@ exclude = ["/.github", "/dist", "/benches", "/docs", "/assets", "/web"]
 name = "bt"
 path = "src/main.rs"
 
+# Optional features, installed with `bt feature add`. They are targets of this package so that one
+# `cargo build` and one `cargo test` cover them, and they are released as their own downloads.
+[[bin]]
+name = "bt-feature-rust"
+path = "features/rust/main.rs"
+
+[[bin]]
+name = "bt-feature-cpp"
+path = "features/cpp/main.rs"
+
 [dependencies]
 
 [profile.release]

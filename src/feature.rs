@@ -1,0 +1,206 @@
+//! Optional features: prebuilt helpers that translate other languages into BackTape. They are
+//! downloaded from this version's release, checked against its `SHA256SUMS`, and kept per version
+//! under the bt home, so a feature built for another version is never run.
+
+use crate::compile::Target;
+use crate::sha256::sha256;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+pub const NAMES: [&str; 2] = ["rust", "cpp"];
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const RELEASES: &str = "https://github.com/BackTape-Language/backtape/releases/download";
+
+fn check_name(name: &str) -> Result<(), String> {
+    if NAMES.contains(&name) { Ok(()) } else { Err(format!("there is no feature '{name}'; the features are {}", NAMES.join(" and "))) }
+}
+
+/// `~/.bt`, or `%USERPROFILE%\.bt`, or whatever `BT_HOME` says.
+pub fn home() -> Result<PathBuf, String> {
+    if let Some(h) = std::env::var_os("BT_HOME") {
+        return Ok(h.into());
+    }
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).map(|h| PathBuf::from(h).join(".bt")).ok_or_else(|| format!("cannot find a home folder: {var} is not set (BT_HOME can name one)"))
+}
+
+/// Where the features of one version live.
+pub fn dir(version: &str) -> Result<PathBuf, String> {
+    Ok(home()?.join("features").join(version))
+}
+
+/// The download for a feature on a target: `bt-feature-NAME-TARGET.tar.gz`, `.zip` on Windows.
+pub fn asset(name: &str, target: &str) -> String {
+    format!("bt-feature-{name}-{target}.{}", if target.starts_with("windows") { "zip" } else { "tar.gz" })
+}
+
+fn exe(name: &str) -> String {
+    format!("bt-feature-{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn install_hint(name: &str) -> String {
+    format!("run `bt feature add {name}` to install it")
+}
+
+/// The feature's program for this version, if it is installed.
+pub fn installed(name: &str) -> Result<Option<PathBuf>, String> {
+    let path = dir(VERSION)?.join(name).join(exe(name));
+    Ok(path.is_file().then_some(path))
+}
+
+/// The versions other than this one that have the feature.
+fn elsewhere(name: &str) -> Vec<String> {
+    let Ok(root) = home().map(|h| h.join("features")) else { return Vec::new() };
+    let mut found: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|v| v.file_name() != VERSION && v.path().join(name).join(exe(name)).is_file())
+        .map(|v| v.file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Why a feature cannot be used: not installed, or installed for another version.
+fn missing(name: &str) -> String {
+    match elsewhere(name).as_slice() {
+        [] => format!("the {name} feature is not installed; {}", install_hint(name)),
+        old => format!(
+            "the {name} feature is installed for bt {}, but this is bt {VERSION}, which needs its own copy; {}",
+            old.join(" and "),
+            install_hint(name)
+        ),
+    }
+}
+
+pub fn path(name: &str) -> Result<PathBuf, String> {
+    check_name(name)?;
+    installed(name)?.ok_or_else(|| missing(name))
+}
+
+/// Runs the feature with arguments and waits for it. The translators call this from `bt translate`.
+#[allow(dead_code)]
+pub fn run(name: &str, args: &[String]) -> Result<Output, String> {
+    let program = path(name)?;
+    Command::new(&program).args(args).output().map_err(|e| format!("cannot run {}: {e}", program.display()))
+}
+
+fn spawn(mut command: Command, program: &str, why: &str) -> Result<Output, String> {
+    command.output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{program} is needed to {why}, and it is not on PATH"),
+        _ => format!("cannot run {program}: {e}"),
+    })
+}
+
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    let mut c = Command::new("curl");
+    c.args(["-fsSL", url]);
+    let o = spawn(c, "curl", "download features")?;
+    if !o.status.success() {
+        let why = String::from_utf8_lossy(&o.stderr);
+        return Err(format!("cannot download {url}: {}", why.trim()));
+    }
+    Ok(o.stdout)
+}
+
+fn hex(bytes: [u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn add(name: &str) -> Result<(), String> {
+    check_name(name)?;
+    let target = Target::host().ok_or("features are built for macOS, Linux and Windows on x86-64 and arm64")?.name();
+    let base = std::env::var("BT_RELEASE_URL").unwrap_or_else(|_| format!("{RELEASES}/v{VERSION}"));
+    let base = base.trim_end_matches('/');
+    let file = asset(name, target);
+    let sums = String::from_utf8_lossy(&fetch(&format!("{base}/SHA256SUMS"))?).into_owned();
+    let want = sums
+        .lines()
+        .find_map(|l| {
+            let (hash, f) = l.split_once(char::is_whitespace)?;
+            (f.trim().trim_start_matches('*') == file).then(|| hash.to_string())
+        })
+        .ok_or(format!("{file} is not in the SHA256SUMS of this release, so it cannot be checked and is not installed"))?;
+    let bytes = fetch(&format!("{base}/{file}"))?;
+    let got = hex(sha256(&bytes));
+    if got != want {
+        return Err(format!("{file} does not match its SHA256SUMS entry (wanted {want}, got {got}); nothing was installed"));
+    }
+    let root = dir(VERSION)?;
+    let stage = root.join(format!("{name}.part"));
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage).map_err(|e| format!("cannot create {}: {e}", stage.display()))?;
+    let done = unpack(&bytes, &file, name, &stage).and_then(|()| {
+        let target = root.join(name);
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::rename(&stage, &target).map_err(|e| format!("cannot install into {}: {e}", target.display()))
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+    done
+}
+
+fn unpack(bytes: &[u8], file: &str, name: &str, stage: &std::path::Path) -> Result<(), String> {
+    let archive = stage.join(file);
+    std::fs::write(&archive, bytes).map_err(|e| format!("cannot write {}: {e}", archive.display()))?;
+    let mut c = Command::new("tar");
+    c.arg("-xf").arg(&archive).arg("-C").arg(stage);
+    let o = spawn(c, "tar", "unpack features")?;
+    let _ = std::fs::remove_file(&archive);
+    if !o.status.success() {
+        return Err(format!("cannot unpack {file}: {}", String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    let program = stage.join(exe(name));
+    if !program.is_file() {
+        return Err(format!("{file} does not contain {}", exe(name)));
+    }
+    // A download for another version, however it got here, says so itself.
+    let said = Command::new(&program).arg("--version").output().map_err(|e| format!("cannot run {}: {e}", exe(name)))?;
+    let said = String::from_utf8_lossy(&said.stdout).trim().to_string();
+    let want = format!("bt-feature-{name} {VERSION}");
+    if said != want {
+        return Err(format!("{file} reports '{said}', but this is bt {VERSION} and needs '{want}'"));
+    }
+    Ok(())
+}
+
+pub fn remove(name: &str) -> Result<String, String> {
+    check_name(name)?;
+    let folder = dir(VERSION)?.join(name);
+    if !folder.exists() {
+        return Ok(format!("the {name} feature is not installed"));
+    }
+    std::fs::remove_dir_all(&folder).map_err(|e| format!("cannot remove {}: {e}", folder.display()))?;
+    Ok(format!("removed the {name} feature"))
+}
+
+pub fn list() -> Result<String, String> {
+    let mut out = String::new();
+    for name in NAMES {
+        match installed(name)? {
+            Some(path) => out.push_str(&format!("{name:<5} {VERSION}  {}\n", path.display())),
+            None => match elsewhere(name).as_slice() {
+                [] => out.push_str(&format!("{name:<5} not installed; {}\n", install_hint(name))),
+                old => out.push_str(&format!("{name:<5} installed for bt {} only, not for {VERSION}; {}\n", old.join(" and "), install_hint(name))),
+            },
+        }
+    }
+    Ok(out)
+}
+
+pub fn cli(args: &[String]) -> Result<i32, String> {
+    let usage = "usage: bt feature add NAME | remove NAME | list | path NAME   (NAME is rust or cpp)";
+    match args {
+        [c, name] if c == "add" => {
+            add(name)?;
+            println!("installed the {name} feature for bt {VERSION}");
+        }
+        [c, name] if c == "remove" => println!("{}", remove(name)?),
+        [c] if c == "list" => print!("{}", list()?),
+        [c, name] if c == "path" => println!("{}", path(name)?.display()),
+        _ => return Err(usage.into()),
+    }
+    Ok(0)
+}

@@ -23,15 +23,26 @@ jobs:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
       - name: Package (Unix)
         if: runner.os != 'Windows'
-        run: tar -czf ${{ matrix.name }}.tar.gz -C target/${{ matrix.target }}/release bt
+        run: |
+          tar -czf ${{ matrix.name }}.tar.gz -C target/${{ matrix.target }}/release bt
+          for f in rust cpp; do
+            tar -czf bt-feature-$f-${NAME#bt-}.tar.gz -C target/${{ matrix.target }}/release bt-feature-$f
+          done
+        env:
+          NAME: ${{ matrix.name }}
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path target/${{ matrix.target }}/release/bt.exe -DestinationPath ${{ matrix.name }}.zip
+        run: |
+          Compress-Archive -Path target/${{ matrix.target }}/release/bt.exe -DestinationPath ${{ matrix.name }}.zip
+          $suffix = "${{ matrix.name }}".Substring(3)
+          foreach ($f in "rust", "cpp") {
+            Compress-Archive -Path "target/${{ matrix.target }}/release/bt-feature-$f.exe" -DestinationPath "bt-feature-$f$suffix.zip"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: ${{ matrix.name }}.*
+          path: bt-*.*
   publish:
     needs: build
     runs-on: ubuntu-latest
