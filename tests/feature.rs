@@ -200,3 +200,19 @@ fn without_curl_it_says_what_is_missing() {
     assert!(!o.status.success() && text(&o).1.contains("curl"), "{:?}", text(&o));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn features_cargo_installed_beside_bt_count() {
+    let dir = scratch("cargo");
+    let bin = dir.join(".cargo/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let copy = bin.join(format!("bt{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(BT, &copy).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_bt-feature-rust"), bin.join(exe("rust"))).unwrap();
+    let o = Command::new(&copy).args(["feature", "list"]).env("BT_HOME", dir.join("home")).env_remove("CARGO_HOME").output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains(&format!("rust  {VERSION}")) && out.contains("cpp   not installed"), "{out}");
+    let o = Command::new(&copy).args(["feature", "remove", "rust"]).env("BT_HOME", dir.join("home")).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("came with cargo install"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

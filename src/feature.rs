@@ -45,7 +45,20 @@ fn install_hint(name: &str) -> String {
 /// The feature's program for this version, if it is installed.
 pub fn installed(name: &str) -> Result<Option<PathBuf>, String> {
     let path = dir(VERSION)?.join(name).join(exe(name));
-    Ok(path.is_file().then_some(path))
+    Ok(path.is_file().then_some(path).or_else(|| from_cargo(name)))
+}
+
+/// `cargo install backtape` puts the features beside `bt`: those count, if they are this version's.
+/// Only in cargo's folder, since a build folder holds features nobody asked for.
+fn from_cargo(name: &str) -> Option<PathBuf> {
+    let bin = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let cargo = std::env::var_os("CARGO_HOME").map(|h| PathBuf::from(h).join("bin"));
+    if !bin.ends_with(".cargo/bin") && cargo.as_deref() != Some(&bin) {
+        return None;
+    }
+    let path = bin.join(exe(name));
+    let said = Command::new(&path).arg("--version").output().ok()?;
+    (String::from_utf8_lossy(&said.stdout).trim() == format!("bt-feature-{name} {VERSION}")).then_some(path)
 }
 
 /// The versions other than this one that have the feature.
@@ -169,6 +182,9 @@ pub fn remove(name: &str) -> Result<String, String> {
     check_name(name)?;
     let folder = dir(VERSION)?.join(name);
     if !folder.exists() {
+        if from_cargo(name).is_some() {
+            return Ok(format!("the {name} feature came with cargo install; `cargo uninstall backtape` removes it"));
+        }
         return Ok(format!("the {name} feature is not installed"));
     }
     std::fs::remove_dir_all(&folder).map_err(|e| format!("cannot remove {}: {e}", folder.display()))?;
