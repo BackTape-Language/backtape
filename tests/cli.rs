@@ -618,3 +618,139 @@ fn verify_catches_edited_markers_and_other_versions() {
     let (code, text) = verified(&dir, &[path_of(&dir.join("junk"))]);
     assert_eq!(code, 3, "{text}");
 }
+
+fn same_says(dir: &Path, a: &str, b: &str) -> (i32, String) {
+    let o = run(dir, BT, &["same", a, b]);
+    (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+}
+
+const ROUTE_PROGRAMS: [&str; 20] = ["hello", "tour", "features", "stress", "maps", "generics", "escape", "consts", "types", "closures", "options", "enums", "tuples", "more", "missing", "overflow", "wrapping", "math", "bools", "streams"];
+
+#[test]
+fn same_with_itself_however_it_was_built() {
+    for name in ROUTE_PROGRAMS {
+        let dir = scratch(&format!("same-{name}"));
+        std::fs::copy(programs().join(format!("{name}.bt")), dir.join("p.bt")).unwrap();
+        let build = |args: &[&str], out: &str| {
+            let mut a = vec!["build", "p.bt", "-o", out];
+            a.extend_from_slice(args);
+            ok(run(&dir, BT, &a));
+        };
+        build(&[], "mirrored");
+        build(&["-O3"], "o3");
+        build(&["-O0", "--btb"], "mirrored0.btb");
+        build(&["--btb", "--strip"], "stripped.btb");
+        build(&["-O0", "--btb", "--strip"], "stripped0.btb");
+        for other in ["mirrored", "o3", "mirrored0.btb", "stripped.btb", "stripped0.btb"] {
+            let (code, text) = same_says(&dir, "p.bt", other);
+            assert_eq!((code, text.trim()), (0, "identical"), "{name} vs {other}");
+        }
+        // A stripped native program is translated back from machine code: identical or cannot tell,
+        // and never a failure.
+        build(&["--strip"], "stripped");
+        let (code, text) = same_says(&dir, "p.bt", "stripped");
+        assert!(code == 0 || code == 1, "{name}: {text}");
+    }
+}
+
+#[test]
+fn same_says_cannot_tell_and_never_says_different() {
+    let dir = scratch("same-different");
+    std::fs::write(dir.join("a.bt"), "fn main!() {\n    x := int(args!()[0] ?? \"1\")\n    print!(\"{x + 1}\")\n}\nmain!()\n").unwrap();
+    std::fs::write(dir.join("b.bt"), "fn main!() {\n    x := int(args!()[0] ?? \"1\")\n    print!(\"{x + 2}\")\n}\nmain!()\n").unwrap();
+    std::fs::write(dir.join("c.bt"), "print!(\"one\")\n").unwrap();
+    std::fs::write(dir.join("d.bt"), "print!(\"two\")\n").unwrap();
+    for (a, b) in [("a.bt", "b.bt"), ("c.bt", "d.bt"), ("a.bt", "c.bt")] {
+        let (code, text) = same_says(&dir, a, b);
+        assert_eq!(code, 1, "{a} {b}: {text}");
+        assert!(text.starts_with("cannot tell"), "{text}");
+        assert!(!text.contains("differ") && !text.contains("different"), "{text}");
+    }
+    // Renaming a variable on the same lines changes nothing.
+    std::fs::write(dir.join("e.bt"), "fn main!() {\n    y := int(args!()[0] ?? \"1\")\n    print!(\"{y + 1}\")\n}\nmain!()\n").unwrap();
+    assert_eq!(same_says(&dir, "a.bt", "e.bt"), (0, "identical\n".into()));
+}
+
+#[test]
+fn same_refuses_what_it_cannot_read() {
+    let dir = scratch("same-bad");
+    std::fs::write(dir.join("empty"), "").unwrap();
+    std::fs::write(dir.join("junk"), [0u8, 159, 146, 150, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("ok.bt"), "print!(\"x\")\n").unwrap();
+    for bad in ["junk", "missing"] {
+        let (code, text) = same_says(&dir, "ok.bt", bad);
+        assert_eq!(code, 2, "{bad}: {text}");
+    }
+    // An empty file is an empty program, and not the same as one that prints.
+    let (code, _) = same_says(&dir, "ok.bt", "empty");
+    assert!(code == 1 || code == 2);
+}
+
+#[test]
+fn same_programs_built_for_other_targets_cannot_be_told() {
+    let dir = scratch("same-targets");
+    let file = source("hello.bt");
+    ok(run(&dir, BT, &["build", &file, "--target", "linux-x64", "-o", "l"]));
+    ok(run(&dir, BT, &["build", &file, "--target", "windows-x64", "-o", "w.exe"]));
+    let (code, text) = same_says(&dir, "l", "w.exe");
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("built for linux-x64 and windows-x64"), "{text}");
+}
+
+/// Builds `source` as a stripped .btb at each level and gives the file's bytes.
+fn btb_at(dir: &Path, source: &str, level: &str) -> Vec<u8> {
+    let src = dir.join("o3.bt");
+    std::fs::write(&src, source).unwrap();
+    let out = dir.join(format!("o3{level}.btb"));
+    ok(run(dir, BT, &["build", level, path_of(&src), "--strip", "-o", path_of(&out)]));
+    std::fs::read(out).unwrap()
+}
+
+fn prints_at(dir: &Path, source: &str, level: &str) -> (String, String) {
+    let src = dir.join("o3.bt");
+    std::fs::write(&src, source).unwrap();
+    let o = run(dir, BT, &["run", level, path_of(&src)]);
+    (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+const ARITHMETIC: &str = "fn scale(n: int) -> int { n * 7 + n / 4 + n % 8 + n * 5 }
+total := 0
+for i in -20..20 {
+    total = total + scale(i * 1000003) - 100
+}
+print!(\"{total}\")
+print!(\"{scale(-9223372036854775807 / 1000)}\")
+print!(\"{-9223372036854775807 - 1}\")
+";
+
+#[test]
+fn o3_rewrites_arithmetic_without_changing_a_result() {
+    let dir = scratch("o3-strength");
+    assert_ne!(btb_at(&dir, ARITHMETIC, "-O2"), btb_at(&dir, ARITHMETIC, "-O3"));
+    let base = prints_at(&dir, ARITHMETIC, "-O0");
+    assert!(!base.0.is_empty(), "{base:?}");
+    for level in ["-O1", "-O2", "-O3"] {
+        assert_eq!(prints_at(&dir, ARITHMETIC, level), base, "{level}");
+    }
+}
+
+#[test]
+fn o3_inlines_bigger_helpers() {
+    let dir = scratch("o3-inline");
+    // About thirty instructions: too big to copy at -O2, small enough at -O3.
+    let program = "fn mid(a: int, b: int) -> int {
+    c := a * b + a - b
+    d := c * 3 - a * 2 + b
+    e := d / 3 + c % 5
+    e * 2 + d - c + a * b - e / 7
+}
+t := 0
+for i in 1..50 {
+    t = t + mid(i, i + 1)
+}
+print!(\"{t}\")
+";
+    let (two, three) = (btb_at(&dir, program, "-O2"), btb_at(&dir, program, "-O3"));
+    assert!(three.len() > two.len(), "{} vs {}", two.len(), three.len());
+    assert_eq!(prints_at(&dir, program, "-O2"), prints_at(&dir, program, "-O3"));
+}

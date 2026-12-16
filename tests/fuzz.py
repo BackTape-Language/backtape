@@ -169,6 +169,17 @@ def main():
             problems = []
             if want[0] != 0:
                 problems.append(f"interpreter failed: {want[2][:300]}")
+            # A program that prints something else must never be called identical.
+            import re
+            text = open(src).read()
+            at = [m for m in re.finditer(r"(?<![\w.])\d+(?![\w.])", text)]
+            if at and want[0] == 0:
+                m = at[len(at) // 2]
+                mutant = os.path.join(d, "q.bt")
+                open(mutant, "w").write(text[:m.start()] + str(int(m.group()) + 1) + text[m.end():])
+                other = run([BT, "run", "--interpret", mutant], d)
+                if other[:2] != want[:2] and run([BT, "same", src, mutant], d)[0] == 0:
+                    problems.append("bt same called two programs that print different things identical")
             # No optimisation level may change a result.
             for level in ("-O0", "-O1", "-O3"):
                 lexe = os.path.join(d, "level" + (".exe" if os.name == "nt" else ""))

@@ -20,10 +20,12 @@ mod modules;
 mod msl;
 mod native;
 mod opt;
+mod opt3;
 mod parse;
 mod pe;
 mod polyglot;
 mod python;
+mod same;
 mod sha256;
 mod unwasm;
 mod verify;
@@ -118,6 +120,7 @@ const HELP: &str = "BackTape
       -o NAME.bt             where to write it
   bt inspect FILE            say what a built file is: kind, target, version, -O level, mirrored or stripped
   bt verify FILE [SOURCE]    rebuild FILE from its source (or SOURCE) and say whether it is exactly what that builds
+  bt same A B                say whether two programs are the same after normalising; never says they behave differently
   bt shader FILE             print the WGSL for each 'gpu each' loop
   bt --version
 ";
@@ -496,6 +499,41 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 None => print!("{text}"),
             }
             Ok(0)
+        }
+        "same" => {
+            let (Some(a), Some(b), None) = (rest.first(), rest.get(1), rest.get(2)) else {
+                return Err("usage: bt same A B".into());
+            };
+            let input = |path: &String| -> Result<same::Input, String> {
+                let bytes = read(Path::new(path))?;
+                // Anything that is not a built file but is text is source, with its imports.
+                let built = inspect::detect(&bytes).is_some() || btb::marker(&bytes).is_some();
+                if !built && std::str::from_utf8(&bytes).is_ok() {
+                    return Ok(same::Input::Source(read_source(Path::new(path))?));
+                }
+                Ok(same::Input::File(bytes, base_name(Path::new(path))))
+            };
+            let (x, y) = match input(a).and_then(|x| input(b).map(|y| (x, y))) {
+                Ok(pair) => pair,
+                Err(why) => {
+                    eprintln!("bt: {why}");
+                    return Ok(2);
+                }
+            };
+            match same::same(&x, &y) {
+                Ok(same::Outcome::Identical) => {
+                    println!("identical");
+                    Ok(0)
+                }
+                Ok(same::Outcome::CannotTell(why)) => {
+                    println!("cannot tell: {why}");
+                    Ok(1)
+                }
+                Err(why) => {
+                    eprintln!("bt: {why}");
+                    Ok(2)
+                }
+            }
         }
         "verify" => {
             let usage = "usage: bt verify FILE [SOURCE]";
