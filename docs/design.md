@@ -243,6 +243,51 @@ makes no C call per item (1.5.5: 10.5 ms for 1,000,000 floats, now 4.0 ms; Pytho
 `ml_doc` is the signature, then the `//` lines directly above `export fn`; the module's `__doc__` is the
 comment at the top of the file.
 
+## Files, levels and checking builds (1.7)
+
+**Files.** `Ty::File` is not a heap type: at run time it is an int. Ids 0, 1 and 2 are stdin, stdout and
+stderr; 3 to 18 are slots of a 16-record table (64 bytes each: in use, descriptor, mode 0/1/2 for
+read/create/append, a 64 KB buffer, fill, position, end-of-file) in global word 11, allocated with
+`__os_alloc` the first time a file is opened. Opening takes a slot or stops with `cannot open 'x'`;
+`with` lowers to open, the body, and a close that every way out runs (`Cx.withs` remembers how many
+loops were open when each `with` began, so `break` and `continue` close only the files opened inside
+their loop, and `return` closes all). `__f_close_all` also runs from the exit and failure paths, so
+buffered output reaches the file when the program stops. The checker keeps a file from escaping: it can
+be a `with` variable or a bare function argument, never stored, captured by a closure, used in an `each`
+body, returned, or assigned. Append is `open(path, 9)` with a create fallback on macOS, flags 1089 on
+Linux, creation disposition 4 on Windows, and WASI `fdflags` append in WebAssembly.
+`for x in lines!(f)` and `chunks!(f, n)` are rewritten by the parser into `while __f_more!(f) { [< x := __f_line!(f); body >] }`:
+no new iterator in the checker or IR, and each trip is a rewind block so memory does not grow with the
+file. One bug worth knowing: a call cycle `__fail -> __f_close_all -> __f_close -> __ftab -> __die ->
+__fail` made the compiler put stack guards on those functions and crashed x86-64 Python modules, so the
+stop path reads the table pointer directly and cannot fail.
+
+**Levels.** `opt::set_level` holds one process-wide level (default 2). `-O0` runs only `prune`; `-O1`
+the cleanup passes (propagate, block clean-up, dead code, coalesce) three rounds; `-O2` adds inlining;
+`-O3` is `src/opt3.rs`, run after the cleanup, followed by another cleanup. Approach A was chosen over
+an SSA rewrite or LLVM: every pass works on the IR as it is, and none may change a result. `opt3`:
+`strength` rewrites `x * (2^k±1)` and signed division or remainder by `2^k` with the exact bias form
+(`(x + ((x >> 63) >>> (64-k))) >> k`), tested on the extremes of `i64`; `unroll` finds a natural loop whose
+single outside predecessor lets it run the loop on known constants, counts the trips (at most 8, body at
+most 12 instructions), and copies the loop `trips + 1` times with the last header leaving, keeping every
+check; `ranges` is an interval analysis with widening at loop-closing edges only, refining on branch
+conditions, which recognises the shapes `arith()` and `bounds()` emit (`x <= x + c`, the xor sign test,
+`MulH == Sar`, `ULt`) and turns a branch that cannot go one way into a jump; `licm` moves pure
+instructions whose inputs are not defined in the loop and whose every use follows the single definition.
+Nothing moves a division, a load or a call.
+
+**The marker.** `btb::MARK` (`\0\xB7BACKTAPE\x02\0`) then flag, three version bytes, level, and a
+length-prefixed source file name, then, when mirrored, a length and the compressed source. The 1.6
+`\x01` mark is still read, as "no marker". The name is there because a program's stop messages carry
+the file name, so a rebuild with a different name is different bytes.
+
+**`inspect`, `verify`, `same`.** `verify` refuses anything built by another version (the output of two
+versions of the compiler may differ), rebuilds with the marker's own level, target and name, and
+compares bytes. `same` compiles or translates both inputs to IR under one name at `-O2`, runs the
+passes until a fixed point, renumbers functions, blocks and registers by first use and compares the
+encoded bytes; a stripped `.btb` built at `-O3` is `cannot tell` against its source because normalising
+at `-O2` cannot undo `-O3`'s inlining.
+
 ## Python modules (v2)
 
 `bt build FILE --python` writes a CPython extension module (`NAME.abi3.so`, `NAME.pyd`): a Mach-O

@@ -186,10 +186,39 @@ contains slice repeat chr ord range copy str int float assert get remove keys va
   whose first line is `// bt: wrapping` wraps everywhere. Decompiled and translated programs wrap, since
   machine code does. A `gpu each` loop wraps too, because a shader cannot stop.
 
-**Outside world:** `print! show! read! write! input! eof! args! exit! clock! sleep! random!`
+**Outside world:** `print! show! read! write! input! eof! args! exit! clock! sleep! random!`, and for files read a piece at a time `open! create! append! lines! chunks!`
 
 `read! "file"` is the text; `read! "file", 100` is its first 100 numbers. `$ read! "file"` bakes a file
 into the program.
+
+### Files, a piece at a time
+
+`read!` puts a whole file in memory. For a big file, or one you only need the start of, open it with
+`with` and read it by lines or by chunks:
+
+```
+total := 0
+with f := open! "big.log" else { print! "no log"; exit!(1) } {
+    for line in lines!(f) { total += len(line) }   // one line in memory at a time
+}
+with out := create! "copy.txt" {                    // append! adds to the end instead
+    write!(out, "{total} bytes of lines\n")
+}
+write!(stderr, "done\n")                           // stdin, stdout and stderr are ready-made
+```
+
+- The file is closed when the `with` block ends, however it ends (`break`, `continue`, `return`, a
+  crash). Output you wrote is flushed first.
+- A file lives only inside its `with` block. It cannot be stored in a variable, a list, a record or a
+  closure, or returned; it can be handed to a function (`fn count!(f: File) -> int`) as a plain
+  argument. The checker says so, so nothing can use a file that is already closed.
+- If the file cannot be opened the program stops with `cannot open 'big.log'`. Add `else { ... }` to
+  handle it yourself; `break`, `continue` and `return` work there.
+- `lines!(f)` gives each line without its newline (a last line without one still counts).
+  `chunks!(f, 4096)` gives text of up to that many bytes. Each trip of the loop is a rewind block: the
+  piece is freed before the next is read, and anything you store outside is copied out. `examples/grep.bt`
+  reads a 23 MB file in under 2 MB this way.
+- `lines!` and `chunks!` work only as the thing a `for` loops over, and over a file's name.
 
 ### Missing values, enums and several values
 
@@ -300,8 +329,8 @@ import "github.com/user/repo/path/shapes@v1"      // user/repo, the file path/sh
 ## Commands
 
 ```
-bt run FILE [ARGS...]      run a .bt or .btb file (--interpret skips compiling)
-bt build FILE [options]    compile
+bt run FILE [ARGS...]      run a .bt or .btb file (--interpret skips compiling; -O0..-O3 as for build)
+bt build FILE [options]    compile (-O0 to -O3 sets the optimisation; see below)
     -o NAME                where to write it
     --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, wasm
     --btb                  portable BackTape Binary, runs anywhere bt does
@@ -310,6 +339,12 @@ bt build FILE [options]    compile
     --python               a Python module of the 'export fn' functions
     --lib [--mirror]       a C library of them, with its header
 bt check FILE              report mistakes without building
+bt inspect FILE            what a built file says about itself: kind, target, bt version, -O level,
+                           whether its source is inside (exit 0; 2 if not a file bt can read)
+bt verify FILE [SOURCE]    rebuild FILE from its source (inside it, or SOURCE) the way its marker says,
+                           and compare the bytes: exit 0 verified, 1 mismatch, 3 cannot verify
+bt same A B                compare two programs, sources or built files, after both are put in one
+                           normal form: exit 0 identical, 1 cannot tell, 2 an error
 bt decompile PROGRAM       turn an executable, .btb or bt library into BackTape (-o NAME.bt);
                            a translation goes to NAME.bt instead of the screen
 bt shader FILE             print the WGSL for each 'gpu each' loop, or why it stays on the CPU
@@ -335,6 +370,56 @@ bt shader FILE             print the WGSL for each 'gpu each' loop, or why it st
 - One thing is left out of the running program: a handler for Ctrl+T. The translated file says so.
 
 No tool can turn every executable back into good source. BackTape does not pretend to.
+
+## What a build says about itself
+
+Every program, library, Python module, WebAssembly file and `.btb` that `bt` builds ends with a small
+marker: whether the source is inside (**mirrored**) or left out (**stripped**), the `bt` version, the
+`-O` level, and the name of the source file. The marker is the same on every machine, so builds stay
+byte-for-byte reproducible.
+
+```
+$ bt inspect hello
+kind: program
+target: macos-arm64
+built from: hello.bt
+built by: bt 1.7.0
+optimisation: -O2
+source: mirrored, 31 bytes inside
+note: the marker is a label; use 'bt verify' to check it
+```
+
+**The marker is a label, not a proof.** Anyone can edit those bytes. `bt verify` is the check: it
+reads the marker, rebuilds from the source (the one inside the file, or `bt verify FILE SOURCE` for a
+stripped one) with the same target, level and mirror setting, and compares every byte. It says
+`verified`, `mismatch`, or `cannot verify` and why (a file built by another version of `bt` cannot be
+rebuilt the same way, a stripped file needs its source, a file with no marker has nothing to check).
+
+**`bt same A B` never says two programs behave differently.** It puts both in a normal form
+(the same names for the same things, and every optimisation pass run until nothing changes) and
+compares. Equal means `identical`; anything else is `cannot tell`, because whether two programs do
+the same thing is not something a compiler can decide. A stripped native program is first translated
+back from machine code, so it is usually `cannot tell` against its source; a mirrored or `.btb` file
+carries what it needs to be `identical`. Two files built for different targets are `cannot tell`.
+
+## Optimisation levels
+
+`-O0`, `-O1`, `-O2` (the default) and `-O3` go after `run` or `build`. **No level changes what a
+program prints, or when and how it stops**: every level gives the same output, the same
+`file.bt:line: integer overflow`, the same exit code. The test suite and the fuzzer run every program
+at every level and compare.
+
+| Level | What it does |
+|---|---|
+| `-O0` | only drops functions nothing calls: the code as written |
+| `-O1` | folds constants, forwards copies, removes dead code and dead blocks |
+| `-O2` | also copies small functions into their callers (24 instructions, 8 blocks) |
+| `-O3` | a larger copy limit (48, 16); multiplies by `2^k±1` as a shift and an add and divides by a power of two without a divide; moves arithmetic that is the same on every trip out of loops; removes an overflow check when the ranges of its inputs show it cannot fail; unrolls loops of at most 8 trips known at compile time |
+
+There is no LLVM: these are small passes over BackTape's own instruction set, so `-O3` costs a little
+more compile time and makes the file bigger, and it helps most on loops of arithmetic. It cannot prove
+a sum (`total + i`) stays in range, so those checks stay, and a bounds check against a list's length
+stays. A `-O3` build is a normal build: `inspect` shows the level and `verify` rebuilds it at that level.
 
 ## Call it from Python
 
@@ -504,6 +589,9 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 - `bt check` reports every mistake in function bodies and top-level statements, but a mistake in a
   `type`, `enum` or a function's header, or in the text itself, ends the list there.
 - Python: a result can be `T?` but a parameter cannot. A `[bool]` list crosses as a list only.
+- Files read by `lines!` and `chunks!` come back a piece at a time, but `read!` and `lines(text)` still
+  hold everything. A file cannot be stored, returned, or used inside a closure or an `each` body; see
+  **Files, a piece at a time**.
 - Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
   until its block ends: 100 million pushes use about 1.8 GB.
 - Closures cannot do I/O. Windows is x86-64 only.

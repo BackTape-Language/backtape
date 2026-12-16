@@ -246,3 +246,42 @@ fn stdin_lines() {
     let o = go("stdin", program, &[], "a\r\nb\n\nlast");
     assert_eq!(out(&o), "[a]\n[b]\n[]\n[last]\n", "{}", err(&o));
 }
+
+#[test]
+fn what_a_line_loop_keeps_outlives_the_trip() {
+    // Each trip is a rewind block: text and lists stored outside it are copied out, and break,
+    // continue and return still work from inside.
+    let program = "fn first_long!(path: str) -> str {
+    with f := open! path {
+        for line in lines!(f) {
+            if len(line) > 6 { return line }
+        }
+    }
+    \"none\"
+}
+fn main!() {
+    with f := create! \"keep.txt\" {
+        for i in 0..2000 { write!(f, \"row {i}\\n\") }
+    }
+    last := \"\"
+    all: [str] := []
+    skipped := 0
+    with f := open! \"keep.txt\" {
+        for line in lines!(f) {
+            if len(line) == 5 { skipped += 1
+                continue }
+            last = line
+            if len(all) < 3 { all.push(line + \"!\") }
+            if line == \"row 1500\" { break }
+        }
+    }
+    print!(\"{last} {all} {skipped} {first_long!(\"keep.txt\")}\")
+}
+main!()
+";
+    let o = go("keep", program, &[], "");
+    assert_eq!(out(&o), "row 1500 [\"row 10!\", \"row 11!\", \"row 12!\"] 10 row 100\n", "{}", err(&o));
+    for level in ["--interpret", "-O0", "-O3"] {
+        assert_eq!(out(&go("keep2", program, &[level], "")), out(&o), "{level}");
+    }
+}

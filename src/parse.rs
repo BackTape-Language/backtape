@@ -649,8 +649,10 @@ impl Parser {
                 let (more, take) = if name == "lines!" { ("__f_more!", "__f_line!") } else { ("__f_more!", "__f_chunk!") };
                 let cond = Expr::new(ExprKind::Call(more.into(), vec![args[0].clone()]), line, col);
                 let value = Expr::new(ExprKind::Call(take.into(), args.clone()), line, col);
-                let mut body = vec![Stmt::Let { name: var, ann: None, value, line }];
-                body.extend(self.braces()?);
+                // Each trip is a rewind block, so the piece is given back before the next is read.
+                let mut once = vec![Stmt::Let { name: var, ann: None, value, line }];
+                once.extend(self.braces()?);
+                let body = vec![Stmt::Expr(Expr::new(ExprKind::Rewind(once), line, col))];
                 return Ok(Stmt::While { cond, body });
             }
             return Ok(Stmt::For { var, iter, body: self.braces()? });
