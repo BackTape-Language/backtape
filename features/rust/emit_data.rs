@@ -455,13 +455,23 @@ impl<'p> Emitter<'p> {
 
     /// `a op b` for two numbers of kind `k`, stopping where Rust would.
     pub fn arith(&mut self, op: &str, k: &Ty, a: &str, b: &str, line: u32) -> String {
-        let raw = format!("{a} {op} {b}");
         let Ty::Int(k) = *k else {
             if op == "%" && *k == Ty::Float {
                 self.error(line, "the remainder of floats");
             }
-            return raw;
+            return format!("{a} {op} {b}");
         };
+        // Rust stops at a shift by the width or more; BackTape would take it modulo 64.
+        let count;
+        let b = if matches!(op, "<<" | ">>") && !b.parse::<u32>().is_ok_and(|n| n < k.bits() as u32) {
+            let side = if op == "<<" { "left" } else { "right" };
+            let name = self.helper(format!("shift_{side}_{}__", k.bits()), |_, n| format!("fn {n}(by: int) -> int {{\nassert(ult(by, {}), \"attempt to shift {side} with overflow\")\nby\n}}", k.bits()));
+            count = format!("{name}({b})");
+            &count
+        } else {
+            b
+        };
+        let raw = format!("{a} {op} {b}");
         match op {
             "&" | "|" | "^" => raw,
             "<<" => match k {
