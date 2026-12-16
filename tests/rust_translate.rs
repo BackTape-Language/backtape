@@ -96,7 +96,7 @@ fn translations_print_what_rustc_builds_print() {
             wrong.push(format!("{name}: {}{}", json_of(&o), String::from_utf8_lossy(&o.stderr)));
             continue;
         }
-        let exe = dir.join("native");
+        let exe = dir.join(format!("native{}", std::env::consts::EXE_SUFFIX));
         let built = Command::new("rustc")
             .args(["--edition", "2024", "-O", "-C", "overflow-checks=on", "-A", "warnings", "-o"])
             .arg(&exe)

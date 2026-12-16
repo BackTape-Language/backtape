@@ -51,7 +51,7 @@ fn translations_print_what_clang_builds_print() {
             wrong.push(format!("{name}: {}{}", text(&o.stdout), text(&o.stderr)));
             continue;
         }
-        let exe = dir.join("native");
+        let exe = dir.join(format!("native{}", std::env::consts::EXE_SUFFIX));
         let c = file.extension().is_some_and(|e| e == "c");
         // `-ftrapv`: signed overflow stops here as it does in the translation.
         let mut build = Command::new(if c { "clang" } else { "clang++" });
@@ -63,7 +63,8 @@ fn translations_print_what_clang_builds_print() {
         assert!(built.status.success(), "{name}: {}", text(&built.stderr));
         let want = Command::new(&exe).current_dir(&dir).output().unwrap();
         let got = Command::new(env!("CARGO_BIN_EXE_bt")).arg("run").arg(dir.join("out").join(format!("{name}.bt"))).current_dir(&dir).output().unwrap();
-        if want.stdout != got.stdout || want.status.success() != got.status.success() {
+        // Windows programs write `\r\n` for `\n`.
+        if text(&want.stdout).replace("\r\n", "\n") != text(&got.stdout) || want.status.success() != got.status.success() {
             wrong.push(format!(
                 "{name}: clang's ({}) printed\n{}\nthe translation ({}) printed\n{}\n{}",
                 want.status,

@@ -86,6 +86,11 @@ impl F<'_> {
             "BinaryOperator" if node.op() == "=" => {
                 self.assign(node.child(0), node.child(1));
             }
+            // MSVC spells `assert(e)` as `e || (_wassert(..), 0)`.
+            "BinaryOperator" if node.op() == "||" && stops(peel(node.child(1)).child(0)) => {
+                let v = self.condition(node.child(0));
+                self.line(format!("assert({})", bare(&v)));
+            }
             "BinaryOperator" if node.op() == "," => {
                 self.discard(node.child(0));
                 self.discard(node.child(1));
@@ -130,10 +135,6 @@ impl F<'_> {
 
     /// `assert`, which the headers spell as a conditional that calls a function to stop.
     fn assertion(&mut self, node: &Value) -> bool {
-        let stops = |n: &Value| {
-            let n = peel(n);
-            n.kind() == "CallExpr" && matches!(peel(n.child(0)).get("referencedDecl").name(), "__assert_rtn" | "__assert_fail" | "_wassert" | "__assert")
-        };
         let (yes, no) = (stops(node.child(1)), stops(node.child(2)));
         if !yes && !no {
             return false;
@@ -857,6 +858,12 @@ impl F<'_> {
         let suffix = if ret == Ty::Void { String::new() } else { format!(" -> {}", self.bt(&ret)) };
         format!("fn({}){suffix} {{\n{}\n}}", head.join(", "), lines.join("\n"))
     }
+}
+
+/// A call to what an `assert` that failed calls.
+fn stops(node: &Value) -> bool {
+    let call = peel(node);
+    call.kind() == "CallExpr" && matches!(peel(call.child(0)).get("referencedDecl").name(), "__assert_rtn" | "__assert_fail" | "_wassert" | "__assert")
 }
 
 fn is_allocation(node: &Value) -> bool {
