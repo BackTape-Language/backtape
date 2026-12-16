@@ -52,6 +52,8 @@ struct Asm {
     floats: Vec<(u32, bool)>,
     /// The same for the function being written, when C calls it with floats.
     own: (u32, bool),
+    /// Make the next `Add` or `Sub` set the flags, so a test of overflow can use them.
+    flags: bool,
 }
 
 /// How a pending branch inside a function is encoded.
@@ -270,13 +272,21 @@ impl Asm {
         let x = self.get(f, a, T0);
         match (k, b) {
             (Add, Op::C(c)) if (0..4096).contains(&c) && x != XZR => {
-                self.put(0x91000000 | (c as u32) << 10 | (x as u32) << 5 | rd as u32)
+                self.put(if self.flags { 0xB1000000 } else { 0x91000000 } | (c as u32) << 10 | (x as u32) << 5 | rd as u32)
             }
             (Sub, Op::C(c)) if (0..4096).contains(&c) && x != XZR => {
-                self.put(0xD1000000 | (c as u32) << 10 | (x as u32) << 5 | rd as u32)
+                self.put(if self.flags { 0xF1000000 } else { 0xD1000000 } | (c as u32) << 10 | (x as u32) << 5 | rd as u32)
             }
             (Add, Op::C(c)) if (-4095..0).contains(&c) && x != XZR => {
-                self.put(0xD1000000 | (-c as u32) << 10 | (x as u32) << 5 | rd as u32)
+                self.put(if self.flags { 0xF1000000 } else { 0xD1000000 } | (-c as u32) << 10 | (x as u32) << 5 | rd as u32)
+            }
+            (And | Or | Xor, Op::C(c)) if x != XZR && logical_imm(c as u64).is_some() => {
+                let base = match k {
+                    And => 0x92000000,
+                    Or => 0xB2000000,
+                    _ => 0xD2000000,
+                };
+                self.put(base | logical_imm(c as u64).unwrap() << 10 | (x as u32) << 5 | rd as u32)
             }
             (Shl, Op::C(c)) => {
                 let s = c as u32 & 63;
@@ -289,8 +299,8 @@ impl Asm {
             _ => {
                 let y = self.get(f, b, T1);
                 match k {
-                    Add => self.rrr(0x8B000000, rd, x, y),
-                    Sub => self.rrr(0xCB000000, rd, x, y),
+                    Add => self.rrr(if self.flags { 0xAB000000 } else { 0x8B000000 }, rd, x, y),
+                    Sub => self.rrr(if self.flags { 0xEB000000 } else { 0xCB000000 }, rd, x, y),
                     And => self.rrr(0x8A000000, rd, x, y),
                     Or => self.rrr(0xAA000000, rd, x, y),
                     Xor => self.rrr(0xCA000000, rd, x, y),
@@ -570,8 +580,9 @@ impl Asm {
     }
 
     fn epilogue(&mut self, f: &Frame) {
-        self.put(0x910003BF); // mov sp, x29
-        if !f.alloc.saved.is_empty() || !f.alloc.fp_saved.is_empty() {
+        if f.alloc.saved.is_empty() && f.alloc.fp_saved.is_empty() {
+            self.put(0x910003BF); // mov sp, x29
+        } else {
             let pairs = f.alloc.saved.len().div_ceil(2) + f.alloc.fp_saved.len().div_ceil(2);
             let bytes = pairs as u32 * 16;
             // sub sp, x29, #bytes
@@ -669,7 +680,11 @@ impl Asm {
             let next = order.get(oi + 1).copied();
             let block = &func.blocks[b];
             // A comparison whose only use is the branch sets the flags directly.
+            // An addition or subtraction and the test that it did not overflow become one instruction
+            // that sets the overflow flag, and a branch on it.
+            let checked = overflow_check(block, &frame.alloc.uses);
             let fused = match (&block.term, block.insts.last()) {
+                _ if checked.is_some() => None,
                 (Term::Br(Op::V(c), ..), Some(Inst::Bin(k, d, a, v)))
                     if c == d && k.is_compare() && frame.alloc.uses[*d as usize] == 1 =>
                 {
@@ -677,9 +692,23 @@ impl Asm {
                 }
                 _ => None,
             };
-            let n = block.insts.len() - fused.is_some() as usize;
+            // The multiplication test compares the high half with the sign of the low half, which
+            // one instruction can do without making that sign first.
+            let sign_of = match (fused, block.insts.len()) {
+                (Some((BinK::Eq, _, Op::V(s))), len) if len >= 2 && frame.alloc.uses[s as usize] == 1 => match &block.insts[len - 2] {
+                    Inst::Bin(BinK::Sar, d, Op::V(r), Op::C(63)) if *d == s => Some(*r),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let n = block.insts.len() - checked.unwrap_or(fused.is_some() as usize + sign_of.is_some() as usize);
             for i in &block.insts[..n] {
                 self.inst(&frame, i);
+            }
+            if checked.is_some() {
+                self.flags = true;
+                self.inst(&frame, &block.insts[n]);
+                self.flags = false;
             }
             let mut jump = |asm: &mut Asm, to: usize, j: Jump| {
                 pending.push((asm.text.len(), to, j));
@@ -694,9 +723,17 @@ impl Asm {
                 Term::Br(c, yes, no) => {
                     let (when_true, when_false) = match fused {
                         Some((k, a, v)) => {
-                            self.compare(&frame, k, a, v);
+                            match sign_of {
+                                Some(r) => {
+                                    let (x, y) = (self.get(&frame, a, T0), self.get(&frame, Op::V(r), T1));
+                                    // cmp x, y, asr #63
+                                    self.put(0xEB80FC1F | (y as u32) << 16 | (x as u32) << 5);
+                                }
+                                None => self.compare(&frame, k, a, v),
+                            }
                             (Jump::Cond(condition(k)), Jump::Cond(condition(k) ^ 1))
                         }
+                        None if checked.is_some() => (Jump::Cond(7), Jump::Cond(6)), // vc, vs
                         None => {
                             let r = self.get(&frame, *c, T0);
                             (Jump::Cbnz(r), Jump::Cbnz(r))
@@ -774,7 +811,7 @@ impl Asm {
 }
 
 pub fn generate(module: &Module, target: Target) -> Code {
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default() };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), flags: false };
     // Entry: record the arguments, then run main, which never returns. A library has none.
     if module.exports.is_empty() {
         if target == Target::LinuxArm {
@@ -836,5 +873,87 @@ pub fn relocate(code: &mut Code, layout: &Layout) {
         let scaled = if matches!(r.sym, Sym::Import(_)) { low / 8 } else { low };
         let second = word(r.at + 4, &code.text) | scaled << 10;
         code.text[r.at + 4..r.at + 8].copy_from_slice(&second.to_le_bytes());
+    }
+}
+
+/// The 13-bit field of a logical instruction for `v`, if `v` is a run of ones, turned round, in
+/// an element of 2, 4, 8, 16, 32 or 64 bits that repeats to fill the register.
+pub fn logical_imm(v: u64) -> Option<u32> {
+    if v == 0 || v == !0 {
+        return None;
+    }
+    let mut size = 64u32;
+    while size > 2 {
+        let half = size / 2;
+        let mask = (1u64 << half) - 1;
+        if v & mask == (v >> half) & mask {
+            size = half;
+        } else {
+            break;
+        }
+    }
+    let element = if size == 64 { v } else { v & ((1u64 << size) - 1) };
+    let ones = element.count_ones();
+    let run = if ones == 64 { !0 } else { (1u64 << ones) - 1 };
+    for rotate in 0..size {
+        let turned = if size == 64 {
+            run.rotate_right(rotate)
+        } else {
+            ((run >> rotate) | (run << (size - rotate))) & ((1u64 << size) - 1)
+        };
+        if turned == element {
+            let imms = ((-(size as i64) << 1) as u32 & 0x3f) | (ones - 1);
+            return Some((u32::from(size == 64) << 12) | rotate << 6 | imms);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::logical_imm;
+
+    /// The decoder from the architecture manual, to check the encoder against.
+    fn decode(field: u32) -> u64 {
+        let (n, immr, imms) = (field >> 12 & 1, field >> 6 & 63, field & 63);
+        let len = 31 - (n << 6 | (!imms & 63)).leading_zeros();
+        let size = 1u32 << len;
+        let ones = (imms & (size - 1)) + 1;
+        let run = (1u64 << ones) - 1;
+        let r = immr & (size - 1);
+        let turned = if r == 0 { run } else { ((run >> r) | (run << (size - r))) & (u64::MAX >> (64 - size)) };
+        let mut out = 0u64;
+        for i in (0..64).step_by(size as usize) {
+            out |= turned << i;
+        }
+        out
+    }
+
+    #[test]
+    fn known_encodings() {
+        assert_eq!(logical_imm(-16i64 as u64), Some(0x1F3B));
+        assert_eq!(logical_imm(1), Some(0x1000));
+        assert_eq!(logical_imm(0xFF), Some(0x1007));
+        for v in [0, !0, 5, 0x1234, 0x0F0F_0F0F_0F0F_0F0E] {
+            assert_eq!(logical_imm(v), None, "{v:#x}");
+        }
+    }
+
+    #[test]
+    fn every_run_of_ones_in_every_element_size_round_trips() {
+        for size in [2u32, 4, 8, 16, 32, 64] {
+            for ones in 1..size {
+                for rotate in 0..size {
+                    let run = (1u64 << ones) - 1;
+                    let turned = if size == 64 { run.rotate_right(rotate) } else { ((run >> rotate) | (run << (size - rotate))) & ((1u64 << size) - 1) };
+                    let mut v = 0u64;
+                    for i in (0..64).step_by(size as usize) {
+                        v |= turned << i;
+                    }
+                    let field = logical_imm(v).unwrap_or_else(|| panic!("{v:#x} should encode"));
+                    assert_eq!(decode(field), v, "{v:#x}");
+                }
+            }
+        }
     }
 }

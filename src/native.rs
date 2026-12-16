@@ -441,3 +441,96 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
     fp_saved.sort_unstable();
     Alloc { loc, spills, saved, fp_saved, order, uses }
 }
+
+/// How many instructions at the end of `block` are an addition or subtraction followed only by the
+/// test that its result did not overflow, whose outcome the block branches on. The first of them is
+/// the `Add` or `Sub`; a back end can do it with the machine's own overflow flag and drop the rest.
+/// Every shape here is one `arith` in `lower.rs` emits, and each test is true exactly when the signed
+/// result is not out of range, which is what the flag says.
+pub fn overflow_check(block: &Block, uses: &[u32]) -> Option<usize> {
+    let n = block.insts.len();
+    let Term::Br(Op::V(t), ..) = &block.term else { return None };
+    let Some(Inst::Bin(BinK::Le, d, p, q)) = block.insts.last() else { return None };
+    if d != t || uses[*t as usize] != 1 || n < 2 {
+        return None;
+    }
+    let single = |v: &V| uses[*v as usize] == 1;
+    // `a + c` and `a - c`: one comparison of the input with the result.
+    if let Inst::Bin(k @ (BinK::Add | BinK::Sub), r, a @ Op::V(av), Op::C(c)) = &block.insts[n - 2] {
+        let (r_op, c_neg) = (Op::V(*r), *c < 0);
+        let expect = match (k, c_neg) {
+            (BinK::Add, false) | (BinK::Sub, true) => (*a, r_op),
+            _ => (r_op, *a),
+        };
+        if av != r && (*p, *q) == expect {
+            return Some(2);
+        }
+    }
+    // Two variables: the sign of `(a ^ r) & (b ^ r)` for a sum, `(a ^ b) & (a ^ r)` for a difference.
+    if n >= 5
+        && let [Inst::Bin(k @ (BinK::Add | BinK::Sub), r, a, b), Inst::Bin(BinK::Xor, x, xa, xb), Inst::Bin(BinK::Xor, y, ya, yb), Inst::Bin(BinK::And, w, Op::V(wx), Op::V(wy)), _] =
+            &block.insts[n - 5..]
+        && !matches!(b, Op::C(_))
+        && (*p, *q) == (Op::C(0), Op::V(*w))
+        && (wx, wy) == (x, y)
+        && [x, y, w].into_iter().all(single)
+        && *a != Op::V(*r)
+        && *b != Op::V(*r)
+    {
+        let r_op = Op::V(*r);
+        let shape = if *k == BinK::Add { ((xa, xb), (ya, yb)) == ((a, &r_op), (b, &r_op)) } else { ((xa, xb), (ya, yb)) == ((a, b), (a, &r_op)) };
+        if shape {
+            return Some(5);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+
+    fn block(insts: Vec<Inst>) -> Block {
+        Block { insts, term: Term::Br(Op::V(9), 1, 2) }
+    }
+    const USES: [u32; 12] = [1; 12];
+
+    #[test]
+    fn constant_shapes() {
+        let le = |p, q| Inst::Bin(BinK::Le, 9, p, q);
+        let (a, r) = (Op::V(0), Op::V(1));
+        for (k, c, p, q) in [(BinK::Add, 1, a, r), (BinK::Add, -1, r, a), (BinK::Sub, 1, r, a), (BinK::Sub, -1, a, r)] {
+            let b = block(vec![Inst::Bin(k, 1, a, Op::C(c)), le(p, q)]);
+            assert_eq!(overflow_check(&b, &USES), Some(2), "{k:?} {c}");
+            let wrong = block(vec![Inst::Bin(k, 1, a, Op::C(c)), le(q, p)]);
+            assert_eq!(overflow_check(&wrong, &USES), None, "{k:?} {c} reversed");
+        }
+    }
+
+    #[test]
+    fn variable_shapes() {
+        let (a, b, r) = (Op::V(0), Op::V(2), Op::V(1));
+        let tail = |x: Op, xb: Op, y: Op, yb: Op| {
+            vec![
+                Inst::Bin(BinK::Xor, 3, x, xb),
+                Inst::Bin(BinK::Xor, 4, y, yb),
+                Inst::Bin(BinK::And, 5, Op::V(3), Op::V(4)),
+                Inst::Bin(BinK::Le, 9, Op::C(0), Op::V(5)),
+            ]
+        };
+        let mut add = vec![Inst::Bin(BinK::Add, 1, a, b)];
+        add.extend(tail(a, r, b, r));
+        assert_eq!(overflow_check(&block(add.clone()), &USES), Some(5));
+        let mut sub = vec![Inst::Bin(BinK::Sub, 1, a, b)];
+        sub.extend(tail(a, b, a, r));
+        assert_eq!(overflow_check(&block(sub), &USES), Some(5));
+        // The sum's test after a subtraction is not the right one.
+        let mut mixed = vec![Inst::Bin(BinK::Sub, 1, a, b)];
+        mixed.extend(tail(a, r, b, r));
+        assert_eq!(overflow_check(&block(mixed), &USES), None);
+        // Something else reads a temporary: it must still be computed.
+        let mut shared = USES;
+        shared[3] = 2;
+        assert_eq!(overflow_check(&block(add), &shared), None);
+    }
+}

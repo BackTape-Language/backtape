@@ -735,6 +735,36 @@ fn o3_rewrites_arithmetic_without_changing_a_result() {
 }
 
 #[test]
+fn o3_division_by_constants_matches_a_real_divide() {
+    let dir = scratch("o3-divide");
+    let xs: [i64; 13] = [0, 1, -1, 7, -7, 100, -100, 641, 9223372036854775807, -9223372036854775807, 123456789012345, -987654321098765, 4000000000];
+    let program = format!(
+        "xs := {xs:?}\nfor x in xs {{\n    print!(\"{{x / 3}} {{x % 3}} {{x / 7}} {{x % 7}} {{x / 10}} {{x % 10}} {{x / -7}} {{x % -7}} {{x / 641}} {{x % 641}} {{udiv(x, 3)}} {{urem(x, 3)}} {{udiv(x, 10)}} {{udiv(x, 1000000007)}}\")\n}}\n"
+    );
+    let want: String = xs
+        .iter()
+        .map(|&x| {
+            let u = |d: u64| ((x as u64) / d) as i64;
+            format!(
+                "{} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                x / 3, x % 3, x / 7, x % 7, x / 10, x % 10, x / -7, x % -7, x / 641, x % 641, u(3), ((x as u64) % 3) as i64, u(10), u(1000000007)
+            )
+        })
+        .collect();
+    for level in ["-O0", "-O2", "-O3"] {
+        let (out, err) = prints_at(&dir, &program, level);
+        assert_eq!(out, want, "{level}: {err}");
+    }
+    assert_ne!(btb_at(&dir, &program, "-O2"), btb_at(&dir, &program, "-O3"));
+    // A divisor that is only known at run time still stops at zero, at every level.
+    let stop = "d := 0\nprint!(\"{100 / d}\")\n";
+    for level in ["-O0", "-O3"] {
+        let (out, err) = prints_at(&dir, stop, level);
+        assert!(out.is_empty() && err.contains("division by zero"), "{level}: {out} {err}");
+    }
+}
+
+#[test]
 fn o3_inlines_bigger_helpers() {
     let dir = scratch("o3-inline");
     // About thirty instructions: too big to copy at -O2, small enough at -O3.

@@ -14,6 +14,7 @@ syn region  btInterp    matchgroup=btDelimiter start="\\\@<!{" end="}" contained
 syn region  btBraces    start="{" end="}" contained transparent oneline contains=TOP,btBraces
 
 syn match   btNumber    "\<\%(0x[0-9a-fA-F_]\+\|0b[01_]\+\|\d[0-9_]*\%(\.\d[0-9_]*\)\=\%([eE][+-]\=\d\+\)\=\)\>"
+syn match   btInline    "^\%(rust\|c\|cpp\)!\ze\s*{"
 syn keyword btBoolean   true false none None stdin stdout stderr
 
 syn keyword btDeclare   fn nextgroup=btDefined skipwhite
@@ -35,6 +36,7 @@ syn match   btTypeName  "\<\u\w*\>"
 syn match   btComptime  "\$"
 
 hi def link btShebang   Comment
+hi def link btInline    Statement
 hi def link btComment   Comment
 hi def link btString    String
 hi def link btEscape    SpecialChar

@@ -2,6 +2,7 @@
 //! that one text is the whole program. That text is what gets compiled, embedded and decompiled.
 
 use crate::git::{self, HOST};
+use crate::inline;
 use crate::lex::{Part, Tok, lex};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -34,13 +35,13 @@ pub fn split(source: &str) -> Vec<Section<'_>> {
     out
 }
 
-/// Which module a line of the whole text is in, and its line number there.
+/// Which module a line of the whole text is in, and its line number there. A line translated from
+/// an inline block is reported where the block is.
 pub fn locate(source: &str, line: u32) -> (Option<&str>, u32) {
-    split(source)
-        .iter()
-        .rev()
-        .find(|s| s.line <= line)
-        .map_or((None, line), |s| (s.spec, line - s.line + 1))
+    let sections = split(source);
+    let Some(s) = sections.iter().rev().find(|s| s.line <= line) else { return (None, line) };
+    let here = line - s.line + 1;
+    (s.spec, inline::origins(s.text).take_while(|o| o.0 <= here).last().map_or(here, |o| o.1))
 }
 
 /// Path and version. Only an address has one.
@@ -106,6 +107,7 @@ fn within(repo: &str, spec: &str) -> Option<String> {
 /// `source`, read from `path`, with everything it imports appended.
 pub fn bundle(path: &Path, source: String) -> Result<String, String> {
     let root = path.parent().unwrap_or_else(|| Path::new(""));
+    let source = inline::expand(source, &path.display().to_string())?;
     // Module name to the file it was read from; `None` when the text already carries it.
     let mut seen: HashMap<String, Option<PathBuf>> =
         split(&source).iter().filter_map(|s| s.spec).map(|s| (name_of(s).to_string(), None)).collect();
@@ -167,7 +169,16 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
             if name.is_empty() || !word || matches!(name.as_str(), "int" | "float" | "bool" | "str") {
                 return fail(format!("'{name}' cannot be a module name: use letters, digits and '_'"));
             }
+            // A bare name may be a crate `bt add` translated; that comes before a file beside us.
+            let added = match &fence {
+                None if folder.is_empty() && !spec.contains('/') => match crate::package::resolve(root, &spec) {
+                    Ok(found) => found,
+                    Err(why) => return fail(why),
+                },
+                _ => None,
+            };
             let file = match &fence {
+                _ if added.is_some() => added.unwrap_or_default(),
                 Some((repo, dir)) => dir.join(format!("{}.bt", &spec[repo.len() + 1..])),
                 None => root.join(format!("{spec}.bt")),
             };
@@ -190,6 +201,9 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
                     return fail(format!("'{spec}' holds a '//bt:module' line, which a fetched module cannot"));
                 }
             }
+            // A fetched module is someone else's: translating its blocks would read their headers
+            // from this computer, so it carries BackTape only.
+            let module = if fence.is_none() { inline::expand(module, &file.display().to_string())? } else { module };
             seen.insert(name, Some(file.clone()));
             if !out.ends_with('\n') {
                 out.push('\n');

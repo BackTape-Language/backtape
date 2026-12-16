@@ -1,0 +1,11 @@
+#include <stdio.h>
+int main(void) {
+    long best = 0, best_n = 0;
+    for (long n = 1; n < 1000000; n++) {
+        long x = n, steps = 0;
+        while (x != 1) { x = x % 2 == 0 ? x / 2 : 3 * x + 1; steps++; }
+        if (steps > best) { best = steps; best_n = n; }
+    }
+    printf("%ld %ld\n", best_n, best);
+    return 0;
+}

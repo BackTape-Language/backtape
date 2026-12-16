@@ -25,11 +25,13 @@ jobs:
         shell: bash
         run: |
           "$(command -v python3 || command -v python)" -c "import importlib.machinery as m, sys; print(sys.version); print(m.EXTENSION_SUFFIXES)"
-      - run: cargo test --release
+      - run: cargo test --release --no-fail-fast
         env:
           BT_REQUIRE_PYTHON: "1"
           BT_REQUIRE_CC: "1"
           BT_REQUIRE_NODE: "1"
+          BT_REQUIRE_RUSTC: "1"
+          BT_REQUIRE_CLANG: "1"
       - name: Random programs, interpreter against compiled and translated
         shell: bash
         run: |

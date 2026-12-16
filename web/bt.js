@@ -121,6 +121,8 @@ export function run(module, source, write) {
     proc_exit(code) { throw new Exit(code); },
   };
 
+  // What only packages and features call (folders, removing files) fails: the playground has neither.
+  for (const { name } of WebAssembly.Module.imports(module)) wasi[name] ??= () => BADF;
   const instance = new WebAssembly.Instance(module, { wasi_snapshot_preview1: wasi });
   memory = instance.exports.memory;
   try {

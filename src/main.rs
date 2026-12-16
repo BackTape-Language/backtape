@@ -8,10 +8,15 @@ mod clib;
 mod compile;
 mod decompile;
 mod elf;
+mod feature;
 mod git;
 mod image;
+mod inline;
 mod inspect;
 mod ir;
+#[allow(dead_code)]
+#[path = "../features/common/json.rs"]
+mod json;
 mod lex;
 mod lift;
 mod lower;
@@ -21,6 +26,7 @@ mod msl;
 mod native;
 mod opt;
 mod opt3;
+mod package;
 mod parse;
 mod pe;
 mod polyglot;
@@ -122,12 +128,26 @@ const HELP: &str = "BackTape
   bt verify FILE [SOURCE]    rebuild FILE from its source (or SOURCE) and say whether it is exactly what that builds
   bt same A B                say whether two programs are the same after normalising; never says they behave differently
   bt shader FILE             print the WGSL for each 'gpu each' loop
+  bt add NAME[@VERSION]      translate a crates.io crate and what it uses into bt_modules/, for import \"NAME\"
+      --features a,b  --no-default-features  --path DIR
+  bt remove NAME, bt update [NAME]
+      --allow-edited         (run, build, check) use bt_modules files that were changed by hand
+  bt translate PATH...       turn .rs, .c, .cpp, .h files or a crate folder into BackTape
+      -o DIR                 where to write them (default: here); -I DIR and -D NAME for C and C++
+      --exe                  macOS arm64: compile C or C++ with clang or gcc, then decompile
+  (rust!, c! and cpp! blocks in a .bt file are translated as it is built)
+  bt feature add|remove NAME | list | path NAME
+                             optional helpers (rust, cpp), downloaded for this version and checked
   bt --version
 ";
 
 /// The file name the compiler puts into stop messages.
 fn base_name(path: &Path) -> String {
     path.file_name().map_or_else(|| "main.bt".into(), |n| n.to_string_lossy().into_owned())
+}
+
+fn allow_edited() {
+    package::ALLOW_EDITED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `-O0` to `-O3`.
@@ -359,6 +379,7 @@ fn build(args: &[String]) -> Result<i32, String> {
                 let name = rest.next().ok_or("--target needs a name")?;
                 target = Some(Target::parse(name).ok_or_else(|| format!("unknown target {name}"))?);
             }
+            "--allow-edited" => allow_edited(),
             "--btb" => portable = true,
             "--polyglot" => polyglot_file = true,
             "--python" => python_file = true,
@@ -460,6 +481,8 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
             while let Some(flag) = rest.first() {
                 if flag == "--interpret" {
                     interpreted = true;
+                } else if flag == "--allow-edited" {
+                    allow_edited();
                 } else if let Some(n) = level_flag(flag) {
                     opt::set_level(n);
                 } else {
@@ -472,7 +495,15 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         }
         "build" => build(rest),
         "check" => {
-            let rest = if rest.first().and_then(|a| level_flag(a)).is_some() { &rest[1..] } else { rest };
+            let mut rest = rest;
+            while let Some(flag) = rest.first().filter(|a| a.starts_with('-')) {
+                match level_flag(flag) {
+                    Some(n) => opt::set_level(n),
+                    None if flag == "--allow-edited" => allow_edited(),
+                    None => break,
+                }
+                rest = &rest[1..];
+            }
             let path = rest.first().ok_or("usage: bt check [-O0..-O3] FILE")?;
             let source = read_source(Path::new(path))?;
             build_module(&source, Path::new(path), Target::Vm)?;
@@ -582,6 +613,11 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 }
             }
         }
+        "feature" => feature::cli(rest),
+        "add" => package::add(rest),
+        "remove" => package::remove(rest),
+        "update" => package::update(rest),
+        "translate" => package::translate(rest),
         "shader" => shader(rest.first().ok_or("usage: bt shader FILE")?),
         "help" | "--help" | "-h" => {
             print!("{HELP}");

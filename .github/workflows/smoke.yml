@@ -72,3 +72,25 @@ jobs:
           echo 'export fn double(x: int) -> int { x * 2 }' > speed.bt
           bt build speed.bt --python
           python -c 'import speed; assert speed.double(21) == 42'
+  features:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Download the translators, add a crate, translate C++
+        shell: bash
+        run: |
+          pip install backtape
+          bt feature add rust
+          bt feature add cpp
+          bt add levenshtein
+          printf 'import "levenshtein"\nprint! levenshtein.levenshtein("kitten", "sitting")\n' > k.bt
+          [ "$(bt run k.bt | tr -d '\r')" = 3 ]
+          printf '#include <iostream>\n#include <vector>\nint main() { std::vector<int> v{1, 2, 3}; int s = 0; for (int x : v) s += x; std::cout << s << "\\n"; }\n' > a.cpp
+          bt translate a.cpp
+          [ "$(bt run a.bt | tr -d '\r')" = 6 ]

@@ -1,6 +1,6 @@
 [package]
 name = "backtape"
-version = "1.7.0"
+version = "1.8.0"
 edition = "2024"
 license = "BSD-3-Clause"
 description = "BackTape: a readable esolang with its own compiler and decompiler"
@@ -13,6 +13,16 @@ exclude = ["/.github", "/dist", "/benches", "/docs", "/assets", "/web"]
 [[bin]]
 name = "bt"
 path = "src/main.rs"
+
+# Optional features, installed with `bt feature add`. They are targets of this package so that one
+# `cargo build` and one `cargo test` cover them, and they are released as their own downloads.
+[[bin]]
+name = "bt-feature-rust"
+path = "features/rust/main.rs"
+
+[[bin]]
+name = "bt-feature-cpp"
+path = "features/cpp/main.rs"
 
 [dependencies]
 

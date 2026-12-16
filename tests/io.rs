@@ -285,3 +285,62 @@ main!()
         assert_eq!(out(&go("keep2", program, &[level], "")), out(&o), "{level}");
     }
 }
+
+/// Builds for Intel macOS and runs it under Rosetta, where that works; `None` elsewhere.
+fn go_x64(name: &str, program: &str, stdin: &str) -> Option<Output> {
+    if !cfg!(target_os = "macos") || !Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success()) {
+        return None;
+    }
+    let dir = scratch(name);
+    std::fs::write(dir.join("p.bt"), program).unwrap();
+    let built = Command::new(BT).args(["build", "-O3", "--target", "macos-x64", "p.bt", "-o", "p"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = Command::new("arch").args(["-x86_64", "./p"]).current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    Some(child.wait_with_output().unwrap())
+}
+
+#[test]
+fn overflow_checks_stop_in_every_shape_at_every_level() {
+    // Each way the compiler checks an addition, subtraction or multiplication, once where it must
+    // stop and once where it must not. The back ends test these with the machine's overflow flag.
+    const MAX: i64 = i64::MAX;
+    const MIN1: i64 = i64::MIN + 1;
+    let cases: [(&str, i64, i64, Option<i64>); 16] = [
+        ("x + 1", MAX, 0, None),
+        ("x + 1", 5, 0, Some(6)),
+        ("x + -2", MIN1, 0, None),
+        ("x + -2", 5, 0, Some(3)),
+        ("x - 2", MIN1, 0, None),
+        ("x - 2", 5, 0, Some(3)),
+        ("x - -1", MAX, 0, None),
+        ("x - -1", 5, 0, Some(6)),
+        ("x + y", MAX, 1, None),
+        ("x + y", MAX, -1, Some(MAX - 1)),
+        ("x - y", MIN1, 2, None),
+        ("x - y", MIN1, -1, Some(MIN1 + 1)),
+        ("x * y", MAX, 2, None),
+        ("x * y", MAX, 1, Some(MAX)),
+        ("x * 3", MAX / 3 + 1, 0, None),
+        ("x * 3", MAX / 3, 0, Some(MAX / 3 * 3)),
+    ];
+    for (expr, x, y, want) in cases {
+        let program = format!("x := int(input!())\ny := int(input!())\nprint!(\"{{{expr}}}\")\n");
+        for level in ["-O0", "-O2", "-O3", "x86-64"] {
+            let stdin = format!("{x}\n{y}\n");
+            let o = if level == "x86-64" {
+                match go_x64("shapes-x64", &program, &stdin) {
+                    Some(o) => o,
+                    None => continue,
+                }
+            } else {
+                go("shapes", &program, &[level], &stdin)
+            };
+            match want {
+                Some(v) => assert_eq!(out(&o).trim(), v.to_string(), "{expr} with {x} {y} at {level}: {}", err(&o)),
+                None => assert!(out(&o).is_empty() && err(&o).contains("integer overflow"), "{expr} with {x} {y} at {level}: {} {}", out(&o), err(&o)),
+            }
+        }
+    }
+}

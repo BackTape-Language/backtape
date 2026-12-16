@@ -16,9 +16,30 @@ pub fn run(m: &mut Module) {
 /// gives the same value for every input, including the smallest and the largest int.
 pub fn strength(f: &mut Func) {
     let mut next = f.nvregs;
+    let mut uses = vec![0u32; f.nvregs as usize];
+    for block in &mut f.blocks {
+        let mut count = |o: &mut Op| {
+            if let Op::V(v) = o {
+                uses[*v as usize] += 1;
+            }
+        };
+        block.insts.iter_mut().for_each(|i| i.each_use(&mut count));
+        block.term.each_use(&mut count);
+    }
     for block in &mut f.blocks {
         let mut out = Vec::with_capacity(block.insts.len());
-        for inst in std::mem::take(&mut block.insts) {
+        let insts = std::mem::take(&mut block.insts);
+        for (at, inst) in insts.iter().cloned().enumerate() {
+            // `x % 2^k` that only a test against zero reads is zero exactly when the low bits are.
+            if let Inst::Bin(BinK::SRem, d, a, Op::C(c)) = inst
+                && c > 1
+                && (c as u64).is_power_of_two()
+                && uses[d as usize] == 1
+                && matches!(insts.get(at + 1), Some(Inst::Bin(BinK::Eq | BinK::Ne, _, Op::V(x), Op::C(0))) if *x == d)
+            {
+                out.push(Inst::Bin(BinK::And, d, a, Op::C(c - 1)));
+                continue;
+            }
             let reduced = match inst {
                 Inst::Bin(k, d, a, Op::C(c)) => reduce(&mut next, &mut out, k, d, a, c),
                 _ => false,
@@ -41,6 +62,7 @@ fn reduce(next: &mut u32, out: &mut Vec<Inst>, k: BinK, d: V, a: Op, c: i64) -> 
     };
     let log = |n: i64| n.trailing_zeros() as i64;
     let power = |n: i64| n > 1 && (n as u64).is_power_of_two();
+    let upower = |n: i64| n != 1 && n != 0 && (n as u64).is_power_of_two();
     match k {
         Mul if c == 0 => out.push(Inst::Mov(d, Op::C(0))),
         // 2^k + 1 and 2^k - 1: one shift and one add or subtract. Wrapping, like the multiply.
@@ -71,9 +93,96 @@ fn reduce(next: &mut u32, out: &mut Vec<Inst>, k: BinK, d: V, a: Op, c: i64) -> 
                 out.push(Inst::Bin(Sub, d, a, Op::V(kept)));
             }
         }
+        UDiv if c == 1 => out.push(Inst::Mov(d, a)),
+        URem if c == 1 => out.push(Inst::Mov(d, Op::C(0))),
+        UDiv if upower(c) => out.push(Inst::Bin(Shr, d, a, Op::C(log(c)))),
+        URem if upower(c) => out.push(Inst::Bin(And, d, a, Op::C(c.wrapping_sub(1)))),
+        // Any other constant: multiply by a precomputed reciprocal and keep the high half.
+        SDiv | SRem if c != 0 && c != 1 && c != -1 => {
+            let (m, s) = magic_signed(c);
+            let (hi, sum, shifted, sign) = (fresh(), fresh(), fresh(), fresh());
+            let q = if k == SDiv { d } else { fresh() };
+            out.push(Inst::Bin(MulH, hi, a, Op::C(m)));
+            out.push(Inst::Bin(Add, sum, a, Op::V(hi)));
+            let from = if s > 0 {
+                out.push(Inst::Bin(Sar, shifted, Op::V(sum), Op::C(s as i64)));
+                shifted
+            } else {
+                sum
+            };
+            out.push(Inst::Bin(Sar, sign, a, Op::C(63)));
+            if c > 0 {
+                out.push(Inst::Bin(Sub, q, Op::V(from), Op::V(sign)));
+            } else {
+                let pos = fresh();
+                out.push(Inst::Bin(Sub, pos, Op::V(from), Op::V(sign)));
+                out.push(Inst::Un(UnK::Neg, q, Op::V(pos)));
+            }
+            remainder(next, out, k == SRem, d, a, q, c);
+        }
+        UDiv | URem if c as u64 >= 2 => {
+            let (m, s, add) = magic_unsigned(c as u64);
+            let q = if k == UDiv { d } else { fresh() };
+            let t = fresh();
+            out.push(Inst::Bin(UMulH, t, a, Op::C(m as i64)));
+            if add {
+                let (diff, half, sum) = (fresh(), fresh(), fresh());
+                out.push(Inst::Bin(Sub, diff, a, Op::V(t)));
+                out.push(Inst::Bin(Shr, half, Op::V(diff), Op::C(1)));
+                out.push(Inst::Bin(Add, sum, Op::V(half), Op::V(t)));
+                if s > 1 {
+                    out.push(Inst::Bin(Shr, q, Op::V(sum), Op::C(s as i64 - 1)));
+                } else {
+                    out.push(Inst::Mov(q, Op::V(sum)));
+                }
+            } else if s > 0 {
+                out.push(Inst::Bin(Shr, q, Op::V(t), Op::C(s as i64)));
+            } else {
+                out.push(Inst::Mov(q, Op::V(t)));
+            }
+            remainder(next, out, k == URem, d, a, q, c);
+        }
         _ => return false,
     }
     true
+}
+
+/// `d = a - q * c` when the remainder is wanted (`want`); otherwise `q` is already in `d`.
+fn remainder(next: &mut u32, out: &mut Vec<Inst>, want: bool, d: V, a: Op, q: V, c: i64) {
+    if want {
+        let prod = *next;
+        *next += 1;
+        out.push(Inst::Bin(BinK::Mul, prod, Op::V(q), Op::C(c)));
+        out.push(Inst::Bin(BinK::Sub, d, a, Op::V(prod)));
+    }
+}
+
+/// Multiplier and shift that divide by `d` (`|d| >= 2`, not 1 or -1), after Granlund and Montgomery,
+/// "Division by invariant integers using multiplication", figure 5.2. The multiplier is the high
+/// word of a 65-bit number minus 2^64, which is why the caller adds the dividend back in.
+pub fn magic_signed(d: i64) -> (i64, u32) {
+    let ad = d.unsigned_abs() as u128;
+    let l = (128 - (ad - 1).leading_zeros()).max(1);
+    let m = 1 + (1u128 << (64 + l - 1)) / ad;
+    ((m as i128 - (1i128 << 64)) as i64, l - 1)
+}
+
+/// Multiplier, shift and whether the add-back form is needed, for unsigned division by `d >= 2`
+/// (figure 4.1 of the same paper). The plain form `(n * m) >> (64 + s)` is used whenever a 64-bit
+/// multiplier is exact for every 64-bit `n`; otherwise `m` is the low 64 bits of a 65-bit one, `s`
+/// is the length of `d` in bits, and the quotient is `(t + ((n - t) >> 1)) >> (s - 1)`.
+pub fn magic_unsigned(d: u64) -> (u64, u32, bool) {
+    let l = 64 - (d - 1).leading_zeros();
+    for s in 0..l.min(64) {
+        let num = 1u128 << (64 + s);
+        let m = (num + d as u128 - 1) / d as u128;
+        let excess = m * d as u128 - num;
+        if m < 1u128 << 64 && excess <= 1u128 << s {
+            return (m as u64, s, false);
+        }
+    }
+    let m = ((((1u128 << l) - d as u128) << 64) / d as u128 + 1) as u64;
+    (m, l, true)
 }
 
 /// Most trips a loop may have to be unrolled, and most instructions in the loop.
@@ -780,6 +889,7 @@ mod tests {
                     let r = k.eval(value(&env, *a), value(&env, *b)).expect("no fault");
                     env.insert(*d, r);
                 }
+                Inst::Un(k, d, a) => drop(env.insert(*d, k.eval(value(&env, *a)))),
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -792,8 +902,74 @@ mod tests {
         let mut out = Vec::new();
         let mut next = 1;
         assert!(reduce(&mut next, &mut out, k, 99, Op::V(0), c), "{k:?} by {c} should reduce");
-        for x in EDGES.into_iter().chain((-70..70).map(|n| n * 7919)) {
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let random = (0..200).map(move |_| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s as i64
+        });
+        for x in EDGES.into_iter().chain((-70..70).map(|n| n * 7919)).chain(random) {
             assert_eq!(run_insts(&out, x), expect(x), "{x} {k:?} {c}");
+        }
+    }
+
+    #[test]
+    fn dividing_by_any_constant_gives_the_hardware_result() {
+        let odd = [-2, -3, -7, -8, -1000, 641, 1_000_000_007, i64::MAX, i64::MIN, i64::MIN + 1, i64::MAX - 1, -(1 << 40) - 3, (1 << 62) | 1];
+        for c in (2..=300).chain(odd) {
+            check(BinK::SDiv, c, |x| x.wrapping_div(c));
+            check(BinK::SRem, c, |x| x.wrapping_rem(c));
+        }
+    }
+
+    #[test]
+    fn unsigned_division_by_any_constant_gives_the_hardware_result() {
+        let big = [641, 1_000_000_007, u64::MAX as i64, i64::MIN, i64::MIN + 1, i64::MAX, (1 << 62) + 1, -3, -1000];
+        for c in (2..=300).chain(big) {
+            check(BinK::UDiv, c, |x| ((x as u64) / (c as u64)) as i64);
+            check(BinK::URem, c, |x| ((x as u64) % (c as u64)) as i64);
+        }
+    }
+
+    fn one_block(insts: Vec<Inst>) -> Func {
+        Func { name: "f".into(), params: 1, nvregs: 120, blocks: vec![Block { insts, term: Term::Ret(Op::V(99)) }] }
+    }
+
+    #[test]
+    fn a_remainder_only_compared_with_zero_becomes_a_mask() {
+        for (k, want) in [(BinK::Eq, 1), (BinK::Ne, 0)] {
+            for c in [2, 8, 1 << 20] {
+                let mut f = one_block(vec![Inst::Bin(BinK::SRem, 5, Op::V(0), Op::C(c)), Inst::Bin(k, 99, Op::V(5), Op::C(0))]);
+                strength(&mut f);
+                let insts = &f.blocks[0].insts;
+                assert_eq!(insts.len(), 2, "{insts:?}");
+                assert!(matches!(insts[0], Inst::Bin(BinK::And, 5, _, Op::C(m)) if m == c - 1), "{insts:?}");
+                for x in EDGES.into_iter().chain([c, -c, c * 3, -c * 3, c + 1, -c - 1]) {
+                    assert_eq!(run_insts(insts, x), if x % c == 0 { want } else { 1 - want }, "{x} % {c} {k:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_remainder_used_elsewhere_keeps_its_sign() {
+        let mut f = one_block(vec![
+            Inst::Bin(BinK::SRem, 5, Op::V(0), Op::C(4)),
+            Inst::Bin(BinK::Eq, 6, Op::V(5), Op::C(0)),
+            Inst::Bin(BinK::Add, 99, Op::V(5), Op::V(6)),
+        ]);
+        strength(&mut f);
+        for x in EDGES {
+            assert_eq!(run_insts(&f.blocks[0].insts, x), x % 4 + (x % 4 == 0) as i64, "{x}");
+        }
+    }
+
+    #[test]
+    fn dividing_by_zero_or_one_or_minus_one_is_left_alone() {
+        for (k, c) in [(BinK::SDiv, 0), (BinK::SRem, 0), (BinK::SDiv, -1), (BinK::SRem, -1), (BinK::UDiv, 0), (BinK::URem, 0)] {
+            let (mut out, mut next) = (Vec::new(), 1);
+            assert!(!reduce(&mut next, &mut out, k, 99, Op::V(0), c), "{k:?} by {c}");
         }
     }
 
@@ -1099,7 +1275,7 @@ mod tests {
     #[test]
     fn what_it_cannot_help_is_left_alone() {
         let mut out = Vec::new();
-        for (k, c) in [(BinK::Mul, 6), (BinK::Mul, 1), (BinK::SDiv, 10), (BinK::SDiv, -4), (BinK::SRem, 0), (BinK::Mul, i64::MIN)] {
+        for (k, c) in [(BinK::Mul, 6), (BinK::Mul, 1), (BinK::SDiv, 0), (BinK::SRem, 0), (BinK::SDiv, -1), (BinK::Mul, i64::MIN)] {
             assert!(!reduce(&mut 1, &mut out, k, 99, Op::V(0), c), "{k:?} {c}");
         }
         assert!(out.is_empty());
