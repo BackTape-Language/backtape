@@ -73,7 +73,7 @@ fn reduce(next: &mut u32, out: &mut Vec<Inst>, k: BinK, d: V, a: Op, c: i64) -> 
         }
         Mul if c > 2 && (c as u64 + 1).is_power_of_two() => {
             let t = fresh();
-            out.push(Inst::Bin(Shl, t, a, Op::C(log(c + 1))));
+            out.push(Inst::Bin(Shl, t, a, Op::C(log(c.wrapping_add(1)))));
             out.push(Inst::Bin(Sub, d, Op::V(t), a));
         }
         SDiv if c == 1 => out.push(Inst::Mov(d, a)),

@@ -172,3 +172,17 @@ fn a_library_without_its_source_translates_into_one_that_answers_the_same() {
     call(&dir);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_library_named_with_its_prefix_does_not_get_it_twice() {
+    let dir = std::env::temp_dir().join(format!("bt-test-{}-prefix", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m.bt"), "export fn one() -> int { 1 }\n").unwrap();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_bt"))
+        .args(["build", "m.bt", "--lib", "--target", "linux-x64", "-o", "libdemo"])
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(status.success() && dir.join("libdemo.so").exists() && dir.join("demo.h").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

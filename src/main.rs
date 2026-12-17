@@ -265,11 +265,12 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
         _ => "so",
     };
     let prefix = if target.windows() || target == Target::Wasm { "" } else { "lib" };
-    // `-o dir/demo` and `-o dir/libdemo.so` both make the library called demo.
+    // `-o dir/demo`, `-o dir/libdemo` and `-o dir/libdemo.so` all make the library called demo.
     let base = out.clone().unwrap_or_else(|| input.to_path_buf());
     let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let spelled = out.as_ref().filter(|o| o.extension().is_some());
-    let name = if spelled.is_some() { stem.strip_prefix(prefix).unwrap_or(&stem).to_string() } else { stem };
+    let bare = out.as_ref().and_then(|_| stem.strip_prefix(prefix)).filter(|s| !s.is_empty());
+    let name = bare.unwrap_or(&stem).to_string();
     clib::check_name(&name)?;
     let file = spelled.cloned().unwrap_or_else(|| base.with_file_name(format!("{prefix}{name}.{extension}")));
     let file_name = file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -340,10 +341,27 @@ fn broken_pipe(_: std::process::ExitStatus) -> bool {
     false
 }
 
+/// Ctrl+C stops `bt` along with the program, before it can clean up, so a later run does. Not at
+/// once: the hour keeps clear of folders whose program is running or starting (macOS kills one whose
+/// file goes while it starts). The name carries the time it was made.
+fn sweep(temp: &Path, now: u128) {
+    const HOUR: u128 = 3_600_000_000_000;
+    let number = |s: &str| s.parse::<u128>().ok();
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let made = name.to_str().and_then(|n| n.strip_prefix("bt-")?.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
+        if made.is_some_and(|at| now.saturating_sub(at) > HOUR) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Builds into a private directory, runs, and cleans up.
 fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("bt-{}-{stamp}", std::process::id()));
+    let temp = std::env::temp_dir();
+    sweep(&temp, stamp);
+    let dir = temp.join(format!("bt-{}-{stamp}", std::process::id()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -525,8 +543,8 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         return Ok(0);
     };
     let rest = &args[1..];
-    // Not for `run`, or a bare file: what follows belongs to the program.
-    if matches!(rest.first().map(String::as_str), Some("--help" | "-h")) && command != "run" && !Path::new(command).is_file() {
+    // Only right after the command: what follows a file belongs to the program.
+    if matches!(rest.first().map(String::as_str), Some("--help" | "-h")) && !Path::new(command).is_file() {
         print!("{HELP}");
         return Ok(0);
     }

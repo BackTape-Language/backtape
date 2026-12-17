@@ -17,7 +17,13 @@ on:
 permissions:
   contents: write
 jobs:
+  # A tag pushed by hand has had no tests. The channels run their own before calling this.
+  test:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/ci.yml
   build:
+    needs: test
+    if: ${{ !cancelled() && needs.test.result != 'failure' }}
     strategy:
       matrix:
         include:
@@ -85,6 +91,8 @@ jobs:
           path: bt-*.*
   publish:
     needs: build
+    # Without this a skipped `test`, two jobs up, would skip this one too.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

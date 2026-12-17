@@ -168,6 +168,15 @@ fn tag_helpers(code: &str, tag: &str) -> String {
     out
 }
 
+/// Whether the translation depends on the block's text alone. An include that is not `<...>` names a
+/// file which can change without the block changing.
+fn cacheable(unit: &str) -> bool {
+    !unit.lines().any(|line| {
+        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
+        directive.and_then(|d| d.strip_prefix("include")).is_some_and(|rest| !rest.trim_start_matches("_next").trim_start().starts_with('<'))
+    })
+}
+
 /// The BackTape for every block of one language, which `source` holds at the same line numbers.
 fn translate(source: &str, label: &str, blocks: &[&Block], lang: &Language) -> Result<String, String> {
     let first = blocks[0].line;
@@ -183,8 +192,7 @@ fn translate(source: &str, label: &str, blocks: &[&Block], lang: &Language) -> R
         unit.push('\n');
     }
     let key = format!("{}\0{}\0{unit}", lang.word, env!("CARGO_PKG_VERSION"));
-    // A header beside the program can change without the block changing.
-    let cache = feature::home().ok().filter(|_| !unit.contains("#include \""));
+    let cache = feature::home().ok().filter(|_| cacheable(&unit));
     let cache = cache.map(|h| h.join("cache/inline").join(format!("{}.bt", package::hex(&sha256::sha256(key.as_bytes())))));
     if let Some(text) = cache.as_ref().and_then(|c| std::fs::read_to_string(c).ok()) {
         return Ok(text);
@@ -296,5 +304,13 @@ mod tests {
     #[test]
     fn generated_names_are_tagged_and_strings_are_not() {
         assert_eq!(tag_helpers("fit_i32__(x) + \"a__\\\"b__\"", "c"), "fit_i32__c(x) + \"a__\\\"b__\"");
+    }
+
+    #[test]
+    fn a_block_that_includes_a_file_by_name_is_not_cached() {
+        for unit in ["#include \"a.h\"", "#include  \"a.h\"", "#include\"a.h\"", "  # include \"a.h\"", "#define H \"a.h\"\n#include H", "#include_next \"a.h\""] {
+            assert!(!cacheable(unit), "{unit}");
+        }
+        assert!(cacheable("#include <stdio.h>\n  #include<math.h>\nconst char *s = \"#include\";"));
     }
 }

@@ -2,9 +2,10 @@
 
 The newest section is the notes of the next release.
 
-## 2.0.0
+## 2.0.1
 
-The first release with the new versioning (`2.Y.Z`) and three release channels.
+The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out
+only as nightlies; 2.0.1 is 2.0.0 with the fixes found while testing it.
 
 ### Added
 
@@ -28,6 +29,16 @@ The first release with the new versioning (`2.Y.Z`) and three release channels.
 
 ### Fixed
 
+- Editing a header that a `c!` or `cpp!` block includes could have no effect: the old translation was
+  reused when the include line was spaced differently from `#include "`, or named by a macro.
+- The `--polyglot` script could keep a half-written program on Windows if its first run was stopped,
+  and then fail every time. It now writes a temporary file and renames it.
+- Stopping `bt run` with Ctrl+C left its temporary folder behind. The next `bt run` now removes
+  folders over an hour old.
+- A release made by pushing a tag ran no tests first, and no test ran with overflow checks on.
+- `bt build --lib -o libNAME` wrote `liblibNAME.so` (or `.dylib`).
+- A `bt` built from source without `--release` no longer crashes under `-O3` when a program multiplies
+  by the largest `int`. Released builds were not affected.
 - The compiler crashed on very deeply nested types and on long chains of `not`; it now says so.
 - A file starting with a byte order mark was rejected.
 - Two parameters, or two bindings in one `match` arm, could share a name.
