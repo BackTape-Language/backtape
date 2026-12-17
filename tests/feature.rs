@@ -186,6 +186,8 @@ fn unknown_features_and_missing_downloads_are_named() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Not on Windows: it finds curl.exe in System32 whatever PATH says.
+#[cfg(unix)]
 #[test]
 fn without_curl_it_says_what_is_missing() {
     let dir = scratch("nocurl");
