@@ -15,11 +15,20 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
+    name: test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
-    runs-on: ${{ matrix.os }}
+        # `os` is what the steps below ask about, `runner` is the machine. Blacksmith has no Intel
+        # Mac or arm64 Windows, and its Macs cost 20 times the free minutes, so those are GitHub's.
+        include:
+          - { os: ubuntu-latest, runner: blacksmith-4vcpu-ubuntu-2404 }
+          - { os: ubuntu-24.04-arm, runner: blacksmith-4vcpu-ubuntu-2404-arm }
+          - { os: windows-latest, runner: blacksmith-4vcpu-windows-2025 }
+          - { os: macos-latest, runner: macos-latest }
+          - { os: macos-15-intel, runner: macos-15-intel }
+          - { os: windows-11-arm, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
