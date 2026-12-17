@@ -28,8 +28,8 @@ The first release with the new versioning (`2.Y.Z`) and three release channels.
 
 ### Fixed
 
-- A `bt` built from source without `--release` no longer crashes when a program multiplies by the
-  largest `int`. Released builds were not affected.
+- A `bt` built from source without `--release` no longer crashes under `-O3` when a program multiplies
+  by the largest `int`. Released builds were not affected.
 - The compiler crashed on very deeply nested types and on long chains of `not`; it now says so.
 - A file starting with a byte order mark was rejected.
 - Two parameters, or two bindings in one `match` arm, could share a name.
