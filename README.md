@@ -71,6 +71,23 @@ Anything else with Rust (Raspberry Pi and friends):
 cargo install backtape --locked
 ```
 
+## Versions and release channels
+
+A version is `2.Y.Z`. The `2` is permanent, as Rust's `1` is. `Y` goes up by one with each monthly
+release, carrying everything done that month. `Z` counts bug and security fixes to that release and
+goes back to 0 when `Y` moves. What changed is in [CHANGELOGS.md](CHANGELOGS.md).
+
+| Channel | Released | What it is | Versions |
+|---|---|---|---|
+| `stable` | monthly, and when a fix is needed | the default: every install command above gives you this | `2.1.0` |
+| `beta` | every two weeks | the next stable, with what is finished so far | `2.1.0-beta.1` |
+| `nightly` | every push to `main` | the newest code, which may break or change the same day | `2.1.0-nightly.20261217.5` |
+
+`stable` and `beta` take a commit once it has been reviewed, and release it only after the tests pass
+on every platform. Beta and nightly builds are on the
+[releases page](https://github.com/BackTape-Language/backtape/releases), marked as pre-releases;
+`install.sh` takes one with `BT_VERSION=2.1.0-beta.1`, `install.ps1` with `$env:BT_VERSION`.
+
 ## Quick start
 
 **1. Install** (any one of the ways [above](#install)):
@@ -225,8 +242,9 @@ contains slice repeat chr ord range copy str int float assert get remove keys va
   `file:line: integer overflow` when the answer does not fit in 64 bits, and so does a number written
   too big (`number too large`). `int(1.0e30)` is the largest `int`, and `int(nan)` is 0, as before.
   Hashes and random number generators need the old behaviour: `wadd`, `wsub` and `wmul` wrap, and a file
-  whose first line is `// bt: wrapping` wraps everywhere. Decompiled and translated programs wrap, since
-  machine code does. A `gpu each` loop wraps too, because a shader cannot stop.
+  whose first line is `// bt: wrapping` wraps everywhere. Programs decompiled from machine code wrap,
+  since machine code does; C, C++ and Rust translated from source stop, as their debug builds would. A
+  `gpu each` loop wraps too, because a shader cannot stop.
 
 **Outside world:** `print! show! read! write! input! eof! args! exit! clock! sleep! random!`, and for files read a piece at a time `open! create! append! lines! chunks!`
 
@@ -458,7 +476,7 @@ the file.
 bt run FILE [ARGS...]      run a .bt or .btb file (--interpret skips compiling; -O0..-O3 as for build)
 bt build FILE [options]    compile (-O0 to -O3 sets the optimisation; see below)
     -o NAME                where to write it
-    --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, wasm
+    --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, windows-arm64, wasm
     --btb                  portable BackTape Binary, runs anywhere bt does
     --polyglot             one script that runs on macOS, Linux and Windows
     --strip                leave the source out
@@ -512,7 +530,7 @@ $ bt inspect hello
 kind: program
 target: macos-arm64
 built from: hello.bt
-built by: bt 1.8.1
+built by: bt 2.0.0
 optimisation: -O2
 source: mirrored, 31 bytes inside
 note: the marker is a label; use 'bt verify' to check it
@@ -636,7 +654,7 @@ speed_free(loud);
 - A library only defines things: top-level code other than `$` constants is refused.
   `$ bytes(n)` is memory that lasts between calls.
 - Records, enums, `T?`, tuples, maps, closures and other lists cannot cross.
-- On Windows a `NAME.def` comes too, for Microsoft's linker: `lib /def:NAME.def /machine:x64`.
+- On Windows a `NAME.def` comes too, for Microsoft's linker: `lib /def:NAME.def /machine:x64` (or `arm64`).
 
 **Decompiling.** A library does not carry its source. `bt decompile libspeed.dylib` translates the
 machine code, with the same exports, into BackTape that builds back into a library:
@@ -724,9 +742,9 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   **Files, a piece at a time**.
 - Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
   until its block ends: 100 million pushes use about 1.8 GB.
-- Closures cannot do I/O. Windows is x86-64 only.
-- `==` compares numbers, text, flags, `== none`, and enums against a variant that holds nothing. Records,
-  tuples, lists and enums holding values have no `==`; use `match`.
+- Closures cannot do I/O.
+- `==` looks inside lists, maps, records, tuples and enums. Functions and files cannot be compared, and
+  `<` is for numbers and text only.
 - A `$` constant cannot be written through its own name. Another name for it can: after
   `ys := cubes`, `push(ys, 1)` changes what every function reads. `copy` it first.
 - There is no BackTape package registry: `import` takes files you have, files in a public GitHub

@@ -1,7 +1,19 @@
 name: Release
+# A pushed v* tag releases it; the channels call this with the version they have worked out.
 on:
   push:
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      dry_run:
+        type: boolean
+        default: false
 permissions:
   contents: write
 jobs:
@@ -18,6 +30,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      # Cargo.lock follows when cargo builds.
+      - name: Stamp the version
+        if: inputs.version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+          rm Cargo.toml.bak
+          grep -F "version = \"$VERSION\"" Cargo.toml
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
         env:
@@ -49,15 +73,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
-      - run: |
-          (cd out && sha256sum bt-* > SHA256SUMS)
-          dist/manifests.sh "${GITHUB_REF_NAME#v}" out/SHA256SUMS manifests
-          cp manifests/backtape.rb manifests/backtape.json out/
-          python3 dist/vsix.py "${GITHUB_REF_NAME#v}" out/backtape.vsix
-      - run: gh release create "$GITHUB_REF_NAME" out/* --title "$GITHUB_REF_NAME" --notes "See the README for install commands."
+      # A version with a '-' is a beta or a nightly: marked as such, never "latest", and without
+      # what only a stable release updates.
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          version=${VERSION:-${GITHUB_REF_NAME#v}}
+          (cd out && sha256sum bt-* > SHA256SUMS)
+          flags=
+          case $version in
+            *-*) flags="--prerelease --latest=false" ;;
+            *)
+              dist/manifests.sh "$version" out/SHA256SUMS manifests
+              cp manifests/backtape.rb manifests/backtape.json out/
+              python3 dist/vsix.py "$version" out/backtape.vsix
+              ;;
+          esac
+          # The notes are the newest section of CHANGELOGS.md.
+          awk '/^## /{n++} n==1' CHANGELOGS.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOGS.md has no section" >&2; exit 1; }
+          if [ "$DRY_RUN" = true ]; then
+            ls -l out
+            cat notes.md
+            exit 0
+          fi
+          gh release create "v$version" out/* --target "$(git rev-parse HEAD)" --title "v$version" --notes-file notes.md $flags
