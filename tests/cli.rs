@@ -1082,7 +1082,7 @@ fn windows_arm64_has_to_be_added() {
 #[test]
 fn help_is_there_for_every_command_and_names_every_feature() {
     let bt = |args: &[&str]| std::process::Command::new(BT).args(args).output().unwrap();
-    for command in ["build", "check", "decompile", "add", "translate", "feature"] {
+    for command in ["run", "build", "check", "decompile", "add", "translate", "feature"] {
         let out = ok(bt(&[command, "--help"]));
         assert!(out.contains("bt build FILE") && out.contains("windows-arm64)"), "{command}: {out}");
     }

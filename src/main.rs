@@ -543,8 +543,8 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         return Ok(0);
     };
     let rest = &args[1..];
-    // Not for `run`, or a bare file: what follows belongs to the program.
-    if matches!(rest.first().map(String::as_str), Some("--help" | "-h")) && command != "run" && !Path::new(command).is_file() {
+    // Only right after the command: what follows a file belongs to the program.
+    if matches!(rest.first().map(String::as_str), Some("--help" | "-h")) && !Path::new(command).is_file() {
         print!("{HELP}");
         return Ok(0);
     }
