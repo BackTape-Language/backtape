@@ -137,7 +137,7 @@ const HELP: &str = "BackTape
       --exe                  macOS arm64: compile C or C++ with clang or gcc, then decompile
   (rust!, c! and cpp! blocks in a .bt file are translated as it is built)
   bt feature add|remove NAME | list | path NAME
-                             optional helpers (rust, cpp), downloaded for this version and checked
+                             optional helpers (rust, cpp, windows-arm64), downloaded for this version and checked
   bt --version
 ";
 
@@ -525,6 +525,11 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         return Ok(0);
     };
     let rest = &args[1..];
+    // Not for `run`, or a bare file: what follows belongs to the program.
+    if matches!(rest.first().map(String::as_str), Some("--help" | "-h")) && command != "run" && !Path::new(command).is_file() {
+        print!("{HELP}");
+        return Ok(0);
+    }
     if !feature::windows_arm_built_in()
         && !is_arm_copy()
         && wants_windows_arm(command, rest)

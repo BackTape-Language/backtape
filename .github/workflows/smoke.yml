@@ -1,6 +1,15 @@
 name: Install check
-# Installs the published release the way the README says, then runs it. Start by hand after a release.
-on: workflow_dispatch
+# Installs a published release the way the README says, then runs it. Start by hand after a release.
+# With no version it checks the latest stable through every install route. With a version, such as a
+# beta or nightly, it checks that one through the install scripts, the only route that serves it.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        type: string
+        default: ""
+env:
+  BT_VERSION: ${{ inputs.version }}
 jobs:
   script:
     strategy:
@@ -14,11 +23,14 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
           echo 'print! "hello"' > hello.bt
           bt="$HOME/.local/bin/bt"
+          "$bt" --version
+          [ -z "$BT_VERSION" ] || [ "$("$bt" --version)" = "bt $BT_VERSION" ]
           [ "$("$bt" run hello.bt)" = hello ]
           "$bt" build hello.bt -o hello
           [ "$(./hello)" = hello ]
           "$bt" decompile hello | grep -q 'print! "hello"'
   brew:
+    if: inputs.version == ''
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +43,11 @@ jobs:
           brew install BackTape-Language/tap/backtape
           brew test BackTape-Language/tap/backtape
   windows-script:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: irm | iex
         shell: powershell
@@ -39,11 +55,14 @@ jobs:
           irm https://raw.githubusercontent.com/${{ github.repository }}/main/install.ps1 | iex
           $bt = "$env:LOCALAPPDATA\Programs\bt\bt.exe"
           Set-Content hello.bt 'print! "hello"'
+          & $bt --version
+          if ($env:BT_VERSION -and (& $bt --version) -ne "bt $env:BT_VERSION") { throw 'version' }
           if ((& $bt run hello.bt) -ne 'hello') { throw 'run' }
           & $bt build hello.bt -o hello.exe
           if ((.\hello.exe) -ne 'hello') { throw 'build' }
           if (-not ((& $bt decompile hello.exe) -match 'print! "hello"')) { throw 'decompile' }
   windows-scoop:
+    if: inputs.version == ''
     runs-on: windows-latest
     steps:
       - name: Scoop
@@ -56,6 +75,7 @@ jobs:
           Set-Content hello.bt 'print! "hello"'
           if ((bt run hello.bt) -ne 'hello') { throw 'run' }
   pip:
+    if: inputs.version == ''
     strategy:
       fail-fast: false
       matrix:
@@ -76,16 +96,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
+      - name: Install from PyPI
+        if: inputs.version == ''
+        run: pip install backtape
+      - name: Install that version (Unix)
+        if: inputs.version != '' && runner.os != 'Windows'
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install that version (Windows)
+        if: inputs.version != '' && runner.os == 'Windows'
+        shell: powershell
+        run: |
+          irm https://raw.githubusercontent.com/${{ github.repository }}/main/install.ps1 | iex
+          Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\bt"
       - name: Download the translators, add a crate, translate C++
         shell: bash
         run: |
-          pip install backtape
+          bt --version
           bt feature add rust
           bt feature add cpp
           bt feature add windows-arm64

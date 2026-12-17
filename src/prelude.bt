@@ -1258,13 +1258,15 @@ fn __chr(c: int) -> int {
 
 // ---- output ----------------------------------------------------------------------------------
 
-fn __write_all(fd: int, at: int, n: int) {
+// False when it could not all be written. Standard output and error have nobody to tell.
+fn __write_all(fd: int, at: int, n: int) -> bool {
     while n > 0 {
         done := __os_write(fd, at, n)
-        if done <= 0 { return }
+        if done <= 0 { return false }
         at += done
         n -= done
     }
+    true
 }
 
 fn __flush() {
@@ -1321,7 +1323,8 @@ fn __err(s: int) { __write_all(2, s + 16, peek64(s + 8)) }
 // A program ends the process; a Python module hands the error to Python (see pyglue.bt).
 os "exe" {
     fn __rt_exit(code: int) {
-        __f_close_all()
+        failed := __f_close_all()
+        if failed != 0 { __f_cannot_write(failed) }
         __flush()
         __os_exit(code)
     }
@@ -1338,6 +1341,8 @@ os "exe" {
 
 os "python" {
     fn __rt_exit(code: int) {
+        failed := __f_close_all()
+        if failed != 0 { __f_cannot_write(failed) }
         poke64(__global(24576 + 4), 2)
         poke64(__global(24576 + 5), code)
         __escape(peek64(__global(24576 + 6)))
@@ -1493,7 +1498,7 @@ fn __write_file(path: int, content: int) {
 // ---- open files ------------------------------------------------------------------------------
 // A file is a number: 0, 1 and 2 are standard input, output and error, and 3 and up are slots of a
 // table with 16 records of 8 words, at global word 11: in use, fd, mode (0 read, 1 create,
-// 2 append), buffer, bytes in the buffer, read position, end reached. Programs only get one from a
+// 2 append), buffer, bytes in the buffer, read position, end reached, name. Programs only get one from a
 // 'with' block, which closes it however the block is left.
 
 fn __ftab() -> int {
@@ -1525,6 +1530,7 @@ fn __f_open(path: int, mode: int) -> int {
             poke64(r + 32, 0)
             poke64(r + 40, 0)
             poke64(r + 48, 0)
+            poke64(r + 56, path)
             if peek64(r + 24) == 0 {
                 b := __os_alloc(65536)
                 if b == 0 { __die("out of memory") }
@@ -1539,32 +1545,43 @@ fn __f_open(path: int, mode: int) -> int {
 }
 
 fn __f_cannot_open(path: int) { __cannot("cannot open", path) }
+fn __f_cannot_write(r: int) { __cannot("cannot write", peek64(r + 56)) }
 
-fn __f_flush(r: int) {
+// Closing reports a failure and never stops: stopping closes every file, and a cycle there would put
+// stack checks inside the stack overflow handler.
+fn __f_flush(r: int) -> bool {
     n := peek64(r + 32)
-    if n > 0 {
-        poke64(r + 32, 0)
-        __write_all(peek64(r + 8), peek64(r + 24), n)
-    }
+    if n == 0 { return true }
+    poke64(r + 32, 0)
+    __write_all(peek64(r + 8), peek64(r + 24), n)
+}
+
+fn __f_release(h: int) -> bool {
+    if h < 3 { return true }
+    r := __f_rec(h)
+    if peek64(r) == 0 { return true }
+    all := true
+    if peek64(r + 16) != 0 { all = __f_flush(r) }
+    __os_close(peek64(r + 8))
+    poke64(r, 0)
+    all
 }
 
 fn __f_close(h: int) {
-    if h < 3 { return }
-    r := __f_rec(h)
-    if peek64(r) == 0 { return }
-    if peek64(r + 16) != 0 { __f_flush(r) }
-    __os_close(peek64(r + 8))
-    poke64(r, 0)
+    if not __f_release(h) { __f_cannot_write(__f_rec(h)) }
 }
 
 // Whatever the program leaves open is flushed and closed, even when it stops with a mistake.
-fn __f_close_all() {
-    if peek64(__global(11)) == 0 { return }
+// Returns the record of a file that could not be written, or 0.
+fn __f_close_all() -> int {
+    failed := 0
+    if peek64(__global(11)) == 0 { return 0 }
     i := 3
     while i < 19 {
-        __f_close(i)
+        if not __f_release(i) { failed = __f_rec(i) }
         i += 1
     }
+    failed
 }
 
 fn __f_write(h: int, s: int) {
@@ -1583,10 +1600,10 @@ fn __f_write(h: int, s: int) {
     if peek64(r + 16) == 0 { __die("this file was opened to be read; use create! or append! to write") }
     used := peek64(r + 32)
     if used + n > 65536 {
-        __f_flush(r)
+        if not __f_flush(r) { __f_cannot_write(r) }
         used = 0
         if n > 65536 {
-            __write_all(peek64(r + 8), s + 16, n)
+            if not __write_all(peek64(r + 8), s + 16, n) { __f_cannot_write(r) }
             return
         }
     }
@@ -1618,7 +1635,8 @@ fn __f_have(h: int) -> bool {
     if peek64(r + 40) < peek64(r + 32) { return true }
     if peek64(r + 48) != 0 { return false }
     n := __os_read(peek64(r + 8), peek64(r + 24), 65536)
-    if n <= 0 {
+    if n < 0 { __cannot("cannot read", peek64(r + 56)) }
+    if n == 0 {
         poke64(r + 48, 1)
         return false
     }

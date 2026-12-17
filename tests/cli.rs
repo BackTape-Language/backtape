@@ -1046,3 +1046,15 @@ fn windows_arm64_has_to_be_added() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn help_is_there_for_every_command_and_names_every_feature() {
+    let bt = |args: &[&str]| std::process::Command::new(BT).args(args).output().unwrap();
+    for command in ["build", "check", "decompile", "add", "translate", "feature"] {
+        let out = ok(bt(&[command, "--help"]));
+        assert!(out.contains("bt build FILE") && out.contains("windows-arm64)"), "{command}: {out}");
+    }
+    let list = ok(std::process::Command::new(BT).args(["feature", "list"]).env("BT_HOME", scratch("help-list")).output().unwrap());
+    let starts: Vec<_> = list.lines().map(|l| l.find("not ").or_else(|| l.find("built ")).or_else(|| l.find("installed"))).collect();
+    assert!(starts.windows(2).all(|w| w[0] == w[1]), "columns: {list}");
+}

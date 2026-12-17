@@ -744,6 +744,10 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   turns it off for a file.
 - `sin`, `cos` and `tan` give `nan` for `|x|` of 1e15 or more. `int(x)` of a float too big for an `int`
   gives the largest or smallest `int` rather than stopping.
+- Text is bytes: `len`, `find`, `slice`, `s[i]` and `ord` count and read bytes, `chr(n)` makes the one
+  byte `n mod 256`, and `upper` and `lower` change only `a` to `z`. `for c in s` gives whole characters.
+- Functions calling each other can go about a million deep for a small one, and 500,000 under
+  `bt run --interpret`; past that the program stops with `recursion is too deep`, naming no line.
 - A `[bool]` takes one byte per item, other lists eight. A list built with `push` grows by copying, and
   the old copy stays until its block ends, so a 20-million `push` sieve peaks at about 55 MB; a list made
   whole (`each i in 0..n -> true`) takes 21.8 MB.
