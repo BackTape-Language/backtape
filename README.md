@@ -198,7 +198,7 @@ big := 9223372036854775807
 print! wadd(big, 1)                      // wraps on purpose: -9223372036854775808
 
 // transforming lists, on all cores when it pays
-big := each x in xs where x % 2 == 0 -> x * 3
+evens := each x in xs where x % 2 == 0 -> x * 3
 hot := gpu each x in xs -> x * x         // GPU on macOS, CPU elsewhere
 
 // maps: keys are int or str, and stay in the order they arrived
