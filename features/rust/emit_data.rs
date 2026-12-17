@@ -76,7 +76,7 @@ impl<'p> Emitter<'p> {
             Ty::Int(_) | Ty::Ordering => "int".into(),
             Ty::Float => "float".into(),
             Ty::Bool => "bool".into(),
-            Ty::Char | Ty::Str => "str".into(),
+            Ty::Char | Ty::Str | Ty::File => "str".into(),
             Ty::Unit | Ty::Never => "int".into(),
             Ty::Vec(t) => format!("[{}]", self.bt_type(t, line)),
             Ty::Option(t) => self.optional(t, line),

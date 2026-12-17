@@ -10,6 +10,7 @@
 #[path = "../common/json.rs"]
 mod json;
 
+mod c;
 mod emit;
 mod expr;
 mod library;
@@ -35,6 +36,10 @@ fn translate(input: &str, flags: &[String]) -> Result<Result<String, Vec<Refusal
     let compiler = std::env::var("BT_CLANG").unwrap_or_else(|_| if plain_c { "clang" } else { "clang++" }.into());
     let mut command = Command::new(&compiler);
     command.args(["-fsyntax-only", "-fno-color-diagnostics", "-Xclang", "-ast-dump=json"]);
+    // Otherwise `sprintf` and `strcpy` are macros for other functions on some systems.
+    command.arg("-D_FORTIFY_SOURCE=0");
+    // glibc hides `getline` and `ssize_t` from a strict `-std=c17` without this.
+    command.arg("-D_DEFAULT_SOURCE");
     let header = matches!(extension, "h" | "hh" | "hpp");
     command.args(["-x", match (plain_c, header) {
         (true, _) => "c",

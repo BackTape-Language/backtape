@@ -77,6 +77,9 @@ pub enum Ty {
     Bool,
     Char,
     Str,
+    /// A file opened for reading, or a `BufReader` over one. BackTape's files cannot be stored,
+    /// so the value is the path, and the file is opened again where it is read.
+    File,
     Unit,
     Never,
     /// `std::cmp::Ordering`: -1, 0 or 1.
@@ -259,7 +262,7 @@ impl Infer {
             }
             (Ty::Never, _) | (_, Ty::Never) => true,
             (Ty::Int(x), Ty::Int(y)) => x == y,
-            (Ty::Ordering, Ty::Ordering) | (Ty::Float, Ty::Float) | (Ty::Bool, Ty::Bool) | (Ty::Char, Ty::Char) | (Ty::Str, Ty::Str) | (Ty::Unit, Ty::Unit) => true,
+            (Ty::Ordering, Ty::Ordering) | (Ty::Float, Ty::Float) | (Ty::Bool, Ty::Bool) | (Ty::Char, Ty::Char) | (Ty::Str, Ty::Str) | (Ty::File, Ty::File) | (Ty::Unit, Ty::Unit) => true,
             (Ty::Tuple(x), Ty::Tuple(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| self.unify(p, q)),
             (Ty::Vec(x), Ty::Vec(y)) | (Ty::Option(x), Ty::Option(y)) | (Ty::Range(x), Ty::Range(y)) | (Ty::Iter(x), Ty::Iter(y)) => self.unify(x, y),
             (Ty::Set(x, s), Ty::Set(y, t)) => s == t && self.unify(x, y),

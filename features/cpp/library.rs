@@ -1,7 +1,7 @@
 //! Calls: the program's own functions, and the parts of the C and C++ libraries that have a meaning
 //! in BackTape. Anything else is refused by name.
 
-use crate::emit::{bare, peel, Node, F, MARK};
+use crate::emit::{bare, peel, Node, F, MARK, STATE};
 use crate::expr::{c_string, literal};
 use crate::json::Value;
 use crate::types::{self, Ty};
@@ -30,6 +30,14 @@ pub fn helpers(chosen: &BTreeSet<&'static str>) -> String {
         wanted.extend(called);
     }
     blocks.iter().filter(|(name, _)| wanted.contains(name)).map(|(_, body)| *body).collect::<Vec<_>>().join("\n\n")
+}
+
+fn joined(parts: &[Part]) -> String {
+    let each = |p: &Part| match p {
+        Part::Text(t) => literal(t),
+        Part::Value(v) => v.clone(),
+    };
+    parts.iter().map(each).collect::<Vec<_>>().join(" + ")
 }
 
 /// Pieces of one line of output, joined when written.
@@ -86,14 +94,7 @@ impl F<'_> {
                 }
             }
         }
-        let text = parts
-            .iter()
-            .map(|p| match p {
-                Part::Text(t) => literal(t),
-                Part::Value(v) => v.clone(),
-            })
-            .collect::<Vec<_>>()
-            .join(" + ");
+        let text = joined(&parts);
         self.effect = true;
         self.line(match (to_error, newline) {
             (true, _) => format!("write!(stderr, {text})"),
@@ -102,7 +103,7 @@ impl F<'_> {
         });
     }
 
-    fn helper(&mut self, name: &'static str, args: &[&str]) -> String {
+    pub fn helper(&mut self, name: &'static str, args: &[&str]) -> String {
         self.g.helpers.insert(name);
         format!("{name}({})", args.iter().map(|a| bare(a)).collect::<Vec<_>>().join(", "))
     }
@@ -148,7 +149,7 @@ impl F<'_> {
             given.push(bare(&v).to_string());
         }
         self.calls.push(i);
-        format!("{MARK}{i}{MARK}({})", given.join(", "))
+        format!("{MARK}{i}{MARK}({STATE}{i}{STATE}{})", given.join(", "))
     }
 
     /// Any call. Empty when it was written as statements and has no value.
@@ -229,6 +230,7 @@ impl F<'_> {
                 let v = self.value(args[0]);
                 format!("len({})", bare(&v))
             }
+            ("strcpy" | "strcat" | "sprintf" | "snprintf", 2..) => self.text_call(name, args, statement),
             ("strcmp", 2) => {
                 let (a, b) = (self.value(args[0]), self.value(args[1]));
                 self.helper("strcmp__", &[&a, &b])
@@ -312,7 +314,10 @@ impl F<'_> {
                 }
             }
             ("move" | "forward", 1) => self.value(args[0]),
-            ("malloc" | "calloc" | "realloc" | "free", _) => self.error(format!("{name}: memory managed by hand")),
+            // Lists are given back with the block that made them.
+            ("free", 1) => String::new(),
+            ("fclose", 1) => String::new(),
+            ("malloc" | "calloc" | "realloc", _) => self.error(format!("{name}: memory managed by hand")),
             _ => self.error(format!("the library function {name}")),
         }
     }
@@ -360,7 +365,7 @@ impl F<'_> {
                         let ty = self.ty(p);
                         let kind = self.bt(&ty);
                         self.calls.push(i);
-                        format!("fn(a: {kind}, b: {kind}) -> bool {{ {MARK}{i}{MARK}(a, b) }}")
+                        format!("fn(a: {kind}, b: {kind}) -> bool {{ {MARK}{i}{MARK}({STATE}{i}{STATE}a, b) }}")
                     }
                     None => self.error("this comparison for sort"),
                 }
@@ -720,11 +725,26 @@ impl F<'_> {
     }
 
     fn printf(&mut self, args: &[&Value], to_error: bool) {
-        let Some(format) = args.first().map(|a| peel(a)).filter(|a| a.kind() == "StringLiteral").and_then(|a| c_string(a.get("value").str())) else {
+        let Some((format, rest)) = args.split_first() else { return };
+        let mut out = self.formatted(format, rest);
+        self.emit_output(&mut out, to_error);
+    }
+
+    /// The same text as an expression, for `sprintf`.
+    pub fn formatted_text(&mut self, format: &Value, args: &[&Value]) -> String {
+        let parts = self.formatted(format, args).parts;
+        if parts.is_empty() {
+            return "\"\"".into();
+        }
+        joined(&parts)
+    }
+
+    fn formatted(&mut self, format: &Value, args: &[&Value]) -> Out {
+        let Some(format) = Some(peel(format)).filter(|a| a.kind() == "StringLiteral").and_then(|a| c_string(a.get("value").str())) else {
             self.error("a printf format that is not written in place");
-            return;
+            return Out::default();
         };
-        let mut rest = args[1..].iter().copied();
+        let mut rest = args.iter().copied();
         let mut out = Out::default();
         let mut chars = format.chars().peekable();
         while let Some(c) = chars.next() {
@@ -766,11 +786,11 @@ impl F<'_> {
             }
             if kind == '*' {
                 self.error("a printf width given as an argument");
-                return;
+                return out;
             }
             let Some(arg) = rest.next() else {
                 self.error("a printf format with too few arguments");
-                return;
+                return out;
             };
             self.at_node(arg);
             if calls_something(arg) && !out.parts.is_empty() {
@@ -782,7 +802,7 @@ impl F<'_> {
             let text = self.converted(kind, &spec, v, &ty);
             out.value(text);
         }
-        self.emit_output(&mut out, to_error);
+        out
     }
 
     /// One `%` conversion.

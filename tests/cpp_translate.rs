@@ -41,11 +41,22 @@ fn translations_print_what_clang_builds_print() {
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "c" || e == "cpp"))
         .collect();
+    let compare = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/compare");
+    // Windows has no `getline`, and its `long` is too narrow for what the benchmarks count.
+    if cfg!(windows) {
+        programs.retain(|p| p.file_stem().is_none_or(|s| s != "reading"));
+    } else {
+        programs.extend(["fib", "mandel", "collatz", "sieve", "strings", "words", "lines"].map(|n| compare.join(format!("{n}.c"))));
+    }
     programs.sort();
     let mut wrong = Vec::new();
     for file in &programs {
         let name = file.file_stem().unwrap().to_str().unwrap();
         let dir = scratch(&format!("run-{name}"));
+        // What the programs that read files read: a carriage return, an empty line, no last newline.
+        let data = "alpha\r\nbeta\n\ngamma data\nthe last one";
+        std::fs::write(dir.join("data.txt"), data).unwrap();
+        std::fs::write(dir.join("big.txt"), data.repeat(3)).unwrap();
         let o = translate(&dir, file);
         if !o.status.success() {
             wrong.push(format!("{name}: {}{}", text(&o.stdout), text(&o.stderr)));
@@ -55,7 +66,7 @@ fn translations_print_what_clang_builds_print() {
         let c = file.extension().is_some_and(|e| e == "c");
         // `-ftrapv`: signed overflow stops here as it does in the translation.
         let mut build = Command::new(if c { "clang" } else { "clang++" });
-        build.args([if c { "-std=c17" } else { "-std=c++17" }, "-O1", "-ftrapv", "-w", "-o"]).arg(&exe).arg(file);
+        build.args([if c { "-std=c17" } else { "-std=c++17" }, "-D_DEFAULT_SOURCE", "-O1", "-ftrapv", "-w", "-o"]).arg(&exe).arg(file);
         if cfg!(windows) {
             build.arg("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH");
         }
@@ -83,7 +94,7 @@ fn translations_print_what_clang_builds_print() {
 }
 
 /// Each source, the words the refusal must hold, and the line it is on.
-const REFUSED: [(&str, &str, &str, u32); 11] = [
+const REFUSED: [(&str, &str, &str, u32); 17] = [
     ("cpp", "int main() {\n    try { return 1; } catch (...) { return 2; }\n}\n", "exceptions", 2),
     ("cpp", "struct A {\n    virtual void f() {}\n};\nint main() { return 0; }\n", "virtual", 2),
     ("cpp", "struct A {};\nstruct B : A {};\nint main() { return 0; }\n", "inherits", 2),
@@ -91,10 +102,17 @@ const REFUSED: [(&str, &str, &str, u32); 11] = [
     ("c", "int main(void) {\nagain:\n    goto again;\n}\n", "goto", 2),
     ("cpp", "int main() {\n    int *p = new int(3);\n    return *p;\n}\n", "new and delete", 2),
     ("cpp", "#include <thread>\nint main() {\n    std::thread t([] {});\n    t.join();\n}\n", "thread", 3),
-    ("c", "#include <stdlib.h>\nint main(void) {\n    int *p = malloc(4);\n    return 0;\n}\n", "memory managed by hand", 3),
+    ("c", "#include <stdlib.h>\nstruct N { int a; };\nint main(void) {\n    struct N *p = malloc(sizeof(struct N));\n    return 0;\n}\n", "memory managed by hand", 4),
     ("c", "int main(void) {\n    int a = 1;\n    int *p = &a;\n    return *p;\n}\n", "address", 3),
-    ("c", "int counter;\nint main(void) { return counter; }\n", "global variable that is not const", 1),
+    ("c", "int main(void) {\n    int a[3] = {0};\n    int *p = a + 1;\n    return *p;\n}\n", "pointers", 3),
     ("c", "int main(void) {\n    float f = 1.5f;\n    return (int)f;\n}\n", "float", 2),
+    // Where a copy, or starting the file again, would print something else than C does.
+    ("c", "#include <stdio.h>\nint main(void) {\n    FILE *f = fopen(\"a\", \"r\");\n    char *line = NULL;\n    size_t cap = 0;\n    while (getline(&line, &cap, f) > 0) break;\n    while (getline(&line, &cap, f) > 0) {}\n    return 0;\n}\n", "a second time", 7),
+    ("c", "#include <stdio.h>\nint main(void) {\n    FILE *f = fopen(\"a\", \"r\");\n    char *line = NULL;\n    size_t cap = 0;\n    for (int i = 0; i < 2; i++)\n        while (getline(&line, &cap, f) > 0) {}\n    return 0;\n}\n", "a second time", 7),
+    ("c", "#include <string.h>\nint main(void) {\n    char w[8];\n    strcpy(w, \"ab\");\n    const char *p = w;\n    strcpy(w, \"cd\");\n    return p[0];\n}\n", "pointer into a char array", 5),
+    ("c", "#include <string.h>\nint main(void) {\n    char w[8];\n    strcpy(w, \"ab\");\n    const char *p = \"\";\n    p = w;\n    strcpy(w, \"cd\");\n    return p[0];\n}\n", "pointer into a char array", 6),
+    ("c", "#include <string.h>\nstatic char w[8];\nstatic const char *get(void) {\n    strcpy(w, \"ab\");\n    return w;\n}\nint main(void) { return get()[0]; }\n", "pointer into a char array", 5),
+    ("c", "#include <string.h>\nint main(void) {\n    char w[8];\n    strcpy(w, \"ab\");\n    for (const char *p = w; *p; p++)\n        w[1] = 0;\n    return 0;\n}\n", "the loop changes", 5),
 ];
 
 #[test]
@@ -104,6 +122,10 @@ fn what_is_outside_the_subset_is_refused_by_name_with_its_line() {
     }
     let mut wrong = Vec::new();
     for (i, (extension, source, words, line)) in REFUSED.iter().enumerate() {
+        // MSVC's C library has no `getline`.
+        if cfg!(windows) && source.contains("getline") {
+            continue;
+        }
         let dir = scratch(&format!("refused-{i}"));
         let file = dir.join(format!("a.{extension}"));
         std::fs::write(&file, source).unwrap();

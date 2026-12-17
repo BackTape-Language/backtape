@@ -1587,6 +1587,7 @@ pub fn show(adts: &[String], t: &Ty) -> String {
         Ty::Bool => "bool".into(),
         Ty::Char => "char".into(),
         Ty::Str => "String".into(),
+        Ty::File => "File".into(),
         Ty::Unit => "()".into(),
         Ty::Never => "!".into(),
         Ty::Ordering => "Ordering".into(),
@@ -1688,6 +1689,7 @@ pub fn lower_type(
                 "char" => Ty::Char,
                 // `Display::fmt` writes into the text it is handed.
                 "str" | "String" | "Formatter" => Ty::Str,
+                "File" | "BufReader" => Ty::File,
                 "Box" => match args.first() {
                     Some(a) => go(a, inf)?,
                     None => return Err((line, "Box without a type".into())),

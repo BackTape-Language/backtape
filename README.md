@@ -5,8 +5,18 @@
 
 # BackTape
 
+[![CI](https://github.com/BackTape-Language/backtape/actions/workflows/ci.yml/badge.svg)](https://github.com/BackTape-Language/backtape/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/backtape)](https://crates.io/crates/backtape)
+[![PyPI](https://img.shields.io/pypi/v/backtape)](https://pypi.org/project/backtape/)
+[![Licence](https://img.shields.io/badge/licence-BSD--3--Clause-blue)](https://github.com/BackTape-Language/backtape/blob/main/LICENSE)
+
+[Quick start](#quick-start) · [Install](#install) · [The language](#the-language) ·
+[Translate Rust and C](#other-languages) · [Playground](https://backtape-language.github.io/backtape/)
+
 An esolang that turned out useful. It reads like it has cassette symbols stuck to it, compiles to small
 native programs for macOS, Linux and Windows, and can rewind a program back into BackTape.
+
+<img src="assets/demo/start.gif" alt="A terminal: bt runs and builds a program, then gets its source back from the binary" width="720">
 
 ```
 limit := $ 10 * 1000                          // $  = computed at compile time
@@ -61,14 +71,46 @@ Anything else with Rust (Raspberry Pi and friends):
 cargo install backtape --locked
 ```
 
-## Sixty seconds
+## Quick start
+
+**1. Install** (any one of the ways [above](#install)):
+
+```sh
+pip install backtape
+```
+
+**2. Write and run a program.**
 
 ```sh
 echo 'print! "hello"' > hello.bt
 bt run hello.bt              # compile and run
-bt build hello.bt            # a native program, here
+```
+
+**3. Ship it.**
+
+```sh
+bt build hello.bt                          # a native program, here
+bt build hello.bt --target linux-x64       # or for another system
+```
+
+**4. Lost the source? Rewind it.**
+
+```sh
 bt decompile hello           # the source, back again
 ```
+
+**5. Bring code you already have** (needs `clang` for C; try it on
+[primes.c](https://github.com/BackTape-Language/backtape/blob/main/assets/demo/primes.c)):
+
+```sh
+bt feature add cpp
+bt translate primes.c        # writes primes.bt
+bt run primes.bt
+```
+
+<img src="assets/demo/translate.gif" alt="A terminal: bt translates a C program into BackTape and runs it" width="720">
+
+Next: [the language](#the-language), or `bt help` for every command.
 
 ## What it fixes
 
@@ -340,6 +382,13 @@ bt translate shapes.hpp -o out -I include -D NDEBUG
 A translated program does what a debug build of the original does: overflow and out-of-range
 indexes stop it, and unsigned C arithmetic wraps.
 
+Files are translated for reading only. In Rust that is `File::open` with `BufReader` and `lines()`
+or `split(b'\n')`, and `fs::read_to_string`; in C it is `fopen` for reading with `getline`, which
+reads the whole file at once. C memory from `malloc` and `calloc` is translated for arrays of
+numbers, and a `char` array that holds text becomes a string. Where a copy would print something
+else than C does, it is refused: a pointer kept into a `char` array that is written afterwards, or
+a second reading of one `FILE`.
+
 ### Crates from crates.io
 
 ```sh
@@ -463,7 +512,7 @@ $ bt inspect hello
 kind: program
 target: macos-arm64
 built from: hello.bt
-built by: bt 1.8.0
+built by: bt 1.8.1
 optimisation: -O2
 source: mirrored, 31 bytes inside
 note: the marker is a label; use 'bt verify' to check it

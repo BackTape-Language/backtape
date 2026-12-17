@@ -53,6 +53,10 @@ impl Node for Value {
 
 /// Stands before and after a function's number where its name goes, until its `!` is known.
 pub const MARK: char = '\u{1}';
+/// Where `g__, ` goes in a call of a function that reaches the globals.
+pub const STATE: char = '\u{2}';
+/// At the front of a `Var`'s text: an expression to put in place of `*p`.
+pub const INDEXED: char = '\u{3}';
 
 /// Words BackTape keeps for itself.
 const RESERVED: &[&str] = &[
@@ -83,6 +87,8 @@ pub struct Record {
 }
 
 pub struct Func {
+    /// Reaches the globals, itself or through what it calls.
+    pub state: bool,
     pub name: String,
     /// The defining declaration, if any was seen.
     pub node: Option<Value>,
@@ -105,6 +111,10 @@ pub struct Var {
 }
 
 pub struct Emitter {
+    pub uses: crate::c::Uses,
+    /// Globals that change: the fields of `Globals__` and what each starts as.
+    pub state: Vec<(String, Ty, String)>,
+    pub state_ids: HashSet<String>,
     pub records: BTreeMap<String, Record>,
     /// The order records were declared in.
     record_order: Vec<String>,
@@ -178,6 +188,9 @@ impl Emitter {
     }
 
     pub fn ty(&self, node: &Value) -> Ty {
+        if let Some(text) = self.uses.text_type(node) {
+            return text;
+        }
         self.resolve(node.type_text())
     }
 
@@ -471,6 +484,7 @@ impl Emitter {
                 };
                 let name = self.global_name(&base);
                 self.fns.push(Func {
+                    state: false,
                     name,
                     node: None,
                     record: record.clone(),
@@ -514,7 +528,7 @@ impl Emitter {
         let ty = self.ty(node);
         let constant = node.flag("constexpr") || node.get("type").get("qualType").str().starts_with("const ");
         if !constant {
-            self.error(node, "a global variable that is not const");
+            self.changing_global(node, ty);
             return;
         }
         let Some(init) = node.children().first().copied() else {
@@ -533,6 +547,27 @@ impl Emitter {
         self.constants.push(format!("{name}: {written} := $ {value}"));
         self.globals.insert(node.id().to_string(), Var { text: name, ty });
     }
+
+    /// A global that changes is a field of one record, handed to whatever reaches it.
+    fn changing_global(&mut self, node: &Value, ty: Ty) {
+        if node.get("storageClass").str() == "extern" {
+            self.error(node, "a global from another file");
+            return;
+        }
+        let at = place_of(node);
+        let mut f = F::new(self, at, Ty::Void, None);
+        let value = match node.children().first().copied() {
+            Some(init) => f.value(init),
+            None => f.zero(&ty),
+        };
+        if !f.lines.is_empty() || !f.calls.is_empty() {
+            self.error(node, "a global that has to be computed before main");
+        }
+        let name = self.global_name(&Self::value_name(node.name()));
+        self.state_ids.insert(node.id().to_string());
+        self.globals.insert(node.id().to_string(), Var { text: format!("g__.{name}"), ty: ty.clone() });
+        self.state.push((name, ty, bare(&value).to_string()));
+    }
 }
 
 pub fn place_of(node: &Value) -> (String, u32) {
@@ -544,8 +579,18 @@ pub struct Loop {
     before_continue: Vec<String>,
 }
 
+impl Loop {
+    /// A loop whose `continue` has nothing to do first.
+    pub fn plain() -> Loop {
+        Loop { before_continue: vec![] }
+    }
+}
+
 /// The function being translated.
 pub struct F<'a> {
+    /// Files not read yet, and how many loops were around each `fopen`.
+    pub opened: HashMap<String, usize>,
+    pub state: bool,
     pub g: &'a mut Emitter,
     pub lines: Vec<String>,
     pub vars: HashMap<String, Var>,
@@ -565,7 +610,7 @@ pub struct F<'a> {
 impl<'a> F<'a> {
     pub fn new(g: &'a mut Emitter, at: (String, u32), ret: Ty, this: Option<String>) -> Self {
         let used = g.used.clone();
-        F { g, lines: vec![], vars: HashMap::new(), pairs: HashMap::new(), mutated: HashSet::new(), used, loops: vec![], at, ret, this, effect: false, calls: vec![] }
+        F { g, opened: HashMap::new(), state: false, lines: vec![], vars: HashMap::new(), pairs: HashMap::new(), mutated: HashSet::new(), used, loops: vec![], at, ret, this, effect: false, calls: vec![] }
     }
 
     pub fn line(&mut self, text: impl Into<String>) {
@@ -635,6 +680,7 @@ impl<'a> F<'a> {
             }
             "ReturnStmt" => match node.children().first().copied() {
                 Some(value) => {
+                    self.keeps_pointer(value, true);
                     let v = self.value(value);
                     if self.ret == Ty::Void {
                         // `return f();` in a void function.
@@ -647,6 +693,9 @@ impl<'a> F<'a> {
             },
             "IfStmt" => self.if_stmt(node),
             "WhileStmt" => {
+                if self.getline_loop(node) {
+                    return;
+                }
                 if node.flag("hasVar") {
                     self.error("a variable declared in a while condition");
                     return;
@@ -661,6 +710,9 @@ impl<'a> F<'a> {
                 }
                 if !parts[1].kind().is_empty() {
                     self.error("a variable declared in a for condition");
+                }
+                if self.walk_string(parts) {
+                    return;
                 }
                 self.stmt(&parts[0]);
                 let cond = Some(&parts[2]).filter(|c| !c.kind().is_empty());
@@ -957,6 +1009,21 @@ impl<'a> F<'a> {
     }
 
     fn variable(&mut self, node: &Value) {
+        if self.g.uses.files.contains(node.id()) {
+            let path = self.open_for_reading(node.children().first().copied());
+            let name = self.fresh(node.name());
+            self.line(format!("{name} := {}", bare(&path)));
+            self.vars.insert(node.id().to_string(), Var { text: name, ty: Ty::Str });
+            self.opened.insert(node.id().to_string(), self.loops.len());
+            return;
+        }
+        // A `getline` buffer starts as `NULL`.
+        if self.g.uses.texts.get(node.id()) == Some(&Ty::Str) && node.children().first().is_some_and(|i| i.get("castKind").str() == "NullToPointer") {
+            let name = self.fresh(node.name());
+            self.line(format!("{name} := \"\""));
+            self.vars.insert(node.id().to_string(), Var { text: name, ty: Ty::Str });
+            return;
+        }
         if !node.get("storageClass").str().is_empty() {
             self.error("a static or extern variable inside a function");
             return;
@@ -964,6 +1031,9 @@ impl<'a> F<'a> {
         let written = node.get("type").get("qualType").str().to_string();
         let init = node.children().first().copied();
         let name = self.fresh(node.name());
+        if let Some(init) = init.filter(|_| written.contains('*')) {
+            self.keeps_pointer(init, false);
+        }
         if let Some(lambda) = init.and_then(find_lambda) {
             let text = self.closure(lambda);
             self.line(format!("{name} := {text}"));
@@ -1177,11 +1247,12 @@ impl Emitter {
         }
         let suffix = if ret == Ty::Void { String::new() } else { format!(" -> {}", f.bt(&ret)) };
         let body = f.lines.join("\n");
-        let (effect, calls) = (f.effect, f.calls);
+        let (effect, state, calls) = (f.effect, f.state, f.calls);
         let func = &mut self.fns[i];
         func.head = format!("({}){suffix}", head.join(", "));
         func.body = body;
         func.effect = effect;
+        func.state = state;
         func.calls = calls;
     }
 }
@@ -1233,6 +1304,9 @@ pub fn peel(node: &Value) -> &Value {
 /// The whole translation unit as BackTape, or what stands in the way.
 pub fn translate(declarations: &[Value], folder: &std::path::Path, header: bool) -> Result<String, Vec<(String, u32, String)>> {
     let mut g = Emitter {
+        uses: crate::c::Uses::read(declarations),
+        state: vec![],
+        state_ids: HashSet::new(),
         records: BTreeMap::new(),
         record_order: vec![],
         named: HashMap::new(),
@@ -1290,6 +1364,10 @@ pub fn translate(declarations: &[Value], folder: &std::path::Path, header: bool)
                 g.fns[i].effect = true;
                 more = true;
             }
+            if !g.fns[i].state && g.fns[i].calls.iter().any(|c| g.fns[*c].state) {
+                g.fns[i].state = true;
+                more = true;
+            }
         }
         if !more {
             break;
@@ -1305,6 +1383,20 @@ pub fn translate(declarations: &[Value], folder: &std::path::Path, header: bool)
             out.push_str("\n\n");
         }
     };
+    // `main` makes the globals, and whatever reaches them is given them first.
+    let fields: Vec<(String, String)> = g.state.clone().into_iter().map(|(name, ty, value)| (format!("{name}: {}", g.bt(&ty, &(String::new(), 0))), format!("{name}: {value}"))).collect();
+    if !fields.is_empty() {
+        records.push_str(&format!("type Globals__ {{ {} }}\n", fields.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")));
+        for f in g.fns.iter_mut().filter(|f| f.state && f.node.is_some()) {
+            if f.name == "main__" {
+                f.body = format!("g__ := Globals__ {{ {} }}\n{}", fields.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", "), f.body);
+            } else {
+                let rest = &f.head[1..];
+                let comma = if rest.starts_with(')') { "" } else { ", " };
+                f.head = format!("(g__: Globals__{comma}{rest}");
+            }
+        }
+    }
     section(&g.constants.join("\n"));
     section(&records);
     section(&crate::library::helpers(&g.helpers));
@@ -1330,6 +1422,10 @@ pub fn translate(declarations: &[Value], folder: &std::path::Path, header: bool)
     }
     for (i, name) in names.iter().enumerate() {
         out = out.replace(&format!("{MARK}{i}{MARK}"), name);
+        let mark = format!("{STATE}{i}{STATE}");
+        let given = g.fns[i].state;
+        out = out.replace(&format!("{mark})"), if given { "g__)" } else { ")" });
+        out = out.replace(&mark, if given { "g__, " } else { "" });
     }
     Ok(out)
 }

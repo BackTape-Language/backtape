@@ -132,7 +132,8 @@ impl<'e, 'p> F<'e, 'p> {
     /// Whether a chain makes more than one loop, so that leaving early needs a flag.
     pub fn several_loops(&self, e: &Expr) -> bool {
         match &strip(e).kind {
-            ExprKind::Method { recv, name, .. } => matches!(name.as_str(), "chain" | "flat_map" | "flatten") || self.several_loops(recv),
+            // A file split by hand takes one loop for the chunks and one for what is left.
+            ExprKind::Method { recv, name, .. } => matches!(name.as_str(), "chain" | "flat_map" | "flatten") || name == "split" && self.ty(recv) == Ty::File || self.several_loops(recv),
             _ => false,
         }
     }
@@ -284,6 +285,60 @@ impl<'e, 'p> F<'e, 'p> {
         let rt = self.ty(recv);
         let out = self.item_type(e);
         match name {
+            "lines" | "split" if rt == Ty::File => {
+                if name == "split" && !matches!(&strip(&args[0]).kind, ExprKind::Lit(Lit::Byte(b'\n'))) {
+                    return self.error(line, "splitting a file at anything but b'\\n'");
+                }
+                let path = self.expr(recv);
+                let path = self.bind_temp(path, &Ty::Str, line);
+                // What the chain hands on: `io::Result`, with the line in it.
+                let result = out.clone();
+                let name_of = self.g.bt_type(&result, line);
+                let file = self.fresh("file");
+                self.effect = true;
+                self.line(format!("with {file} := open! {path} {{"));
+                if name == "lines" {
+                    // shortcut: a last line ending in a bare '\r' loses it; Rust keeps it.
+                    let raw = self.fresh("raw");
+                    let head = format!("for {raw} in lines!({file})");
+                    self.open_loop(head, stop, |f| {
+                        let item = f.fresh("read");
+                        f.line(format!("{item} := {name_of} {{ ok: true, v: {raw}, e: none }}"));
+                        sink(f, Item::V(item, result));
+                    });
+                } else {
+                    // `lines!` drops a '\r' before the newline and `split` keeps it, so the
+                    // lines are cut from chunks here.
+                    let bytes = self.bytes_of();
+                    let mut each = |f: &mut Self, list: &str| {
+                        let raw = f.fresh("raw");
+                        let head = format!("for {raw} in {list}");
+                        f.open_loop(head, stop, |f| {
+                            let item = f.fresh("read");
+                            f.line(format!("{item} := {name_of} {{ ok: true, v: {bytes}({raw}), e: none }}"));
+                            sink(f, Item::V(item, result.clone()));
+                        });
+                    };
+                    let (rest, chunk, parts, tail) = (self.fresh("rest"), self.fresh("chunk"), self.fresh("parts"), self.fresh("tail"));
+                    self.line(format!("{rest} := \"\""));
+                    let body = self.nested(|f| {
+                        f.line(format!("{parts} := split({rest} + {chunk}, \"\\n\")"));
+                        f.line(format!("{rest} = pop({parts}) ?? \"\""));
+                        each(f, &parts);
+                        if let Some(s) = stop {
+                            f.line(format!("if {s} {{\nbreak\n}}"));
+                        }
+                        None
+                    });
+                    self.line(format!("for {chunk} in chunks!({file}, 65536) {body}"));
+                    self.line(format!("{tail}: [str] := []\nif {rest} != \"\" {{\n{tail}.push({rest})\n}}"));
+                    if let Some(s) = stop {
+                        self.line(format!("if {s} {{\n{tail} = []\n}}"));
+                    }
+                    each(self, &tail);
+                }
+                self.line("}");
+            }
             "iter" | "into_iter" | "iter_mut" | "keys" | "values" | "values_mut" => {
                 if matches!(rt, Ty::Iter(_) | Ty::Range(_)) {
                     return self.each(recv, stop, sink);
