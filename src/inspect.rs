@@ -27,7 +27,8 @@ pub fn detect(file: &[u8]) -> Option<Kind> {
         (Os::Mac, Arch::X64) => Target::MacX64,
         (Os::Linux, Arch::Arm64) => Target::LinuxArm,
         (Os::Linux, Arch::X64) => Target::LinuxX64,
-        (Os::Windows, _) => Target::WindowsX64,
+        (Os::Windows, Arch::Arm64) => Target::WindowsArm,
+        (Os::Windows, Arch::X64) => Target::WindowsX64,
     };
     let kind = if image.library.is_some() {
         "library"
@@ -80,7 +81,11 @@ fn header_target(file: &[u8]) -> Option<Target> {
             0x3E => Some(Target::LinuxX64),
             _ => None,
         },
-        [b'M', b'Z', ..] => (u16_at(u32_at(0x3C)? as usize + 4)? == 0x8664).then_some(Target::WindowsX64),
+        [b'M', b'Z', ..] => match u16_at(u32_at(0x3C)? as usize + 4)? {
+            0x8664 => Some(Target::WindowsX64),
+            0xAA64 => Some(Target::WindowsArm),
+            _ => None,
+        },
         _ => None,
     }
 }

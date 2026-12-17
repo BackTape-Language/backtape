@@ -40,6 +40,8 @@ struct Cx {
     /// Whole-number arithmetic wraps around instead of stopping the program: the runtime, and
     /// translations of machine code.
     wrap: bool,
+    /// Lowering runtime code, which never means a function of the program's.
+    runtime: bool,
 }
 
 impl Cx {
@@ -54,6 +56,7 @@ impl Cx {
             withs: Vec::new(),
             ret: Ty::Unit,
             wrap: false,
+            runtime: false,
         }
     }
 
@@ -121,6 +124,7 @@ impl Cx {
 enum Helper {
     Promote,
     Show,
+    Equal,
 }
 
 pub struct Lowerer<'a> {
@@ -283,6 +287,7 @@ impl<'a> Lowerer<'a> {
         let params = f.params.len() as u32;
         let mut cx = Cx::new(params);
         cx.wrap = f.prelude || self.prog.wrapping;
+        cx.runtime = f.runtime();
         let sig = self.checked.sigs.get(&f.name);
         for (i, (name, _)) in f.params.iter().enumerate() {
             let ty = sig.map_or(Ty::Int, |s| s.params[i].clone());
@@ -372,6 +377,7 @@ impl<'a> Lowerer<'a> {
         let prefix = match kind {
             Helper::Promote => "__promote_",
             Helper::Show => "__show_",
+            Helper::Equal => "__equal_",
         };
         let name = format!("{prefix}{}", mangle(ty));
         if self.generated.contains_key(&name) {
@@ -382,6 +388,7 @@ impl<'a> Lowerer<'a> {
         let src = match kind {
             Helper::Promote => self.promote_source(&name, ty)?,
             Helper::Show => self.show_source(&name, ty)?,
+            Helper::Equal => self.equal_source(&name, ty)?,
         };
         let mut prog = Program::default();
         crate::parse::parse(&src, &mut prog, true, &[])?;
@@ -529,6 +536,74 @@ impl<'a> Lowerer<'a> {
                 )
             }
             _ => return internal(1, "internal: nothing to show".into()),
+        })
+    }
+
+    /// Source for a condition that holds when the values in `a` and `b` are equal.
+    fn equal_expr(&mut self, ty: &Ty, a: &str, b: &str) -> R<String> {
+        Ok(match ty {
+            Ty::Int | Ty::Bool => format!("{a} == {b}"),
+            // Generated code is not type-checked, so `==` here would compare the bits.
+            Ty::Float => format!("__float_eq({a}, {b}) != 0"),
+            Ty::Str => format!("__str_eq({a}, {b}) != 0"),
+            _ => {
+                let f = self.helper(Helper::Equal, ty)?;
+                format!("{f}({a}, {b}) != 0")
+            }
+        })
+    }
+
+    /// A function giving 1 when two values of `ty` hold the same things, else 0.
+    fn equal_source(&mut self, name: &str, ty: &Ty) -> R<String> {
+        let head = format!("fn {name}(a: int, b: int) -> int {{\n");
+        let unless = |test: String| format!(" if not ({test}) {{ return 0 }}\n");
+        Ok(match ty {
+            Ty::List(elem) => {
+                let item = if **elem == Ty::Bool {
+                    self.equal_expr(elem, "peek8(x + i)", "peek8(y + i)")?
+                } else {
+                    self.equal_expr(elem, "peek64(x + i * 8)", "peek64(y + i * 8)")?
+                };
+                format!(
+                    "{head} n := peek64(a + 8)\n if n != peek64(b + 8) {{ return 0 }}\n x := peek64(a + 24)\n y := peek64(b + 24)\n i := 0\n while i < n {{\n{} i += 1\n }}\n 1\n}}",
+                    unless(item)
+                )
+            }
+            Ty::Rec(r) if !self.checked.records[*r].variants.is_empty() => {
+                let variants = self.checked.records[*r].variants.clone();
+                let mut src = format!("{head} tag := peek64(a + 8)\n if tag != peek64(b + 8) {{ return 0 }}\n");
+                for (tag, (_, holds)) in variants.iter().enumerate() {
+                    if holds.is_empty() {
+                        continue;
+                    }
+                    src += &format!(" if tag == {tag} {{\n");
+                    for (i, t) in holds.iter().enumerate() {
+                        let at = 8 * (i + 2);
+                        src += &unless(self.equal_expr(t, &format!("peek64(a + {at})"), &format!("peek64(b + {at})"))?);
+                    }
+                    src += " }\n";
+                }
+                src + " 1\n}"
+            }
+            Ty::Rec(r) => {
+                let fields = self.checked.records[*r].fields.clone();
+                let mut src = head;
+                for (i, (_, t)) in fields.iter().enumerate() {
+                    let at = 8 * (i + 1);
+                    src += &unless(self.equal_expr(t, &format!("peek64(a + {at})"), &format!("peek64(b + {at})"))?);
+                }
+                src + " 1\n}"
+            }
+            // The same keys with the same values, in whatever order they arrived.
+            Ty::Map(key, value) => {
+                let text = usize::from(**key == Ty::Str);
+                let item = self.equal_expr(value, "peek64(x + i * 8)", "peek64(y + j * 8)")?;
+                format!(
+                    "{head} n := peek64(a + 8)\n if n != peek64(b + 8) {{ return 0 }}\n keys := peek64(peek64(a + 16) + 24)\n x := peek64(peek64(a + 24) + 24)\n y := peek64(peek64(b + 24) + 24)\n i := 0\n while i < n {{\n j := __map_find(b, peek64(keys + i * 8), {text})\n if j < 0 {{ return 0 }}\n{} i += 1\n }}\n 1\n}}",
+                    unless(item)
+                )
+            }
+            _ => return internal(1, "internal: nothing to compare".into()),
         })
     }
 
@@ -703,6 +778,14 @@ impl<'a> Lowerer<'a> {
             (Gt, _) => cx.bin(if float { BinK::FLt } else { BinK::Lt }, b, a),
             (Ge, _) => cx.bin(if float { BinK::FLe } else { BinK::Le }, b, a),
         })
+    }
+
+    /// Whether the variants' numbers settle `a == b`: one side is a variant that holds nothing,
+    /// or no variant of the enum holds anything.
+    fn by_tag(&self, a: &Expr, b: &Expr) -> bool {
+        let Ty::Rec(r) = a.ty else { return false };
+        let variants = &self.checked.records[r].variants;
+        !variants.is_empty() && (matches!(&b.kind, ExprKind::Variant(_, x) if x.is_empty()) || variants.iter().all(|v| v.1.is_empty()))
     }
 
     fn is_enum(&self, ty: &Ty) -> bool {
@@ -1126,6 +1209,15 @@ impl<'a> Lowerer<'a> {
                 cx.end(Term::Jmp(done), done);
                 Op::V(d)
             }
+            // Lists, records, maps and enums compare by what they hold.
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) if matches!(a.ty, Ty::List(_) | Ty::Map(..) | Ty::Rec(_)) && !self.by_tag(a, b) => {
+                let ty = a.ty.clone();
+                let x = self.expr(cx, a)?;
+                let y = self.expr(cx, b)?;
+                let f = self.helper(Helper::Equal, &ty)?;
+                let same = self.call(cx, &f, vec![x, y], true)?;
+                if *op == BinOp::Eq { same } else { cx.bin(BinK::Xor, same, Op::C(1)) }
+            }
             // `x == none`, `color == Color.Red`: only the variants' numbers are compared.
             ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) if self.is_enum(&a.ty) => {
                 let x = self.expr(cx, a)?;
@@ -1387,7 +1479,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn invoke(&mut self, cx: &mut Cx, e: &Expr, name: &str, args: &[Expr]) -> R<Op> {
-        if self.sources.contains_key(name) {
+        if self.sources.contains_key(name) && (!cx.runtime || name.starts_with("__")) {
             let mut vals = Vec::new();
             for a in args {
                 vals.push(self.expr(cx, a)?);

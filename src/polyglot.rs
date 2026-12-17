@@ -29,12 +29,15 @@ pub fn script(programs: &[(Target, Vec<u8>)]) -> String {
         "setlocal",
         &format!("set \"BT_DIR=%LOCALAPPDATA%\\backtape\\{id}\""),
         "set \"BT_SELF=%~f0\"",
-        "if not exist \"%BT_DIR%\\p.exe\" (",
+        "set \"BT_T=windows-x64\"",
+        // The machine's own, since an x64 shell on arm64 Windows says AMD64.
+        "reg query \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\" /v PROCESSOR_ARCHITECTURE | findstr ARM64 >nul && findstr /b /c:\"#<windows-arm64>\" \"%~f0\" >nul && set \"BT_T=windows-arm64\"",
+        "if not exist \"%BT_DIR%\\%BT_T%.exe\" (",
         "  mkdir \"%BT_DIR%\" 2>nul",
-        "  powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t = [IO.File]::ReadAllText($env:BT_SELF); $m = [regex]::Match($t, '(?s)\\n#<windows-x64>\\r?\\n(.*?)#</windows-x64>'); if (-not $m.Success) { exit 1 }; [IO.File]::WriteAllBytes($env:BT_DIR + '\\p.exe', [Convert]::FromBase64String(($m.Groups[1].Value -replace '[#\\s]', '')))\"",
+        "  powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t = [IO.File]::ReadAllText($env:BT_SELF); $m = [regex]::Match($t, '(?s)\\n#<' + $env:BT_T + '>\\r?\\n(.*?)#</' + $env:BT_T + '>'); if (-not $m.Success) { exit 1 }; [IO.File]::WriteAllBytes($env:BT_DIR + '\\' + $env:BT_T + '.exe', [Convert]::FromBase64String(($m.Groups[1].Value -replace '[#\\s]', '')))\"",
         ")",
-        "if not exist \"%BT_DIR%\\p.exe\" (echo this file carries no Windows program 1>&2 & exit /b 1)",
-        "\"%BT_DIR%\\p.exe\" %*",
+        "if not exist \"%BT_DIR%\\%BT_T%.exe\" (echo this file carries no Windows program 1>&2 & exit /b 1)",
+        "\"%BT_DIR%\\%BT_T%.exe\" %*",
         "exit /b %errorlevel%",
     ]
     .join("\r\n");
@@ -75,12 +78,52 @@ exec "$d/$t" "$@"
     out
 }
 
+/// The programs inside a file `script` wrote; `None` when it is not one.
+pub fn read(file: &[u8]) -> Option<Vec<(Target, Vec<u8>)>> {
+    if !file.starts_with(b": <<'::END'") {
+        return None;
+    }
+    let text = std::str::from_utf8(file).ok()?;
+    let mut programs: Vec<(Target, Vec<u8>)> = Vec::new();
+    let mut open: Option<(&str, String)> = None;
+    for line in text.lines() {
+        let Some(line) = line.strip_prefix('#') else { continue };
+        if let Some(name) = line.strip_prefix("</").and_then(|l| l.strip_suffix('>')) {
+            let (opened, coded) = open.take()?;
+            if opened != name {
+                return None;
+            }
+            programs.push((Target::parse(name)?, unbase64(&coded)?));
+        } else if let Some(name) = line.strip_prefix('<').and_then(|l| l.strip_suffix('>')) {
+            open = Some((name, String::new()));
+        } else if let Some((_, coded)) = &mut open {
+            coded.push_str(line);
+        }
+    }
+    (!programs.is_empty()).then_some(programs)
+}
+
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut have) = (0u32, 0);
+    for c in text.bytes().take_while(|&c| c != b'=') {
+        bits = bits << 6 | DIGITS.iter().position(|&d| d == c)? as u32;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn base64_matches_known_values() {
         for (plain, coded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
             assert_eq!(super::base64(plain.as_bytes()), coded);
+            assert_eq!(super::unbase64(coded).unwrap(), plain.as_bytes());
         }
     }
 }

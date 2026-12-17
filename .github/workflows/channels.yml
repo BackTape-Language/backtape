@@ -1,0 +1,82 @@
+name: Channels
+# stable: monthly. beta: every two weeks. nightly: every push to main or nightly.
+#
+# A commit reaches stable or beta by being pushed to that branch once it has been reviewed. The
+# schedule releases what is there, if it has not been released and the tests pass on that commit.
+on:
+  schedule:
+    - cron: "17 3 1 * *" # stable
+    - cron: "17 5 * * 1" # beta: looked at weekly, released when the last one is 13 days old
+  push:
+    branches: [main, nightly]
+  workflow_dispatch:
+    inputs:
+      channel:
+        type: choice
+        options: [nightly, beta, stable]
+        required: true
+      patch:
+        description: "Stable only: a fix release (Z), not the monthly one (Y)"
+        type: boolean
+        default: false
+      dry_run:
+        description: Build everything and publish nothing
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: channel-${{ inputs.channel || github.event.schedule || 'nightly' }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to move nightly along with main
+    outputs:
+      go: ${{ steps.plan.outputs.go }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      channel: ${{ steps.name.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Keep nightly level with main
+        if: github.event_name == 'push' && github.ref_name == 'main'
+        run: git push origin "$GITHUB_SHA:refs/heads/nightly" || echo "::warning::nightly has commits of its own, so it was not moved"
+      - id: name
+        env:
+          CHANNEL: ${{ inputs.channel || (github.event.schedule == '17 3 1 * *' && 'stable') || (github.event.schedule && 'beta') || 'nightly' }}
+        run: echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+      - id: plan
+        env:
+          CHANNEL: ${{ steps.name.outputs.channel }}
+          PATCH: ${{ inputs.patch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUSHED: ${{ github.event_name == 'push' && github.sha || '' }}
+          SCHEDULED: ${{ github.event_name == 'schedule' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$CHANNEL" = beta ] && [ "$SCHEDULED" = true ]; then
+            last=$(gh release list --limit 200 --json tagName,publishedAt \
+              --jq '[.[] | select(.tagName | contains("-beta."))] | map(.publishedAt | fromdateiso8601) | max // empty')
+            if [ -n "$last" ]; then export BETA_AGE_DAYS=$(( ($(date +%s) - last) / 86400 )); fi
+          fi
+          dist/channel.sh >> "$GITHUB_OUTPUT"
+  test:
+    needs: plan
+    # A nightly may break; the others are tested on the very commit they are built from.
+    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.channel != 'nightly'
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+  release:
+    needs: [plan, test]
+    if: ${{ !cancelled() && needs.plan.outputs.go == 'true' && (needs.test.result == 'success' || needs.plan.outputs.channel == 'nightly') }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      dry_run: ${{ inputs.dry_run == true }}

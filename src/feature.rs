@@ -7,12 +7,19 @@ use crate::sha256::sha256;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-pub const NAMES: [&str; 2] = ["rust", "cpp"];
+pub const NAMES: [&str; 3] = ["rust", "cpp", WINDOWS_ARM];
+/// Not a translator: a whole `bt` with this target switched on, which `bt` hands the build to.
+pub const WINDOWS_ARM: &str = "windows-arm64";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/BackTape-Language/backtape/releases/download";
 
 fn check_name(name: &str) -> Result<(), String> {
-    if NAMES.contains(&name) { Ok(()) } else { Err(format!("there is no feature '{name}'; the features are {}", NAMES.join(" and "))) }
+    if NAMES.contains(&name) { Ok(()) } else { Err(format!("there is no feature '{name}'; the features are {}", NAMES.join(", "))) }
+}
+
+/// Whether this `bt` can build for Windows on arm64 by itself.
+pub fn windows_arm_built_in() -> bool {
+    cfg!(any(feature = "windows-arm64", all(windows, target_arch = "aarch64")))
 }
 
 /// `~/.bt`, or `%USERPROFILE%\.bt`, or whatever `BT_HOME` says.
@@ -194,6 +201,10 @@ pub fn remove(name: &str) -> Result<String, String> {
 pub fn list() -> Result<String, String> {
     let mut out = String::new();
     for name in NAMES {
+        if name == WINDOWS_ARM && windows_arm_built_in() {
+            out.push_str(&format!("{name} built in\n"));
+            continue;
+        }
         match installed(name)? {
             Some(path) => out.push_str(&format!("{name:<5} {VERSION}  {}\n", path.display())),
             None => match elsewhere(name).as_slice() {
@@ -206,8 +217,9 @@ pub fn list() -> Result<String, String> {
 }
 
 pub fn cli(args: &[String]) -> Result<i32, String> {
-    let usage = "usage: bt feature add NAME | remove NAME | list | path NAME   (NAME is rust or cpp)";
+    let usage = "usage: bt feature add NAME | remove NAME | list | path NAME   (NAME is rust, cpp or windows-arm64)";
     match args {
+        [c, name] if c != "list" && name == WINDOWS_ARM && windows_arm_built_in() => println!("{name} is built into this bt"),
         [c, name] if c == "add" => {
             add(name)?;
             println!("installed the {name} feature for bt {VERSION}");

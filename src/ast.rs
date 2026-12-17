@@ -188,6 +188,16 @@ pub struct Func {
     pub generics: Vec<String>,
 }
 
+impl Func {
+    /// Code of the runtime's own, where a name such as `abs` or `sqrt` means the built-in one
+    /// even when the program has a function of that name. `__lib_b0` and `__py_b0` are the
+    /// generated glue whose whole job is to call the program's functions.
+    pub fn runtime(&self) -> bool {
+        let glue = ["__lib_b", "__py_b"].iter().any(|g| self.name.strip_prefix(g).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())));
+        self.prelude && !glue
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Extern {
     pub name: String,

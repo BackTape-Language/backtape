@@ -517,7 +517,8 @@ fn pe(file: &[u8]) -> Result<Image, String> {
     }
     let arch = match u16_at(file, header + 4)? {
         0x8664 => Arch::X64,
-        _ => return Err("only x86-64 Windows programs can be decompiled".into()),
+        0xAA64 => Arch::Arm64,
+        _ => return Err("only x86-64 and arm64 Windows programs can be decompiled".into()),
     };
     let optional = header + 24;
     if u16_at(file, optional)? != 0x20B {

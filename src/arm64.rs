@@ -54,6 +54,7 @@ struct Asm {
     own: (u32, bool),
     /// Make the next `Add` or `Sub` set the flags, so a test of overflow can use them.
     flags: bool,
+    windows: bool,
 }
 
 /// How a pending branch inside a function is encoded.
@@ -383,8 +384,24 @@ impl Asm {
         }
     }
 
+    /// `ldr`/`str` of one of the thread block's ideas of the stack, which Windows keeps at x18:
+    /// the top, the low end, and the bottom of the reservation.
+    fn teb(&mut self, load: bool, t: u8, field: usize) {
+        self.mem(load, 8, t, 18, [0x08, 0x10, 0x1478][field]);
+    }
+
     /// `Protect`: x0 argument, x1 function, x2 stack top (0 for this stack), x3 area.
     fn protect(&mut self) {
+        if self.windows {
+            // Windows checks the stack pointer against the thread block, in its own functions and in
+            // exception handling: keep what it says, to put it back afterwards.
+            self.put(0xD10083FF); // sub sp, sp, #32
+            for field in 0..3 {
+                self.teb(true, 9, field);
+                self.mem(false, 8, 9, 31, field as i64 * 8);
+            }
+            self.mov(9, 2); // not 0 when about to switch stacks
+        }
         self.put(0xB5000042); // cbnz x2, past the next
         self.put(0x910003E2); // mov x2, sp
         self.put(0x927CEC42); // and x2, x2, #-16
@@ -397,6 +414,17 @@ impl Asm {
         self.mem(false, 8, T1, 3, 8);
         self.area_registers(false);
         self.put(0x9100005F); // mov sp, x2
+        if self.windows {
+            let skip = self.text.len();
+            self.put(0); // cbz x9, past the new stack's description
+            self.teb(false, 9, 0);
+            self.symbol(Sym::Bss(MODULE_STACK_LOW), 10);
+            self.mem(true, 8, 10, 10, 0);
+            self.teb(false, 10, 1);
+            self.teb(false, 10, 2);
+            let words = ((self.text.len() - skip) / 4) as u32;
+            self.patch(skip, 0xB4000000 | words << 5 | 9);
+        }
         self.put(0xD63F0020); // blr x1
         self.mem(true, 8, T0, 31, 0);
         self.put(0x9100021F); // mov sp, x16
@@ -406,6 +434,13 @@ impl Asm {
         self.put(0xD2800020); // resume: mov x0, #1
         let delta = (resume - adr) as u32;
         self.patch(adr, 0x10000000 | (delta & 3) << 29 | (delta >> 2) << 5 | T1 as u32);
+        if self.windows {
+            for field in 0..3 {
+                self.mem(true, 8, 9, 31, field as i64 * 8);
+                self.teb(false, 9, field);
+            }
+            self.put(0x910083FF); // add sp, sp, #32
+        }
     }
 
     /// `Escape`: x3 holds the area.
@@ -651,11 +686,21 @@ impl Asm {
                 _ => unreachable!(),
             }
         }
+        // Windows gives stack memory one page at a time, in order: touch each on the way down.
+        if self.windows && frame.size >= 4096 {
+            for page in 1..=frame.size >> 12 {
+                self.put(0xD14003F0 | page << 10); // sub x16, sp, #page, lsl 12
+                self.put(0xF940021F); // ldr xzr, [x16]
+            }
+        }
         if frame.size >= 4096 {
             self.put(0xD14003FF | (frame.size >> 12) << 10); // sub sp, sp, #n, lsl 12
         }
         if frame.size & 0xFFF != 0 {
             self.put(0xD10003FF | (frame.size & 0xFFF) << 10);
+        }
+        if self.windows && frame.size >= 4096 {
+            self.put(0xF94003FF); // ldr xzr, [sp]
         }
         // Argument registers are never allocated, so they can be taken in any order.
         for (p, place) in places(func.params as usize, self.own.0, 8, 8, false).into_iter().enumerate() {
@@ -811,12 +856,17 @@ impl Asm {
 }
 
 pub fn generate(module: &Module, target: Target) -> Code {
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), flags: false };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), flags: false, windows: target.windows() };
     // Entry: record the arguments, then run main, which never returns. A library has none.
     if module.exports.is_empty() {
         if target == Target::LinuxArm {
             asm.mem(true, 8, 0, 31, 0); // argc
             asm.put(0x910023E1); // add x1, sp, #8
+        }
+        // Windows has no such arguments; the runtime asks for the command line.
+        if target.windows() {
+            asm.imm(0, 0);
+            asm.imm(1, 0);
         }
         asm.symbol(Sym::Bss(8), T0);
         asm.mem(false, 8, 0, T0, 0);

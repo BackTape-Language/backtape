@@ -481,7 +481,12 @@ impl Parser {
     }
 
     fn type_expr(&mut self) -> R<TyExpr> {
+        self.nest += 1;
+        if self.nest > MAX_NEST {
+            return self.err("code is nested too deeply");
+        }
         let mut t = self.plain_type()?;
+        self.nest -= 1;
         if self.eat("?") {
             t = TyExpr::Opt(Box::new(t));
         }
@@ -490,16 +495,11 @@ impl Parser {
 
     fn plain_type(&mut self) -> R<TyExpr> {
         if self.eat("(") {
-            self.nest += 1;
-            if self.nest > MAX_NEST {
-                return self.err("code is nested too deeply");
-            }
             let mut parts = vec![self.type_expr()?];
             while self.eat(",") {
                 parts.push(self.type_expr()?);
             }
             self.expect(")")?;
-            self.nest -= 1;
             return Ok(if parts.len() == 1 { parts.remove(0) } else { TyExpr::Tuple(parts) });
         }
         if self.eat("[") {
@@ -509,10 +509,6 @@ impl Parser {
         }
         let at = self.here().0;
         if self.eat_kw("fn") {
-            self.nest += 1;
-            if self.nest > MAX_NEST {
-                return self.err("code is nested too deeply");
-            }
             self.expect("(")?;
             let mut params = Vec::new();
             while !self.eat(")") {
@@ -523,7 +519,6 @@ impl Parser {
                 }
             }
             let ret = if self.eat("->") { Some(Box::new(self.type_expr()?)) } else { None };
-            self.nest -= 1;
             return Ok(TyExpr::Fn(params, ret, at));
         }
         if self.eat("{") {
@@ -540,10 +535,6 @@ impl Parser {
         if !self.eat("<") {
             return Ok(TyExpr::Name(name, line));
         }
-        self.nest += 1;
-        if self.nest > MAX_NEST {
-            return self.err("code is nested too deeply");
-        }
         let mut args = Vec::new();
         loop {
             args.push(self.type_expr()?);
@@ -552,7 +543,6 @@ impl Parser {
             }
         }
         self.close_angle()?;
-        self.nest -= 1;
         Ok(TyExpr::Apply(name, args, line))
     }
 
@@ -846,7 +836,12 @@ impl Parser {
             Tok::Punct("~") => UnOp::BitNot,
             Tok::Ident(s) if s == "not" => {
                 self.bump();
+                self.nest += 1;
+                if self.nest > MAX_NEST {
+                    return self.err("code is nested too deeply");
+                }
                 let e = self.binary(4)?;
+                self.nest -= 1;
                 return Ok(Expr::new(ExprKind::Unary(UnOp::Not, Box::new(e)), line, col));
             }
             Tok::Punct("$") => {

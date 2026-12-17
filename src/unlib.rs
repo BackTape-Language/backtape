@@ -26,7 +26,9 @@ fn convention(arch: Arch, os: Os) -> (Vec<String>, Vec<String>, u64) {
 pub(super) fn registers(arch: Arch, os: Os) -> Vec<String> {
     let (ints, floats, _) = convention(arch, os);
     let result = if arch == Arch::Arm64 { vec!["x30"] } else { vec!["rax"] };
-    ints.into_iter().chain(floats).chain(result.into_iter().map(String::from)).collect()
+    // Windows on arm64 keeps the thread block's address in x18.
+    let block = (arch == Arch::Arm64 && os == Os::Windows).then_some("x18");
+    ints.into_iter().chain(floats).chain(result.into_iter().chain(block).map(String::from)).collect()
 }
 
 struct Writer {
@@ -127,7 +129,12 @@ pub(super) fn entry(arch: Arch, os: Os, finish: &str) -> Vec<String> {
     let mut setup = vec![format!("sp := lifted_stack + {TOP}")];
     setup.extend(ints.iter().chain(&floats).enumerate().map(|(i, r)| format!("{r} = values[{i}]")));
     match arch {
-        Arch::Arm64 => setup.push(format!("x30 = {finish}")),
+        Arch::Arm64 => {
+            setup.push(format!("x30 = {finish}"));
+            if os == Os::Windows {
+                setup.push("x18 = lifted_teb".into());
+            }
+        }
         Arch::X64 => setup.extend(["sp = sp - 8".into(), format!("poke64(sp, {finish})")]),
     }
     setup

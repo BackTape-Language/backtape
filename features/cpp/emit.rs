@@ -1057,6 +1057,15 @@ impl<'a> F<'a> {
             }
         }
         let value = match init {
+            // `char w[8] = {0}` and `char names[3][8] = {"a"}`, which are strings here.
+            Some(list) if list.kind() == "InitListExpr" && self.g.uses.texts.contains_key(node.id()) => match &ty {
+                Ty::Array(_, count) => {
+                    let mut rows: Vec<String> = crate::c::elements(list).into_iter().map(|e| self.value(e)).collect();
+                    rows.resize(*count, "\"\"".into());
+                    format!("[{}]", rows.iter().map(|r| bare(r)).collect::<Vec<_>>().join(", "))
+                }
+                _ => "\"\"".into(),
+            },
             Some(i) => self.value(i),
             None => self.zero(&ty),
         };

@@ -5,3 +5,6 @@ Reference/
 .DS_Store
 .superpowers/
 *.vsix
+# Notes for whoever maintains this, kept off the public repository.
+ARCHITECTURE.md
+DECISIONS.md

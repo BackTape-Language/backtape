@@ -1,19 +1,29 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, beta, stable]
   pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ""
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.os == 'ubuntu-latest' && '3.11' || '3.x' }}
@@ -25,6 +35,17 @@ jobs:
         shell: bash
         run: |
           "$(command -v python3 || command -v python)" -c "import importlib.machinery as m, sys; print(sys.version); print(m.EXTENSION_SUFFIXES)"
+      # A toolchain for x64 would pass every test on this runner under emulation, without running
+      # any arm64 code.
+      - name: This runner runs arm64 code
+        if: matrix.os == 'windows-11-arm'
+        shell: bash
+        run: |
+          rustc -vV | grep '^host: aarch64-pc-windows-msvc'
+          python -c 'import sysconfig; p = sysconfig.get_platform(); print(p); assert p == "win-arm64"'
+          cargo build --release
+          target/release/bt.exe build tests/programs/hello.bt -o h.exe
+          target/release/bt.exe inspect h.exe | grep windows-arm64
       - run: cargo test --release --no-fail-fast
         env:
           BT_REQUIRE_PYTHON: "1"
@@ -32,6 +53,22 @@ jobs:
           BT_REQUIRE_NODE: "1"
           BT_REQUIRE_RUSTC: "1"
           BT_REQUIRE_CLANG: "1"
+      # Off by default, so the tests above never cross-build for it.
+      # A default bt leaves the arm64 program out, and the script must then run the x64 one.
+      - name: A one-file script, with and without an arm64 program
+        if: matrix.os == 'windows-11-arm'
+        shell: bash
+        run: |
+          printf 'print! "ran"\n' > one.bt
+          target/release/bt.exe build one.bt --polyglot -o full.cmd
+          sed -b '/^#<windows-arm64>/,/^#<\/windows-arm64>/d' full.cmd > x64.cmd
+          ! grep -q '^#<windows-arm64>' x64.cmd
+          [ "$(cmd //c x64.cmd | tr -d '\r')" = ran ]
+          [ "$(cmd //c full.cmd | tr -d '\r')" = ran ]
+          ls "$(cygpath "$LOCALAPPDATA")"/backtape/*/windows-x64.exe "$(cygpath "$LOCALAPPDATA")"/backtape/*/windows-arm64.exe
+      - name: With the windows-arm64 feature
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --release --no-fail-fast --features windows-arm64 --test cli --test library
       - name: Random programs, interpreter against compiled and translated
         shell: bash
         run: |

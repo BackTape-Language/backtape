@@ -104,6 +104,13 @@ fn within(repo: &str, spec: &str) -> Option<String> {
     out.strip_prefix(repo)?.starts_with('/').then_some(out)
 }
 
+/// Windows editors start a UTF-8 file with a byte order mark. It is not part of the program.
+pub fn strip_mark(source: &mut String) {
+    if source.starts_with('\u{feff}') {
+        source.remove(0);
+    }
+}
+
 /// `source`, read from `path`, with everything it imports appended.
 pub fn bundle(path: &Path, source: String) -> Result<String, String> {
     let root = path.parent().unwrap_or_else(|| Path::new(""));
@@ -189,7 +196,10 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
                 continue;
             }
             let module = match std::fs::read_to_string(&file) {
-                Ok(module) => module,
+                Ok(mut module) => {
+                    strip_mark(&mut module);
+                    module
+                }
                 Err(e) => return fail(format!("cannot read {}: {e}", file.display())),
             };
             if let Some((_, dir)) = &fence {

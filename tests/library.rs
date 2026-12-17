@@ -64,13 +64,20 @@ fn call(dir: &Path) {
         let out = ok(run(dir, &python, &["call.py", &library, "demo"]));
         assert_eq!(out.trim(), "hello from BackTape");
     }
-    let cc = ["cc", "gcc", "clang"].into_iter().find(|c| works(c, &["--version"]));
+    // Windows on arm64 machines come with an x86-64 MinGW `gcc`, which cannot read an arm64 DLL.
+    let arm_windows = cfg!(all(windows, target_arch = "aarch64"));
+    let compilers: &[&str] = if arm_windows { &["clang"] } else { &["cc", "gcc", "clang"] };
+    let cc = compilers.iter().copied().find(|c| works(c, &["--version"]));
     let Some(cc) = cc else {
         assert!(std::env::var_os("BT_REQUIRE_CC").is_none(), "no C compiler");
         return;
     };
     let mut args = vec!["call.c", "-o", if cfg!(windows) { "call.exe" } else { "call" }];
-    if cfg!(windows) {
+    if arm_windows {
+        // Clang links through an import library, made from the `.def` written beside the DLL.
+        ok(run(dir, "llvm-dlltool", &["-m", "arm64", "-d", "demo.def", "-l", "demo.lib"]));
+        args.extend(["--target=aarch64-pc-windows-msvc", "demo.lib"]);
+    } else if cfg!(windows) {
         // A DLL is linked against directly.
         args.push(LIBRARY);
     } else {
@@ -78,7 +85,8 @@ fn call(dir: &Path) {
         args.push("-Wl,-rpath,.");
     }
     ok(run(dir, cc, &args));
-    assert_eq!(ok(run(dir, &dir.join(args[2]).display().to_string(), &[])).trim(), "ok");
+    let program = if cfg!(windows) { "call.exe" } else { "call" };
+    assert_eq!(ok(run(dir, &dir.join(program).display().to_string(), &[])).trim(), "ok");
 }
 
 #[test]
@@ -107,7 +115,7 @@ fn a_mirrored_library_gives_back_its_source() {
 #[test]
 fn every_target_builds_a_library() {
     let dir = scratch("targets");
-    for (target, file) in [("macos-arm64", "libdemo.dylib"), ("macos-x64", "libdemo.dylib"), ("linux-x64", "libdemo.so"), ("linux-arm64", "libdemo.so"), ("windows-x64", "demo.dll")] {
+    for (target, file) in [("macos-arm64", "libdemo.dylib"), ("macos-x64", "libdemo.dylib"), ("linux-x64", "libdemo.so"), ("linux-arm64", "libdemo.so"), ("windows-x64", "demo.dll"), ("windows-arm64", "demo.dll")].into_iter().filter(|t| t.0 != "windows-arm64" || cfg!(any(feature = "windows-arm64", all(windows, target_arch = "aarch64")))) {
         ok(run(&dir, BT, &["build", "demo.bt", "--lib", "--target", target]));
         assert!(std::fs::metadata(dir.join(file)).unwrap().len() > 1000, "{target}");
         // And translates, every instruction of it, into something that builds again.

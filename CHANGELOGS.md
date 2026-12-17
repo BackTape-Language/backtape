@@ -1,0 +1,42 @@
+# Changelogs
+
+The newest section is the notes of the next release.
+
+## 2.0.0
+
+The first release with the new versioning (`2.Y.Z`) and three release channels.
+
+### Added
+
+- **Windows on ARM64.** `--target windows-arm64` makes programs, C libraries, Python modules and a
+  program in the one-file script, and `bt decompile` reads them. It is an optional target: add it with
+  `bt feature add windows-arm64`. A `bt` that runs on Windows on ARM64 has it built in, and releases,
+  the installer, Scoop and the wheels carry that `bt`. *Why:* these machines were running the x64
+  build under emulation, and could not build or load anything native; most other people do not need
+  the target.
+- **`==` and `!=` on lists, maps, records, tuples and enums.** *Why:* they were refused, and writing the
+  loop by hand for every type is the kind of hole BackTape is meant to close.
+- **`bt decompile` and `bt inspect` read a `--polyglot` script.** *Why:* it was the one thing `bt`
+  wrote that `bt` could not read back.
+- **`stable`, `beta` and `nightly` channels**, released by GitHub Actions. *Why:* everyone should be
+  able to choose between settled and new.
+
+### Changed
+
+- Versions are `2.Y.Z`: `Y` moves monthly, `Z` counts fixes.
+- Every platform is now tested on its own hardware, Windows on ARM64 included.
+
+### Fixed
+
+- The compiler crashed on very deeply nested types and on long chains of `not`; it now says so.
+- A file starting with a byte order mark was rejected.
+- Two parameters, or two bindings in one `match` arm, could share a name.
+- `sort` left floats unsorted when the list held a `nan`; `nan` now sorts last.
+- A closed pipe (`bt help | head`) made `bt` panic, and `bt run | head` said the program crashed.
+- A function named `abs`, `sqrt`, `int`, `peek64` or another built-in broke the runtime with errors in
+  code the program never wrote.
+- `bt build --lib` could export names such as `div` or `printf`, giving a header C cannot compile.
+- `bt check a b` ignored `b`, and `--btb --polyglot` silently dropped one of them.
+- C translation: `char w[32] = "hello";`, `char w[] = "..."`, `char w[32] = {0}` and
+  `char *p = "..."` were refused or produced a file that did not compile.
+- The README said translated programs wrap on overflow; programs translated from source stop.

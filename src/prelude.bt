@@ -539,6 +539,12 @@ fn __sum_float(list: int) -> float {
 fn __less(a: int, b: int, kind: int) -> bool {
     if kind == 0 { return a < b }
     if kind == 1 { return frombits(a) < frombits(b) }
+    if kind == 3 {
+        // Sorting: 'nan' compares with nothing, so give it a place, after every number.
+        x := frombits(a)
+        y := frombits(b)
+        return x < y or y != y and x == x
+    }
     __str_cmp(a, b) < 0
 }
 
@@ -668,8 +674,14 @@ fn __filter_b(list: int, keep: int) -> int {
     out
 }
 
+// For generated `==`: two floats arrive as their bits.
+fn __float_eq(a: int, b: int) -> int {
+    if frombits(a) == frombits(b) { return 1 }
+    0
+}
+
 fn __sort_int(list: int) { __sort(list, 0) }
-fn __sort_float(list: int) { __sort(list, 1) }
+fn __sort_float(list: int) { __sort(list, 3) }
 fn __sort_str(list: int) { __sort(list, 2) }
 
 // ---- text ------------------------------------------------------------------------------------
