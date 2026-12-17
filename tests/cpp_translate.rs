@@ -65,7 +65,7 @@ fn translations_print_what_clang_builds_print() {
         let c = file.extension().is_some_and(|e| e == "c");
         // `-ftrapv`: signed overflow stops here as it does in the translation.
         let mut build = Command::new(if c { "clang" } else { "clang++" });
-        build.args([if c { "-std=c17" } else { "-std=c++17" }, "-O1", "-ftrapv", "-w", "-o"]).arg(&exe).arg(file);
+        build.args([if c { "-std=c17" } else { "-std=c++17" }, "-D_DEFAULT_SOURCE", "-O1", "-ftrapv", "-w", "-o"]).arg(&exe).arg(file);
         if cfg!(windows) {
             build.arg("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH");
         }
