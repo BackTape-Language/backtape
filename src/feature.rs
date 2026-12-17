@@ -219,7 +219,7 @@ pub fn list() -> Result<String, String> {
 pub fn cli(args: &[String]) -> Result<i32, String> {
     let usage = "usage: bt feature add NAME | remove NAME | list | path NAME   (NAME is rust, cpp or windows-arm64)";
     match args {
-        [c, name] if c == "add" && name == WINDOWS_ARM && windows_arm_built_in() => println!("this bt already builds for {name}"),
+        [c, name] if c != "list" && name == WINDOWS_ARM && windows_arm_built_in() => println!("{name} is built into this bt"),
         [c, name] if c == "add" => {
             add(name)?;
             println!("installed the {name} feature for bt {VERSION}");

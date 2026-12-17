@@ -54,6 +54,18 @@ jobs:
           BT_REQUIRE_RUSTC: "1"
           BT_REQUIRE_CLANG: "1"
       # Off by default, so the tests above never cross-build for it.
+      # A default bt leaves the arm64 program out, and the script must then run the x64 one.
+      - name: A one-file script, with and without an arm64 program
+        if: matrix.os == 'windows-11-arm'
+        shell: bash
+        run: |
+          printf 'print! "ran"\n' > one.bt
+          target/release/bt.exe build one.bt --polyglot -o full.cmd
+          sed -b '/^#<windows-arm64>/,/^#<\/windows-arm64>/d' full.cmd > x64.cmd
+          ! grep -q '^#<windows-arm64>' x64.cmd
+          [ "$(cmd //c x64.cmd | tr -d '\r')" = ran ]
+          [ "$(cmd //c full.cmd | tr -d '\r')" = ran ]
+          ls "$(cygpath "$LOCALAPPDATA")"/backtape/*/windows-x64.exe "$(cygpath "$LOCALAPPDATA")"/backtape/*/windows-arm64.exe
       - name: With the windows-arm64 feature
         if: matrix.os == 'ubuntu-latest'
         run: cargo test --release --no-fail-fast --features windows-arm64 --test cli --test library
