@@ -588,6 +588,8 @@ impl Loop {
 
 /// The function being translated.
 pub struct F<'a> {
+    /// Files not read yet, and how many loops were around each `fopen`.
+    pub opened: HashMap<String, usize>,
     pub state: bool,
     pub g: &'a mut Emitter,
     pub lines: Vec<String>,
@@ -608,7 +610,7 @@ pub struct F<'a> {
 impl<'a> F<'a> {
     pub fn new(g: &'a mut Emitter, at: (String, u32), ret: Ty, this: Option<String>) -> Self {
         let used = g.used.clone();
-        F { g, state: false, lines: vec![], vars: HashMap::new(), pairs: HashMap::new(), mutated: HashSet::new(), used, loops: vec![], at, ret, this, effect: false, calls: vec![] }
+        F { g, opened: HashMap::new(), state: false, lines: vec![], vars: HashMap::new(), pairs: HashMap::new(), mutated: HashSet::new(), used, loops: vec![], at, ret, this, effect: false, calls: vec![] }
     }
 
     pub fn line(&mut self, text: impl Into<String>) {
@@ -678,6 +680,7 @@ impl<'a> F<'a> {
             }
             "ReturnStmt" => match node.children().first().copied() {
                 Some(value) => {
+                    self.keeps_pointer(value, true);
                     let v = self.value(value);
                     if self.ret == Ty::Void {
                         // `return f();` in a void function.
@@ -1011,6 +1014,7 @@ impl<'a> F<'a> {
             let name = self.fresh(node.name());
             self.line(format!("{name} := {}", bare(&path)));
             self.vars.insert(node.id().to_string(), Var { text: name, ty: Ty::Str });
+            self.opened.insert(node.id().to_string(), self.loops.len());
             return;
         }
         // A `getline` buffer starts as `NULL`.
@@ -1027,6 +1031,9 @@ impl<'a> F<'a> {
         let written = node.get("type").get("qualType").str().to_string();
         let init = node.children().first().copied();
         let name = self.fresh(node.name());
+        if let Some(init) = init.filter(|_| written.contains('*')) {
+            self.keeps_pointer(init, false);
+        }
         if let Some(lambda) = init.and_then(find_lambda) {
             let text = self.closure(lambda);
             self.line(format!("{name} := {text}"));

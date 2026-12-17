@@ -21,6 +21,20 @@ pub struct Uses {
     pub files: HashSet<String>,
     /// How often each variable is named.
     pub named: HashMap<String, usize>,
+    /// Places naming a char array after which nothing writes it, so a copy of it stays true.
+    pub settled: HashSet<String>,
+}
+
+/// Where in the program the variables are named and written, in the order it is written.
+#[derive(Default)]
+struct Order {
+    clock: u32,
+    function: u32,
+    /// The start of the outermost loop this is inside.
+    looping: Option<u32>,
+    /// The place, the variable, the function and the time.
+    named: Vec<(String, String, u32, u32)>,
+    written: HashMap<String, Vec<(u32, u32)>>,
 }
 
 impl Uses {
@@ -28,8 +42,15 @@ impl Uses {
         let mut uses = Uses::default();
         let mut buffers = HashMap::new();
         let mut used = HashSet::new();
+        let mut order = Order::default();
         for d in declarations {
-            uses.walk(d, &mut buffers, &mut used);
+            uses.walk(d, &mut buffers, &mut used, &mut order);
+        }
+        for (place, id, function, time) in order.named {
+            let before = |w: &(u32, u32)| w.0 == function && w.1 < time;
+            if order.written.get(&id).is_none_or(|writes| writes.iter().all(before)) {
+                uses.settled.insert(place);
+            }
         }
         for (id, (ty, size)) in buffers {
             if used.contains(&id) {
@@ -40,7 +61,18 @@ impl Uses {
         uses
     }
 
-    fn walk(&mut self, node: &Value, buffers: &mut HashMap<String, (Ty, usize)>, used: &mut HashSet<String>) {
+    fn walk(&mut self, node: &Value, buffers: &mut HashMap<String, (Ty, usize)>, used: &mut HashSet<String>, order: &mut Order) {
+        order.clock += 1;
+        let looping = order.looping;
+        if matches!(node.kind(), "ForStmt" | "WhileStmt" | "DoStmt" | "CXXForRangeStmt") {
+            order.looping = looping.or(Some(order.clock));
+        }
+        if node.kind() == "FunctionDecl" {
+            order.function += 1;
+        }
+        if let Some(target) = written_by(node) {
+            order.written.entry(root(target).to_string()).or_default().push((order.function, order.clock));
+        }
         match node.kind() {
             "VarDecl" => {
                 let written = node.get("type").get("qualType").str();
@@ -59,7 +91,11 @@ impl Uses {
                     }
                 }
             }
-            "DeclRefExpr" => *self.named.entry(node.get("referencedDecl").id().to_string()).or_default() += 1,
+            "DeclRefExpr" => {
+                let id = node.get("referencedDecl").id().to_string();
+                order.named.push((node.id().to_string(), id.clone(), order.function, order.looping.unwrap_or(order.clock)));
+                *self.named.entry(id).or_default() += 1;
+            }
             "CallExpr" => {
                 let name = peel(node.child(0)).get("referencedDecl").name();
                 let args = &node.children()[1.min(node.children().len())..];
@@ -77,8 +113,9 @@ impl Uses {
             _ => {}
         }
         for c in node.children() {
-            self.walk(c, buffers, used);
+            self.walk(c, buffers, used, order);
         }
+        order.looping = looping;
     }
 
     /// The type of an expression that is one of the strings above, whatever C calls it.
@@ -159,7 +196,60 @@ fn written_through(node: &Value, id: &str) -> bool {
     target.is_some_and(|t| dereferenced(t) == Some(id)) || node.children().iter().any(|c| written_through(c, id))
 }
 
+/// The variable named under `v`, `v[i]` and the casts around them.
+fn place(node: &Value) -> &Value {
+    let node = peel(node);
+    if node.kind() == "ArraySubscriptExpr" { peel(node.child(0)) } else { node }
+}
+
+fn root(node: &Value) -> &str {
+    place(node).get("referencedDecl").id()
+}
+
+/// What an assignment or a string function writes into.
+fn written_by(node: &Value) -> Option<&Value> {
+    match node.kind() {
+        "BinaryOperator" if node.op() == "=" => Some(node.child(0)),
+        "CompoundAssignOperator" => Some(node.child(0)),
+        "CallExpr" if matches!(called(node), "strcpy" | "strcat" | "sprintf" | "snprintf") => Some(node.child(1)),
+        // `getline(&line, ..)` fills `line`.
+        "CallExpr" if called(node) == "getline" => {
+            let first = peel(node.child(1));
+            (first.op() == "&").then(|| first.child(0))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the char array `id` is written anywhere in `node`.
+fn writes(node: &Value, id: &str) -> bool {
+    written_by(node).is_some_and(|t| root(t) == id) || node.children().iter().any(|c| writes(c, id))
+}
+
 impl F<'_> {
+    fn calls_program(&self, node: &Value) -> bool {
+        node.kind() == "CallExpr" && self.g.funcs.contains_key(peel(node.child(0)).get("referencedDecl").id())
+            || node.children().iter().any(|c| self.calls_program(c))
+    }
+
+    /// Strings are copied here, so a pointer into a char array that is kept would not see it change.
+    /// `lasting`: kept past the function, so no order within it can show the array stays put.
+    pub fn keeps_pointer(&mut self, node: &Value, lasting: bool) {
+        let kept = match node.kind() {
+            "ParenExpr" | "ImplicitCastExpr" | "CStyleCastExpr" | "ExprWithCleanups" => return self.keeps_pointer(node.child(0), lasting),
+            "ConditionalOperator" => {
+                self.keeps_pointer(node.child(1), lasting);
+                return self.keeps_pointer(node.child(2), lasting);
+            }
+            "DeclRefExpr" | "ArraySubscriptExpr" => self.g.uses.text_type(node).is_some() && (lasting || !self.g.uses.settled.contains(place(node).id())),
+            _ => false,
+        };
+        if kept {
+            self.at_node(node);
+            self.error("keeping a pointer into a char array");
+        }
+    }
+
     /// `malloc` and `calloc` of numbers, as a list of zeros.
     pub fn allocation(&mut self, call: &Value, to: &Ty) -> String {
         let call = peel(call);
@@ -302,7 +392,7 @@ impl F<'_> {
 
     /// `FILE *f = fopen(path, "r")`: the path is what is kept.
     pub fn open_for_reading(&mut self, init: Option<&Value>) -> String {
-        let Some(call) = init.map(|i| peel(i)).filter(|i| called(i) == "fopen") else { return self.error("a FILE that does not come from fopen") };
+        let Some(call) = init.map(peel).filter(|i| called(i) == "fopen") else { return self.error("a FILE that does not come from fopen") };
         let args: Vec<&Value> = call.children().into_iter().skip(1).collect();
         let mode = args.get(1).map(|a| peel(a).get("value").str());
         if !matches!(mode, Some("\"r\"" | "\"rb\"")) {
@@ -329,6 +419,13 @@ impl F<'_> {
             return false;
         }
         let Some(from) = variable.children().first().copied() else { return false };
+        // The walk is over a copy, which only does while the array stays as it is.
+        if self.g.uses.size(from).is_some() {
+            let source = root(from);
+            if writes(body, source) || self.g.state_ids.contains(source) && self.calls_program(body) {
+                self.error("walking a string that the loop changes");
+            }
+        }
         let text = self.value(from);
         let s = self.fresh("walked");
         let i = self.fresh("i");
@@ -365,6 +462,10 @@ impl F<'_> {
         }
         let args: Vec<&Value> = peel(call).children().into_iter().skip(1).collect();
         let (Some(line), Some(file)) = (args.first().filter(|a| peel(a).op() == "&"), args.get(2)) else { return false };
+        // The whole file is read here, so a second reading would start over.
+        if self.opened.remove(root(file)) != Some(self.loops.len()) {
+            self.error("reading a file a second time, or inside another loop");
+        }
         let line = self.value(peel(line).child(0));
         let got = got.map(|g| {
             let id = peel(g).get("referencedDecl").id().to_string();

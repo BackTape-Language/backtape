@@ -510,6 +510,11 @@ impl F<'_> {
 
     /// `a = b`, returning the place written.
     pub fn assign(&mut self, target: &Value, from: &Value) -> String {
+        // A `std::string` takes a copy; a pointer would not.
+        if target.type_text().contains('*') {
+            let global = self.g.state_ids.contains(peel(target).get("referencedDecl").id());
+            self.keeps_pointer(from, global);
+        }
         let ty = self.ty(target);
         let element = peel(target);
         if element.kind() == "ArraySubscriptExpr" && self.ty(element.child(0)) == Ty::Str {
@@ -819,6 +824,7 @@ impl F<'_> {
 
     /// One element of a list being built: an object of its own.
     fn element(&mut self, node: &Value) -> String {
+        self.keeps_pointer(node, false);
         let v = self.value(node);
         let ty = self.ty(node);
         if ty.aggregate() && node.get("valueCategory").str() == "lvalue" { self.copy_of(&ty, &v) } else { v }

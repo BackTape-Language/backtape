@@ -93,7 +93,7 @@ fn translations_print_what_clang_builds_print() {
 }
 
 /// Each source, the words the refusal must hold, and the line it is on.
-const REFUSED: [(&str, &str, &str, u32); 11] = [
+const REFUSED: [(&str, &str, &str, u32); 17] = [
     ("cpp", "int main() {\n    try { return 1; } catch (...) { return 2; }\n}\n", "exceptions", 2),
     ("cpp", "struct A {\n    virtual void f() {}\n};\nint main() { return 0; }\n", "virtual", 2),
     ("cpp", "struct A {};\nstruct B : A {};\nint main() { return 0; }\n", "inherits", 2),
@@ -105,6 +105,13 @@ const REFUSED: [(&str, &str, &str, u32); 11] = [
     ("c", "int main(void) {\n    int a = 1;\n    int *p = &a;\n    return *p;\n}\n", "address", 3),
     ("c", "int main(void) {\n    int a[3] = {0};\n    int *p = a + 1;\n    return *p;\n}\n", "pointers", 3),
     ("c", "int main(void) {\n    float f = 1.5f;\n    return (int)f;\n}\n", "float", 2),
+    // Where a copy, or starting the file again, would print something else than C does.
+    ("c", "#include <stdio.h>\nint main(void) {\n    FILE *f = fopen(\"a\", \"r\");\n    char *line = NULL;\n    size_t cap = 0;\n    while (getline(&line, &cap, f) > 0) break;\n    while (getline(&line, &cap, f) > 0) {}\n    return 0;\n}\n", "a second time", 7),
+    ("c", "#include <stdio.h>\nint main(void) {\n    FILE *f = fopen(\"a\", \"r\");\n    char *line = NULL;\n    size_t cap = 0;\n    for (int i = 0; i < 2; i++)\n        while (getline(&line, &cap, f) > 0) {}\n    return 0;\n}\n", "a second time", 7),
+    ("c", "#include <string.h>\nint main(void) {\n    char w[8];\n    strcpy(w, \"ab\");\n    const char *p = w;\n    strcpy(w, \"cd\");\n    return p[0];\n}\n", "pointer into a char array", 5),
+    ("c", "#include <string.h>\nint main(void) {\n    char w[8];\n    strcpy(w, \"ab\");\n    const char *p = \"\";\n    p = w;\n    strcpy(w, \"cd\");\n    return p[0];\n}\n", "pointer into a char array", 6),
+    ("c", "#include <string.h>\nstatic char w[8];\nstatic const char *get(void) {\n    strcpy(w, \"ab\");\n    return w;\n}\nint main(void) { return get()[0]; }\n", "pointer into a char array", 5),
+    ("c", "#include <string.h>\nint main(void) {\n    char w[8];\n    strcpy(w, \"ab\");\n    for (const char *p = w; *p; p++)\n        w[1] = 0;\n    return 0;\n}\n", "the loop changes", 5),
 ];
 
 #[test]
@@ -114,6 +121,10 @@ fn what_is_outside_the_subset_is_refused_by_name_with_its_line() {
     }
     let mut wrong = Vec::new();
     for (i, (extension, source, words, line)) in REFUSED.iter().enumerate() {
+        // MSVC's C library has no `getline`.
+        if cfg!(windows) && source.contains("getline") {
+            continue;
+        }
         let dir = scratch(&format!("refused-{i}"));
         let file = dir.join(format!("a.{extension}"));
         std::fs::write(&file, source).unwrap();
