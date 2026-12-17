@@ -25,6 +25,17 @@ jobs:
         shell: bash
         run: |
           "$(command -v python3 || command -v python)" -c "import importlib.machinery as m, sys; print(sys.version); print(m.EXTENSION_SUFFIXES)"
+      # A toolchain for x64 would pass every test on this runner under emulation, without running
+      # any arm64 code.
+      - name: This runner runs arm64 code
+        if: matrix.os == 'windows-11-arm'
+        shell: bash
+        run: |
+          rustc -vV | grep '^host: aarch64-pc-windows-msvc'
+          python -c 'import sysconfig; p = sysconfig.get_platform(); print(p); assert p == "win-arm64"'
+          cargo build --release
+          target/release/bt.exe build tests/programs/hello.bt -o h.exe
+          target/release/bt.exe inspect h.exe | grep windows-arm64
       - run: cargo test --release --no-fail-fast
         env:
           BT_REQUIRE_PYTHON: "1"

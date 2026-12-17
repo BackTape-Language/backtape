@@ -29,9 +29,7 @@ pub struct Marker {
 
 impl Marker {
     pub fn current(mirrored: bool, level: u8, name: &str) -> Marker {
-        let mut parts = env!("CARGO_PKG_VERSION").split('.').map(|p| p.parse().unwrap_or(0));
-        let mut next = || parts.next().unwrap_or(0);
-        Marker { mirrored, version: [next(), next(), next()], level, name: name.into() }
+        Marker { mirrored, version: numbers(env!("CARGO_PKG_VERSION")), level, name: name.into() }
     }
 
     /// Five bytes, then the name's length (two bytes) and the name.
@@ -52,6 +50,13 @@ impl Marker {
         (head[0] <= 1 && head[4] <= 3)
             .then_some((Marker { mirrored: head[0] == 1, version: [head[1], head[2], head[3]], level: head[4], name }, 7 + len))
     }
+}
+
+/// X, Y and Z of a version such as `2.1.3` or `2.1.3-beta.2`.
+fn numbers(version: &str) -> [u8; 3] {
+    let mut parts = version.split(['.', '-', '+']).map(|p| p.parse().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    [next(), next(), next()]
 }
 
 pub fn is_btb(bytes: &[u8]) -> bool {
@@ -562,6 +567,12 @@ pub fn decode(file: &[u8]) -> Option<Btb> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_prerelease_keeps_its_patch_number() {
+        assert_eq!(super::numbers("2.0.3-beta.1"), [2, 0, 3]);
+        assert_eq!(super::numbers("2.1.0-nightly.20261217.5"), [2, 1, 0]);
+    }
+
     use super::*;
 
     #[test]
