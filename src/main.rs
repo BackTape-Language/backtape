@@ -265,11 +265,12 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
         _ => "so",
     };
     let prefix = if target.windows() || target == Target::Wasm { "" } else { "lib" };
-    // `-o dir/demo` and `-o dir/libdemo.so` both make the library called demo.
+    // `-o dir/demo`, `-o dir/libdemo` and `-o dir/libdemo.so` all make the library called demo.
     let base = out.clone().unwrap_or_else(|| input.to_path_buf());
     let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let spelled = out.as_ref().filter(|o| o.extension().is_some());
-    let name = if spelled.is_some() { stem.strip_prefix(prefix).unwrap_or(&stem).to_string() } else { stem };
+    let bare = out.as_ref().and_then(|_| stem.strip_prefix(prefix)).filter(|s| !s.is_empty());
+    let name = bare.unwrap_or(&stem).to_string();
     clib::check_name(&name)?;
     let file = spelled.cloned().unwrap_or_else(|| base.with_file_name(format!("{prefix}{name}.{extension}")));
     let file_name = file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

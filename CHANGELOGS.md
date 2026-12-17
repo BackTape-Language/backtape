@@ -36,6 +36,7 @@ only as nightlies; 2.0.1 is 2.0.0 with the fixes found while testing it.
 - Stopping `bt run` with Ctrl+C left its temporary folder behind. The next `bt run` now removes
   folders over an hour old.
 - A release made by pushing a tag ran no tests first, and no test ran with overflow checks on.
+- `bt build --lib -o libNAME` wrote `liblibNAME.so` (or `.dylib`).
 - A `bt` built from source without `--release` no longer crashes under `-O3` when a program multiplies
   by the largest `int`. Released builds were not affected.
 - The compiler crashed on very deeply nested types and on long chains of `not`; it now says so.
