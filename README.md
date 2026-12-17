@@ -340,6 +340,13 @@ bt translate shapes.hpp -o out -I include -D NDEBUG
 A translated program does what a debug build of the original does: overflow and out-of-range
 indexes stop it, and unsigned C arithmetic wraps.
 
+Files are translated for reading only. In Rust that is `File::open` with `BufReader` and `lines()`
+or `split(b'\n')`, and `fs::read_to_string`; in C it is `fopen` for reading with `getline`, which
+reads the whole file at once. C memory from `malloc` and `calloc` is translated for arrays of
+numbers, and a `char` array that holds text becomes a string. Where a copy would print something
+else than C does, it is refused: a pointer kept into a `char` array that is written afterwards, or
+a second reading of one `FILE`.
+
 ### Crates from crates.io
 
 ```sh
@@ -463,7 +470,7 @@ $ bt inspect hello
 kind: program
 target: macos-arm64
 built from: hello.bt
-built by: bt 1.8.0
+built by: bt 1.8.1
 optimisation: -O2
 source: mirrored, 31 bytes inside
 note: the marker is a label; use 'bt verify' to check it
