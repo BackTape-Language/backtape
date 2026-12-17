@@ -75,12 +75,52 @@ exec "$d/$t" "$@"
     out
 }
 
+/// The programs inside a file `script` wrote; `None` when it is not one.
+pub fn read(file: &[u8]) -> Option<Vec<(Target, Vec<u8>)>> {
+    if !file.starts_with(b": <<'::END'") {
+        return None;
+    }
+    let text = std::str::from_utf8(file).ok()?;
+    let mut programs: Vec<(Target, Vec<u8>)> = Vec::new();
+    let mut open: Option<(&str, String)> = None;
+    for line in text.lines() {
+        let Some(line) = line.strip_prefix('#') else { continue };
+        if let Some(name) = line.strip_prefix("</").and_then(|l| l.strip_suffix('>')) {
+            let (opened, coded) = open.take()?;
+            if opened != name {
+                return None;
+            }
+            programs.push((Target::parse(name)?, unbase64(&coded)?));
+        } else if let Some(name) = line.strip_prefix('<').and_then(|l| l.strip_suffix('>')) {
+            open = Some((name, String::new()));
+        } else if let Some((_, coded)) = &mut open {
+            coded.push_str(line);
+        }
+    }
+    (!programs.is_empty()).then_some(programs)
+}
+
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut have) = (0u32, 0);
+    for c in text.bytes().take_while(|&c| c != b'=') {
+        bits = bits << 6 | DIGITS.iter().position(|&d| d == c)? as u32;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn base64_matches_known_values() {
         for (plain, coded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
             assert_eq!(super::base64(plain.as_bytes()), coded);
+            assert_eq!(super::unbase64(coded).unwrap(), plain.as_bytes());
         }
     }
 }

@@ -162,8 +162,18 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
+/// A one-file script stands for the programs inside it: this computer's, or the first. Gives the
+/// targets it carries too. Any other file is itself.
+fn program_in(bytes: Vec<u8>) -> (Vec<Target>, Vec<u8>) {
+    let Some(mut programs) = polyglot::read(&bytes) else { return (Vec::new(), bytes) };
+    let targets: Vec<Target> = programs.iter().map(|p| p.0).collect();
+    let here = targets.iter().position(|&t| Some(t) == Target::host()).unwrap_or(0);
+    (targets, programs.swap_remove(here).1)
+}
+
 fn text(path: &Path, bytes: Vec<u8>) -> Result<String, String> {
-    let source = String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))?;
+    let mut source = String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))?;
+    modules::strip_mark(&mut source);
     modules::bundle(path, source)
 }
 
@@ -315,6 +325,18 @@ fn interpret(module: &ir::Module, args: &[String], dir: &Path) -> Result<i32, St
     }
 }
 
+const SIGPIPE: i32 = 13;
+
+#[cfg(unix)]
+fn broken_pipe(status: std::process::ExitStatus) -> bool {
+    std::os::unix::process::ExitStatusExt::signal(&status) == Some(SIGPIPE)
+}
+
+#[cfg(not(unix))]
+fn broken_pipe(_: std::process::ExitStatus) -> bool {
+    false
+}
+
 /// Builds into a private directory, runs, and cleans up.
 fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -338,6 +360,8 @@ fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String
     let status = result?;
     match status.code() {
         Some(code) => Ok(code),
+        // Stopped because whoever read its output stopped reading (`| head`).
+        None if broken_pipe(status) => Ok(128 + SIGPIPE),
         None => Err("bt: the program crashed".into()),
     }
 }
@@ -420,6 +444,9 @@ fn build(args: &[String]) -> Result<i32, String> {
         let out = out.unwrap_or_else(|| input.with_file_name(python::file_name(&name, target)));
         (out, python_module(&source, &input, target, &name, keep)?)
     } else if polyglot_file {
+        if portable {
+            return Err("--polyglot cannot be combined with --btb".into());
+        }
         let mut programs = Vec::new();
         for t in compile::NATIVE {
             match executable(&source, &input, t, keep) {
@@ -504,7 +531,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 }
                 rest = &rest[1..];
             }
-            let path = rest.first().ok_or("usage: bt check [-O0..-O3] FILE")?;
+            let [path] = rest else { return Err("usage: bt check [-O0..-O3] FILE".into()) };
             let source = read_source(Path::new(path))?;
             build_module(&source, Path::new(path), Target::Vm)?;
             Ok(0)
@@ -517,7 +544,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 _ => return Err(usage.into()),
             };
             let name = Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-            let text = decompile::decompile(&read(Path::new(path))?, &name).map_err(|why| format!("bt: {path}: {why}"))?;
+            let text = decompile::decompile(&program_in(read(Path::new(path))?).1, &name).map_err(|why| format!("bt: {path}: {why}"))?;
             let translation = text.starts_with("// Translated from ") || text.starts_with("// Decompiled from ");
             match out {
                 Some(o) if o == path => return Err("the output would overwrite the input".into()),
@@ -602,8 +629,13 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                     return Ok(2);
                 }
             };
+            let (targets, bytes) = program_in(bytes);
             match inspect::inspect(&bytes) {
                 Ok(report) => {
+                    if !targets.is_empty() {
+                        let names: Vec<&str> = targets.iter().map(|t| t.name()).collect();
+                        println!("one-file script, carrying programs for {}; the first that fits this computer:", names.join(", "));
+                    }
                     print!("{report}");
                     Ok(0)
                 }
@@ -633,6 +665,15 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
 }
 
 fn main() -> ExitCode {
+    // `bt help | head`: the reader has gone. That is not a failure, and not a reason to panic.
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let gone = if cfg!(windows) { "(os error 232)" } else { "(os error 32)" };
+        match info.payload().downcast_ref::<String>() {
+            Some(text) if text.starts_with("failed printing to stdout") && text.ends_with(gone) => std::process::exit(0),
+            _ => usual(info),
+        }
+    }));
     match cli(std::env::args().skip(1).collect()) {
         Ok(code) => ExitCode::from(code as u8),
         Err(message) => {

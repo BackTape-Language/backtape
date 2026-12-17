@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::emit::{bare, peel, F, Loop, Node, Var, INDEXED};
+use crate::expr::c_string;
 use crate::json::Value;
 use crate::types::Ty;
 
@@ -79,16 +80,29 @@ impl Uses {
                 if matches!(written, "FILE *" | "FILE*") {
                     self.files.insert(node.id().to_string());
                 }
-                // `char w[24]` and `char keys[64][24]`, with nothing written in them.
-                if let Some(dims) = written.strip_prefix("char[").and_then(|d| d.strip_suffix(']'))
-                    && node.children().is_empty()
-                {
+                let init = node.children().first().copied();
+                // `char w[24]` and `char keys[64][24]`: strings when something uses them as one.
+                // With text written in them they are strings from the start.
+                if let Some(dims) = written.strip_prefix("char[").and_then(|d| d.strip_suffix(']')) {
                     let sizes: Vec<usize> = dims.split("][").filter_map(|n| n.parse().ok()).collect();
-                    match sizes[..] {
-                        [n] => _ = buffers.insert(node.id().to_string(), (Ty::Str, n)),
-                        [count, n] => _ = buffers.insert(node.id().to_string(), (Ty::Array(Box::new(Ty::Str), count), n)),
-                        _ => {}
+                    let found = match sizes[..] {
+                        [n] => Some((Ty::Str, n)),
+                        [count, n] => Some((Ty::Array(Box::new(Ty::Str), count), n)),
+                        _ => None,
+                    };
+                    if let Some(found) = found {
+                        let rows = sizes.len() == 2;
+                        if init.is_none() {
+                            buffers.insert(node.id().to_string(), found);
+                        } else if init.is_some_and(|i| starts_as_text(i, rows)) {
+                            buffers.insert(node.id().to_string(), found);
+                            used.insert(node.id().to_string());
+                        }
                     }
+                }
+                // `char *name = "tape";`
+                if matches!(written, "char *" | "const char *") && init.is_some_and(|i| peel(i).kind() == "StringLiteral" && starts_as_text(i, false)) {
+                    self.texts.insert(node.id().to_string(), Ty::Str);
                 }
             }
             "DeclRefExpr" => {
@@ -158,6 +172,25 @@ fn is_null(node: &Value) -> bool {
 }
 
 /// A number written out, seen through the casts around it.
+/// Whether an initialiser says the whole of a string: `"..."`, or nothing but zeros. With `rows`,
+/// a list of them.
+fn starts_as_text(init: &Value, rows: bool) -> bool {
+    let init = peel(init);
+    let literal = |i: &Value| c_string(peel(i).get("value").str()).is_some_and(|s| !s.contains('\0'));
+    match init.kind() {
+        "StringLiteral" => !rows && literal(init),
+        "InitListExpr" if rows => elements(init).iter().all(|e| peel(e).kind() == "StringLiteral" && literal(e)),
+        "InitListExpr" => elements(init).iter().all(|e| e.kind() == "ImplicitValueInitExpr" || number(e) == Some(0)),
+        _ => false,
+    }
+}
+
+/// What a braced list writes. A partly written array names its filler first.
+pub fn elements(list: &Value) -> Vec<&Value> {
+    let filled = list.get("array_filler").list();
+    if filled.is_empty() { list.children() } else { filled.iter().skip(1).collect() }
+}
+
 fn number(node: &Value) -> Option<i64> {
     match node.kind() {
         "ParenExpr" | "ImplicitCastExpr" | "ConstantExpr" => number(node.child(0)),

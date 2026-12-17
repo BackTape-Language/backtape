@@ -170,7 +170,7 @@ fn new_mistakes_are_explained() {
         ("a := 1\na, b = 1, 2\n", "'b' does not exist"),
         ("a, a := (1, 2)\n", "'a' already exists"),
         ("a, b := $ (1, 2)\nc := $ a + 1\n", "'a' does not exist"),
-        ("x := (1, 2) == (1, 2)\n", "this operator does not work on (int, int)"),
+        ("x := [fn() -> int { 1 }] == []\n", "this operator does not work on [fn() -> int]"),
         ("print! \"{1.5:.}\"\n", "after ':' write the number of decimals"),
         ("print! \"{\"a\":.2}\"\n", "only numbers have decimals"),
         ("for c in 5 { }\n", "can only loop over"),
@@ -869,4 +869,134 @@ fn o3_unrolled_loops_stop_where_the_loop_would() {
     assert!(stopped.contains(":3: integer overflow"), "{stopped}");
     // The loop really was rewritten.
     assert_ne!(btb_at(&dir, programs[2], "-O2"), btb_at(&dir, programs[2], "-O3"));
+}
+
+// ---- found by the 2.0 playtest ----------------------------------------------------------------
+
+/// Writes `source` and asks `bt` about it.
+fn bt_on(dir: &Path, source: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    std::fs::write(dir.join("t.bt"), source).unwrap();
+    let out = run(dir, BT, args);
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+#[test]
+fn deep_nesting_is_an_error_not_a_crash() {
+    let dir = scratch("nest");
+    let deep = [
+        format!("x: {}int{} := []\n", "[".repeat(100_000), "]".repeat(100_000)),
+        format!("x := {}true\n", "not ".repeat(100_000)),
+        format!("x: {{int: {}int{}}} := {{}}\n", "{int: ".repeat(100_000), "}".repeat(100_000)),
+    ];
+    for source in deep {
+        let (code, _, err) = bt_on(&dir, &source, &["check", "t.bt"]);
+        assert_eq!(code, Some(1), "{err}");
+        assert!(err.contains("nested too deeply"), "{err}");
+    }
+}
+
+#[test]
+fn a_byte_order_mark_is_ignored() {
+    let dir = scratch("bom");
+    std::fs::write(dir.join("m.bt"), "\u{feff}fn one() -> int { 1 }\n").unwrap();
+    let (code, out, err) = bt_on(&dir, "\u{feff}import \"m\"\nprint! m.one()\n", &["run", "t.bt"]);
+    assert_eq!((code, out.as_str()), (Some(0), "1\n"), "{err}");
+}
+
+#[test]
+fn a_name_is_not_bound_twice_at_once() {
+    let dir = scratch("dups");
+    for source in [
+        "fn f(a: int, a: int) -> int { a }\nprint! f(1, 2)\n",
+        "f := fn(a: int, a: int) -> int { a }\nprint! f(1, 2)\n",
+        "enum E { P(int, int) }\nmatch E.P(1, 2) { P(x, x) => print! x }\n",
+    ] {
+        let (code, _, err) = bt_on(&dir, source, &["check", "t.bt"]);
+        assert_eq!(code, Some(1), "{source}");
+        assert!(err.contains("twice"), "{err}");
+    }
+}
+
+#[test]
+fn nan_does_not_unsort_the_other_floats() {
+    let dir = scratch("nan");
+    let source = "xs := [2.0, 0.0 / 0.0, 1.0, -1.0, 0.0, 0.0 / 0.0, -3.0]\nsort(xs)\nprint! xs\n";
+    let (_, out, err) = bt_on(&dir, source, &["run", "t.bt"]);
+    assert_eq!(out, "[-3.0, -1.0, 0.0, 1.0, 2.0, nan, nan]\n", "{err}");
+}
+
+#[test]
+fn values_compare_by_what_they_hold() {
+    let dir = scratch("equal");
+    let source = r#"
+type P { n: int, tags: [str], at: (float, bool) }
+enum T { L, N(T, int, T) }
+a := P { n: 1, tags: ["x"], at: (1.5, true) }
+b := P { n: 1, tags: ["x"], at: (1.5, true) }
+print! a == b, a != b
+b.tags.push("y")
+print! a == b, a != b
+print! [1, 2] == [1, 2], [1, 2] == [1], [[true]] == [[true]], [true] == [false]
+print! (1, "a") == (1, "a"), (1, "a") == (1, "b")
+print!({"k": 1, "j": 2} == {"j": 2, "k": 1}, {"k": 1} == {"k": 2}, {1: "a"} == {2: "a"})
+x := T.N(T.L, 3, T.L)
+print! x == T.N(T.L, 3, T.L), x == T.N(T.L, 4, T.L), x != T.L, x == x
+e: [int] := []
+print! e == [], [0.0 / 0.0] == [0.0 / 0.0]
+opts: [int?] := [1, none]
+same: [int?] := [1, none]
+print! opts == same
+"#;
+    let want = "true false\nfalse true\ntrue false true false\ntrue false\ntrue false false\ntrue false true true\ntrue false\ntrue\n";
+    for args in [&["run", "t.bt"][..], &["run", "--interpret", "t.bt"]] {
+        let (_, out, err) = bt_on(&dir, source, args);
+        assert_eq!(out, want, "{err}");
+    }
+    let (code, _, err) = bt_on(&dir, "fs := [fn() -> int { 1 }]\nprint! fs == fs\n", &["check", "t.bt"]);
+    assert_eq!(code, Some(1), "{err}");
+}
+
+#[test]
+fn a_closed_pipe_ends_quietly() {
+    use std::process::Stdio;
+    let dir = scratch("pipe");
+    std::fs::write(dir.join("t.bt"), "for i in 0..200000 { print! i }\n").unwrap();
+    for args in [&["help"][..], &["run", "t.bt"], &["run", "--interpret", "t.bt"]] {
+        let mut child = Command::new(BT).args(args).current_dir(&dir).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("panicked") && !err.contains("crashed"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn input_is_never_dropped_in_silence() {
+    let dir = scratch("extra");
+    for args in [&["check", "t.bt", "other.bt"][..], &["build", "t.bt", "--btb", "--polyglot"]] {
+        let (code, _, err) = bt_on(&dir, "print! 1\n", args);
+        assert_eq!(code, Some(1), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn a_library_cannot_take_a_name_from_the_c_headers() {
+    let dir = scratch("cnames");
+    for name in ["div", "abs", "labs", "sin", "strlen", "printf", "getline"] {
+        let (code, _, err) = bt_on(&dir, &format!("export fn {name}(x: int) -> int {{ x }}\n"), &["build", "t.bt", "--lib"]);
+        assert_eq!(code, Some(1), "{name}");
+        assert!(err.contains("C library"), "{err}");
+    }
+}
+
+#[test]
+fn a_one_file_script_can_be_read_back() {
+    let dir = scratch("polyback");
+    let source = "print! \"hello from one file\"\n";
+    let (code, _, err) = bt_on(&dir, source, &["build", "t.bt", "--polyglot", "-o", "p.cmd"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(ok(run(&dir, BT, &["decompile", "p.cmd"])), source);
+    let report = ok(run(&dir, BT, &["inspect", "p.cmd"]));
+    assert!(report.contains("one-file script") && report.contains("linux-x64") && report.contains("windows-x64"), "{report}");
 }

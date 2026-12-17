@@ -50,6 +50,12 @@ struct Var {
     shared: bool,
 }
 
+/// The first name given twice. `_` is a name nobody reads, so it may repeat.
+fn twice<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut seen = HashSet::new();
+    names.filter(|n| *n != "_").find(|n| !seen.insert(*n))
+}
+
 struct Checker<'a> {
     types: Types,
     sigs: HashMap<String, Sig>,
@@ -66,6 +72,8 @@ struct Checker<'a> {
     /// May call `!` functions.
     effects: bool,
     prelude: bool,
+    /// Inside runtime code, which never means a function of the program's.
+    runtime: bool,
     loops: u32,
     /// The closures being checked, innermost last: the scope index their own variables start
     /// at, and the outer variables they use.
@@ -448,6 +456,9 @@ pub fn check(prog: &mut Program) -> R<Checked> {
 
     let mut sigs = HashMap::new();
     for f in &prog.funcs {
+        if let Some(name) = twice(f.params.iter().map(|p| p.0.as_str())) {
+            return err_at(f.line, format!("'{name}' is a parameter of '{}' twice", f.name.trim_end_matches('!')));
+        }
         let none = HashMap::new();
         let params = f.params.iter().map(|(_, t)| types.resolve(t, &none)).collect::<R<Vec<_>>>()?;
         let ret = match &f.ret {
@@ -480,6 +491,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         loops: 0,
         lambdas: Vec::new(),
         module: String::new(),
+        runtime: false,
         each_floor: 0,
         comptime: false,
         comptime_floor: 0,
@@ -519,6 +531,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
 
     ck.ret = Ty::Unit;
     ck.prelude = false;
+    ck.runtime = false;
     ck.effects = true;
     ck.globals.clear();
     ck.scopes = vec![Vec::new()];
@@ -654,6 +667,7 @@ impl Checker<'_> {
         let (params, ret) = (sig.params.clone(), sig.ret.clone());
         self.ret = ret.clone();
         self.prelude = f.prelude;
+        self.runtime = f.runtime();
         self.module = f.module.clone();
         self.effects = f.prelude || f.name.split('<').next().unwrap_or_default().ends_with('!');
         self.scopes = vec![Vec::new()];
@@ -1227,6 +1241,9 @@ impl Checker<'_> {
                 let s = if holds.len() == 1 { "" } else { "s" };
                 return fail(case.line, 1, format!("'{}' holds {} value{s}, not {}", case.name, holds.len(), binds.len()));
             }
+            if let Some(name) = twice(binds.iter().map(String::as_str)) {
+                return fail(case.line, 1, format!("'{name}' is bound twice in '{}'", case.name));
+            }
             case.tag = tag;
             case.binds = binds.clone();
             let vars = binds.iter().zip(holds).map(|(n, t)| Var { name: n.clone(), ty: t.clone(), constant: false, shared: false });
@@ -1377,7 +1394,7 @@ impl Checker<'_> {
                     ));
                 }
                 let ok = match op {
-                    BinOp::Eq | BinOp::Ne => matches!(ta, Ty::Int | Ty::Float | Ty::Bool | Ty::Str),
+                    BinOp::Eq | BinOp::Ne => self.comparable(&ta, &mut HashSet::new()),
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => matches!(ta, Ty::Int | Ty::Float | Ty::Str),
                     BinOp::Add => matches!(ta, Ty::Int | Ty::Float | Ty::Str | Ty::List(_)),
                     BinOp::Sub | BinOp::Mul | BinOp::Div => matches!(ta, Ty::Int | Ty::Float),
@@ -1596,6 +1613,9 @@ impl Checker<'_> {
                 return self.expr_kind(e, want);
             }
             ExprKind::Lambda { params, ret, body, captures } => {
+                if let Some(name) = twice(params.iter().map(|p| p.0.as_str())) {
+                    return fail(format!("'{name}' is a parameter twice"));
+                }
                 let params_ty = params.iter().map(|p| self.types.resolve(&p.1, &self.bindings)).collect::<R<Vec<_>>>()?;
                 let ret_ty = match ret {
                     Some(r) => self.types.resolve(r, &self.bindings)?,
@@ -1725,7 +1745,28 @@ impl Checker<'_> {
 
     /// A module's own functions were given their full names; a bare one in it is the main file's.
     fn visible(&self, name: &str) -> bool {
-        self.module.is_empty() || name.contains('.') || name.starts_with("__")
+        if name.starts_with("__") {
+            return true;
+        }
+        !self.runtime && (self.module.is_empty() || name.contains('.'))
+    }
+
+    /// Whether `==` can look through a value of this type. Functions and files have nothing to
+    /// compare. `seen` stops at a type that holds itself.
+    fn comparable(&self, ty: &Ty, seen: &mut HashSet<usize>) -> bool {
+        match ty {
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Never => true,
+            Ty::List(item) => self.comparable(item, seen),
+            Ty::Map(_, value) => self.comparable(value, seen),
+            Ty::Rec(i) => {
+                if !seen.insert(*i) {
+                    return true;
+                }
+                let rec = &self.types.records[*i];
+                rec.fields.iter().map(|f| &f.1).chain(rec.variants.iter().flat_map(|v| v.1.iter())).all(|t| self.comparable(t, seen))
+            }
+            _ => false,
+        }
     }
 
     /// `!` functions only from `!` functions and the top level.

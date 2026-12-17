@@ -16,6 +16,18 @@ const C_WORDS: &[&str] = &[
     "virtual", "void", "volatile", "while",
 ];
 
+/// Functions that `<stdlib.h>`, `<stdio.h>`, `<string.h>` and `<math.h>` declare.
+const C_LIBRARY: &str = "abort abs aligned_alloc atexit atof atoi atol atoll bsearch calloc div exit free getenv labs ldiv
+    llabs lldiv malloc mblen mbstowcs mbtowc qsort rand random realloc srand strtod strtof strtol strtold strtoll strtoul
+    strtoull system wcstombs wctomb quick_exit at_quick_exit clearerr fclose feof ferror fflush fgetc fgetpos fgets fopen
+    fprintf fputc fputs fread freopen fscanf fseek fsetpos ftell fwrite getc getchar getdelim getline gets perror popen
+    pclose printf putc putchar puts remove rename rewind scanf setbuf setvbuf snprintf sprintf sscanf tmpfile tmpnam
+    ungetc vfprintf vprintf vsnprintf vsprintf memchr memcmp memcpy memmove memset strcat strchr strcmp strcoll strcpy
+    strcspn strdup strerror strlen strncat strncmp strncpy strndup strnlen strpbrk strrchr strspn strstr strtok strxfrm
+    acos acosh asin asinh atan atan2 atanh cbrt ceil copysign cos cosh erf erfc exp exp2 expm1 fabs fdim floor fma fmax
+    fmin fmod frexp hypot ilogb ldexp lgamma llrint llround log log10 log1p log2 logb lrint lround modf nan nearbyint
+    nextafter pow remainder remquo rint round scalbn sin sinh sqrt tan tanh tgamma trunc";
+
 /// The most C values one function takes.
 const MOST: usize = 32;
 
@@ -134,6 +146,10 @@ pub fn exports(name: &str, prog: &Program, checked: &Checked, alloc: bool) -> Re
         }
         // A Linux process has one list of names, so the library's own calls would land here.
         if runtime.contains_key(&symbol) || runtime.contains_key(&format!("_{symbol}")) {
+            return fail(format!("'{symbol}' is a name the C library already uses, so call it something else"));
+        }
+        // A caller that includes the usual headers would not compile.
+        if C_LIBRARY.split_whitespace().any(|n| n == symbol) {
             return fail(format!("'{symbol}' is a name the C library already uses, so call it something else"));
         }
         if !taken.insert(symbol.clone()) {
