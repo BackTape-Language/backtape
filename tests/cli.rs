@@ -318,6 +318,38 @@ fn one_script_runs_here() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Also what proves the PowerShell line: nothing else runs the script through cmd.
+#[cfg(windows)]
+#[test]
+fn one_script_unpacks_whole_on_windows() {
+    let dir = scratch("script-windows");
+    ok(run(&dir, BT, &["build", &source("hello.bt"), "--polyglot", "-o", "hello.cmd"]));
+    let out = Command::new("cmd").args(["/c", "hello.cmd"]).current_dir(&dir).env("LOCALAPPDATA", &dir).output().unwrap();
+    assert_eq!(ok(out).replace("\r\n", "\n"), "hello from one file\n");
+    let made = std::fs::read_dir(dir.join("backtape")).unwrap().next().unwrap().unwrap().path();
+    let names: Vec<_> = std::fs::read_dir(made).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(names.len() == 1 && names[0].ends_with(".exe"), "{names:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Ctrl+C stops `bt` before it can remove its folder, so a later run does.
+#[test]
+fn run_clears_away_old_folders_and_nothing_else() {
+    let dir = scratch("leftover");
+    let tmp = dir.join("tmp");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let (old, fresh, other) = (tmp.join("bt-1-1000"), tmp.join(format!("bt-1-{now}")), tmp.join("bt-add-1-1000"));
+    for folder in [&old, &fresh, &other] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("p"), "x").unwrap();
+    }
+    let mut command = Command::new(BT);
+    command.args(["run", &source("hello.bt")]).current_dir(&dir).env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
+    assert_eq!(ok(command.output().unwrap()), "hello from one file\n");
+    assert!(!old.exists() && fresh.exists() && other.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What other compilers build runs as it did, or stops and says why; it never differs.
 #[cfg(target_os = "macos")]
 #[test]

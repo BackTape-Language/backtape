@@ -543,7 +543,7 @@ $ bt inspect hello
 kind: program
 target: macos-arm64
 built from: hello.bt
-built by: bt 2.0.0
+built by: bt 2.0.1
 optimisation: -O2
 source: mirrored, 31 bytes inside
 note: the marker is a label; use 'bt verify' to check it

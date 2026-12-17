@@ -34,7 +34,7 @@ pub fn script(programs: &[(Target, Vec<u8>)]) -> String {
         "reg query \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\" /v PROCESSOR_ARCHITECTURE | findstr ARM64 >nul && findstr /b /c:\"#<windows-arm64>\" \"%~f0\" >nul && set \"BT_T=windows-arm64\"",
         "if not exist \"%BT_DIR%\\%BT_T%.exe\" (",
         "  mkdir \"%BT_DIR%\" 2>nul",
-        "  powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t = [IO.File]::ReadAllText($env:BT_SELF); $m = [regex]::Match($t, '(?s)\\n#<' + $env:BT_T + '>\\r?\\n(.*?)#</' + $env:BT_T + '>'); if (-not $m.Success) { exit 1 }; [IO.File]::WriteAllBytes($env:BT_DIR + '\\' + $env:BT_T + '.exe', [Convert]::FromBase64String(($m.Groups[1].Value -replace '[#\\s]', '')))\"",
+        "  powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t = [IO.File]::ReadAllText($env:BT_SELF); $m = [regex]::Match($t, '(?s)\\n#<' + $env:BT_T + '>\\r?\\n(.*?)#</' + $env:BT_T + '>'); if (-not $m.Success) { exit 1 }; $f = $env:BT_DIR + '\\' + $env:BT_T + '.exe'; $p = $f + '.' + $PID; [IO.File]::WriteAllBytes($p, [Convert]::FromBase64String(($m.Groups[1].Value -replace '[#\\s]', ''))); Move-Item -Force -LiteralPath $p -Destination $f\"",
         ")",
         "if not exist \"%BT_DIR%\\%BT_T%.exe\" (echo this file carries no Windows program 1>&2 & exit /b 1)",
         "\"%BT_DIR%\\%BT_T%.exe\" %*",
@@ -125,5 +125,11 @@ mod tests {
             assert_eq!(super::base64(plain.as_bytes()), coded);
             assert_eq!(super::unbase64(coded).unwrap(), plain.as_bytes());
         }
+    }
+
+    #[test]
+    fn windows_writes_beside_the_program_and_then_renames() {
+        let text = super::script(&[]);
+        assert!(text.contains("WriteAllBytes($p,") && text.contains("Move-Item -Force -LiteralPath $p"), "{text}");
     }
 }

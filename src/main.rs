@@ -340,10 +340,27 @@ fn broken_pipe(_: std::process::ExitStatus) -> bool {
     false
 }
 
+/// Ctrl+C stops `bt` along with the program, before it can clean up, so a later run does. Not at
+/// once: the hour keeps clear of folders whose program is running or starting (macOS kills one whose
+/// file goes while it starts). The name carries the time it was made.
+fn sweep(temp: &Path, now: u128) {
+    const HOUR: u128 = 3_600_000_000_000;
+    let number = |s: &str| s.parse::<u128>().ok();
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let made = name.to_str().and_then(|n| n.strip_prefix("bt-")?.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
+        if made.is_some_and(|at| now.saturating_sub(at) > HOUR) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Builds into a private directory, runs, and cleans up.
 fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("bt-{}-{stamp}", std::process::id()));
+    let temp = std::env::temp_dir();
+    sweep(&temp, stamp);
+    let dir = temp.join(format!("bt-{}-{stamp}", std::process::id()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
