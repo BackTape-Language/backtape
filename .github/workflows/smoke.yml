@@ -88,6 +88,10 @@ jobs:
           pip install backtape
           bt feature add rust
           bt feature add cpp
+          bt feature add windows-arm64
+          printf 'print! 1\n' > one.bt
+          bt build one.bt --target windows-arm64 -o one.exe
+          bt inspect one.exe | grep -q windows-arm64
           bt add levenshtein
           printf 'import "levenshtein"\nprint! levenshtein.levenshtein("kitten", "sitting")\n' > k.bt
           [ "$(bt run k.bt | tr -d '\r')" = 3 ]

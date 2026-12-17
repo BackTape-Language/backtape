@@ -46,6 +46,17 @@ jobs:
       - run: cargo build --release --target ${{ matrix.target }}
         env:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+      # A second bt with Windows on arm64 switched on, installed by `bt feature add windows-arm64`.
+      # A bt that runs on Windows on arm64 has it already.
+      - name: Build the windows-arm64 feature
+        if: matrix.name != 'bt-windows-arm64'
+        shell: bash
+        run: |
+          cargo build --release --target ${{ matrix.target }} --features windows-arm64 --bin bt --target-dir target/arm
+          built=target/arm/${{ matrix.target }}/release
+          cp "$built/bt${{ runner.os == 'Windows' && '.exe' || '' }}" "target/bt-feature-windows-arm64${{ runner.os == 'Windows' && '.exe' || '' }}"
+        env:
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
       - name: Package (Unix)
         if: runner.os != 'Windows'
         run: |
@@ -53,6 +64,7 @@ jobs:
           for f in rust cpp; do
             tar -czf bt-feature-$f-${NAME#bt-}.tar.gz -C target/${{ matrix.target }}/release bt-feature-$f
           done
+          tar -czf bt-feature-windows-arm64-${NAME#bt-}.tar.gz -C target bt-feature-windows-arm64
         env:
           NAME: ${{ matrix.name }}
       - name: Package (Windows)
@@ -63,6 +75,9 @@ jobs:
           $suffix = "${{ matrix.name }}".Substring(3)
           foreach ($f in "rust", "cpp") {
             Compress-Archive -Path "target/${{ matrix.target }}/release/bt-feature-$f.exe" -DestinationPath "bt-feature-$f-$suffix.zip"
+          }
+          if (Test-Path target/bt-feature-windows-arm64.exe) {
+            Compress-Archive -Path target/bt-feature-windows-arm64.exe -DestinationPath "bt-feature-windows-arm64-$suffix.zip"
           }
       - uses: actions/upload-artifact@v4
         with:

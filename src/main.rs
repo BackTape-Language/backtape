@@ -114,7 +114,7 @@ const HELP: &str = "BackTape
   bt run FILE [ARGS...]      run a .bt or .btb file (FILE alone works too)
   bt build FILE [options]    compile to a program for this computer
       -o NAME                where to write it
-      --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, windows-arm64, wasm
+      --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, wasm, and windows-arm64 once added
       --btb                  write portable BackTape Binary instead (also: -o NAME.btb)
       --polyglot             one script that runs on macOS, Linux and Windows
       --strip                leave the source out of the output
@@ -203,6 +203,7 @@ fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// A Python extension module for `target`. `keep_source` tucks the source inside.
 fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_source: bool) -> Result<Vec<u8>, String> {
+    allowed(target)?;
     if target == Target::Wasm {
         return Err("Python modules are not built for wasm".into());
     }
@@ -222,6 +223,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
 
 /// A C library for `target` and its header. `mirror` tucks the source inside.
 fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, mirror: bool) -> Result<(Vec<u8>, String), String> {
+    allowed(target)?;
     let (mut module, header, signatures) = compile::compile_clib(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
     module.data.extend(btb::embed(mirror.then_some(source), opt::level(), &base_name(path)));
@@ -290,6 +292,7 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
 
 /// A native program. `keep_source` tucks the source inside, for exact decompilation.
 fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> Result<Vec<u8>, String> {
+    allowed(target)?;
     let mut module = build_module(source, path, target)?;
     module.data.extend(btb::embed(keep_source.then_some(source), opt::level(), &base_name(path)));
     if target == Target::Wasm {
@@ -448,7 +451,7 @@ fn build(args: &[String]) -> Result<i32, String> {
             return Err("--polyglot cannot be combined with --btb".into());
         }
         let mut programs = Vec::new();
-        for t in compile::NATIVE {
+        for t in compile::NATIVE.into_iter().filter(|&t| allowed(t).is_ok()) {
             match executable(&source, &input, t, keep) {
                 Ok(p) => programs.push((t, p)),
                 Err(why) if t == Target::host().unwrap_or(t) => return Err(why),
@@ -494,12 +497,42 @@ fn shader(path: &str) -> Result<i32, String> {
     Ok(0)
 }
 
+/// The name of the copy of `bt` that `bt feature add windows-arm64` installs.
+const ARM_COPY: &str = "bt-feature-windows-arm64";
+
+fn is_arm_copy() -> bool {
+    std::env::current_exe().is_ok_and(|p| p.file_stem().is_some_and(|s| s == ARM_COPY))
+}
+
+/// Whether a command may have to build for Windows on arm64.
+fn wants_windows_arm(command: &str, rest: &[String]) -> bool {
+    let built_for_it = |path: &String| std::fs::read(path).is_ok_and(|b| inspect::detect(&b).is_some_and(|k| k.target == Target::WindowsArm));
+    matches!(command, "build" | "verify" | "same")
+        && rest.iter().any(|a| a == feature::WINDOWS_ARM || a == "--polyglot" || command != "build" && built_for_it(a))
+}
+
+/// Refuses a target this `bt` has not been given.
+fn allowed(target: Target) -> Result<(), String> {
+    if target == Target::WindowsArm && !feature::windows_arm_built_in() {
+        return Err("windows-arm64 has to be added first: run `bt feature add windows-arm64`".into());
+    }
+    Ok(())
+}
+
 fn cli(args: Vec<String>) -> Result<i32, String> {
     let Some(command) = args.first() else {
         print!("{HELP}");
         return Ok(0);
     };
     let rest = &args[1..];
+    if !feature::windows_arm_built_in()
+        && !is_arm_copy()
+        && wants_windows_arm(command, rest)
+        && let Some(copy) = feature::installed(feature::WINDOWS_ARM)?
+    {
+        let status = std::process::Command::new(&copy).args(&args).status().map_err(|e| format!("cannot run {}: {e}", copy.display()))?;
+        return Ok(status.code().unwrap_or(1));
+    }
     match command.as_str() {
         "run" => {
             let mut interpreted = false;
@@ -656,7 +689,8 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
             Ok(0)
         }
         "version" | "--version" | "-V" => {
-            println!("bt {}", env!("CARGO_PKG_VERSION"));
+            // The copy says what it is: `bt feature add` checks.
+            println!("{} {}", if is_arm_copy() { ARM_COPY } else { "bt" }, env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
         file if Path::new(file).is_file() => run(file, rest, false),

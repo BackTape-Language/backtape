@@ -71,6 +71,19 @@ Anything else with Rust (Raspberry Pi and friends):
 cargo install backtape --locked
 ```
 
+### Building for Windows on ARM64
+
+`bt` on an ARM64 Windows machine builds for it out of the box. Everywhere else, add the target first:
+
+```sh
+bt feature add windows-arm64
+bt build hello.bt --target windows-arm64 -o hello.exe
+```
+
+Without it, `bt` refuses the target and `--polyglot` leaves it out. A `windows-x64` program still
+runs on Windows 11 on ARM, through Windows' own x64 emulation. Building `bt` yourself:
+`cargo install backtape --features windows-arm64`.
+
 ## Versions and release channels
 
 A version is `2.Y.Z`. The `2` is permanent, as Rust's `1` is. `Y` goes up by one with each monthly
@@ -476,7 +489,7 @@ the file.
 bt run FILE [ARGS...]      run a .bt or .btb file (--interpret skips compiling; -O0..-O3 as for build)
 bt build FILE [options]    compile (-O0 to -O3 sets the optimisation; see below)
     -o NAME                where to write it
-    --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, windows-arm64, wasm
+    --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, wasm; windows-arm64 once added
     --btb                  portable BackTape Binary, runs anywhere bt does
     --polyglot             one script that runs on macOS, Linux and Windows
     --strip                leave the source out
@@ -494,7 +507,7 @@ bt decompile PROGRAM       turn an executable, .btb or bt library into BackTape 
 bt shader FILE             print the WGSL for each 'gpu each' loop, or why it stays on the CPU
 bt add NAME[@VERSION]      add a crates.io crate, translated (also: bt remove NAME, bt update)
 bt translate PATH...       Rust, C or C++ into BackTape (-o DIR; -I, -D for C; --exe)
-bt feature add NAME        install the rust or cpp translator (also: remove, list, path)
+bt feature add NAME        install rust, cpp or windows-arm64 (also: remove, list, path)
 ```
 
 ## Decompiling, honestly

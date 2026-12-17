@@ -30,7 +30,7 @@ pub fn script(programs: &[(Target, Vec<u8>)]) -> String {
         &format!("set \"BT_DIR=%LOCALAPPDATA%\\backtape\\{id}\""),
         "set \"BT_SELF=%~f0\"",
         "set \"BT_T=windows-x64\"",
-        "if /i \"%PROCESSOR_ARCHITECTURE%\"==\"ARM64\" set \"BT_T=windows-arm64\"",
+        "if /i \"%PROCESSOR_ARCHITECTURE%\"==\"ARM64\" findstr /b /c:\"#<windows-arm64>\" \"%~f0\" >nul && set \"BT_T=windows-arm64\"",
         "if not exist \"%BT_DIR%\\%BT_T%.exe\" (",
         "  mkdir \"%BT_DIR%\" 2>nul",
         "  powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t = [IO.File]::ReadAllText($env:BT_SELF); $m = [regex]::Match($t, '(?s)\\n#<' + $env:BT_T + '>\\r?\\n(.*?)#</' + $env:BT_T + '>'); if (-not $m.Success) { exit 1 }; [IO.File]::WriteAllBytes($env:BT_DIR + '\\' + $env:BT_T + '.exe', [Convert]::FromBase64String(($m.Groups[1].Value -replace '[#\\s]', '')))\"",

@@ -53,6 +53,10 @@ jobs:
           BT_REQUIRE_NODE: "1"
           BT_REQUIRE_RUSTC: "1"
           BT_REQUIRE_CLANG: "1"
+      # Off by default, so the tests above never cross-build for it.
+      - name: With the windows-arm64 feature
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --release --no-fail-fast --features windows-arm64 --test cli --test library
       - name: Random programs, interpreter against compiled and translated
         shell: bash
         run: |

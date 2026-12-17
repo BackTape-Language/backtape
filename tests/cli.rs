@@ -66,7 +66,7 @@ fn every_route_prints_the_same() {
 fn every_target_builds_and_translates() {
     let dir = scratch("targets");
     let file = source("stress.bt");
-    for target in ["macos-arm64", "macos-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"] {
+    for target in ["macos-arm64", "macos-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"].into_iter().filter(|t| *t != "windows-arm64" || cfg!(any(feature = "windows-arm64", all(windows, target_arch = "aarch64")))) {
         ok(run(&dir, BT, &["build", &file, "--target", target, "--strip", "-o", target]));
         ok(run(&dir, BT, &["decompile", target, "-o", "back.bt"]));
         ok(run(&dir, BT, &["build", "back.bt", "--target", target, "-o", "again"]));
@@ -1017,5 +1017,32 @@ fn a_frame_larger_than_a_page_runs() {
     source += "print! total\n";
     std::fs::write(dir.join("t.bt"), source).unwrap();
     assert_eq!(ok(run(&dir, BT, &["run", "t.bt"])), "719400\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(not(any(feature = "windows-arm64", all(windows, target_arch = "aarch64"))))]
+#[test]
+fn windows_arm64_has_to_be_added() {
+    let dir = scratch("arm-added");
+    std::fs::write(dir.join("t.bt"), "print! 1\n").unwrap();
+    let bt = |args: &[&str]| std::process::Command::new(BT).args(args).current_dir(&dir).env("BT_HOME", dir.join("home")).env_remove("CARGO_HOME").output().unwrap();
+    let refused = bt(&["build", "t.bt", "--target", "windows-arm64"]);
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("bt feature add windows-arm64"), "{refused:?}");
+    ok(bt(&["build", "t.bt", "--polyglot", "-o", "p.cmd"]));
+    let script = std::fs::read_to_string(dir.join("p.cmd")).unwrap();
+    assert!(script.contains("#<windows-x64>") && !script.contains("\n#<windows-arm64>\n"));
+
+    // Once added, the build is handed to the copy that was installed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = dir.join("home/features").join(env!("CARGO_PKG_VERSION")).join("windows-arm64");
+        std::fs::create_dir_all(&folder).unwrap();
+        let copy = folder.join("bt-feature-windows-arm64");
+        std::fs::write(&copy, "#!/bin/sh\necho \"added: $*\"\n").unwrap();
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(ok(bt(&["build", "t.bt", "--target", "windows-arm64"])), "added: build t.bt --target windows-arm64\n");
+        assert_eq!(ok(bt(&["run", "t.bt"])), "1\n", "other commands stay here");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

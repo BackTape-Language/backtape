@@ -8,10 +8,12 @@ The first release with the new versioning (`2.Y.Z`) and three release channels.
 
 ### Added
 
-- **Windows on ARM64.** `--target windows-arm64` makes programs, C libraries, Python modules and the
-  one-file script's fifth and sixth programs, and `bt decompile` reads them. Releases, the installer,
-  Scoop and the wheels carry it. *Why:* these machines were running the x64 build under emulation, and
-  could not build or load anything native.
+- **Windows on ARM64.** `--target windows-arm64` makes programs, C libraries, Python modules and a
+  program in the one-file script, and `bt decompile` reads them. It is an optional target: add it with
+  `bt feature add windows-arm64`. A `bt` that runs on Windows on ARM64 has it built in, and releases,
+  the installer, Scoop and the wheels carry that `bt`. *Why:* these machines were running the x64
+  build under emulation, and could not build or load anything native; most other people do not need
+  the target.
 - **`==` and `!=` on lists, maps, records, tuples and enums.** *Why:* they were refused, and writing the
   loop by hand for every type is the kind of hole BackTape is meant to close.
 - **`bt decompile` and `bt inspect` read a `--polyglot` script.** *Why:* it was the one thing `bt`
