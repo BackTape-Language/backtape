@@ -16,6 +16,7 @@ mac_x64=$(sum bt-macos-x64.tar.gz)
 linux_arm=$(sum bt-linux-arm64.tar.gz)
 linux_x64=$(sum bt-linux-x64.tar.gz)
 windows=$(sum bt-windows-x64.zip)
+windows_arm=$(sum bt-windows-arm64.zip)
 
 mkdir -p "$out"
 cat > "$out/backtape.rb" <<EOF
@@ -68,6 +69,10 @@ cat > "$out/backtape.json" <<EOF
         "64bit": {
             "url": "$url/bt-windows-x64.zip",
             "hash": "$windows"
+        },
+        "arm64": {
+            "url": "$url/bt-windows-arm64.zip",
+            "hash": "$windows_arm"
         }
     },
     "bin": "bt.exe",
@@ -76,6 +81,9 @@ cat > "$out/backtape.json" <<EOF
         "architecture": {
             "64bit": {
                 "url": "https://github.com/$repo/releases/download/v\$version/bt-windows-x64.zip"
+            },
+            "arm64": {
+                "url": "https://github.com/$repo/releases/download/v\$version/bt-windows-arm64.zip"
             }
         },
         "hash": {

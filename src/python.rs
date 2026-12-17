@@ -47,7 +47,7 @@ pub fn module_name(input: &Path) -> Result<String, String> {
 }
 
 pub fn file_name(name: &str, target: Target) -> String {
-    if target == Target::WindowsX64 { format!("{name}.pyd") } else { format!("{name}.abi3.so") }
+    if target.windows() { format!("{name}.pyd") } else { format!("{name}.abi3.so") }
 }
 
 /// Types that cross into Python: text, numbers, flags, and flat lists of those.

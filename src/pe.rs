@@ -88,21 +88,21 @@ fn imports(module: &Module, rva: u32, base: u64) -> (Vec<u8>, Vec<u64>, (u32, u3
     (out, slots, (rva, table), (rva + directory_at, directory))
 }
 
-pub fn write(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout)) -> Vec<u8> {
-    image(code, module, fixup, None)
+pub fn write(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layout)) -> Vec<u8> {
+    image(code, module, arm, fixup, None)
 }
 
 /// A DLL Python can load as an extension module. It exports `PyInit_<name>`, imports what it
 /// needs from `python3.dll`, and carries an empty relocation table: that is what lets Windows
 /// put it anywhere, as it must when two modules (or anything else) want the same address.
-pub fn write_library(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout)) -> Vec<u8> {
+pub fn write_library(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layout)) -> Vec<u8> {
     let name = module.exports.first().map_or("", |e| e.0.trim_start_matches("PyInit_"));
-    image(code, module, fixup, Some(&format!("{name}.pyd")))
+    image(code, module, arm, fixup, Some(&format!("{name}.pyd")))
 }
 
 /// A DLL a C program can call, installed as `file`.
-pub fn write_dll(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), file: &str) -> Vec<u8> {
-    image(code, module, fixup, Some(file))
+pub fn write_dll(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layout), file: &str) -> Vec<u8> {
+    image(code, module, arm, fixup, Some(file))
 }
 
 /// The export directory, placed at `rva`. Windows searches the names by halving, so they are in
@@ -139,8 +139,11 @@ fn exports(functions: &[(String, u32)], file: &str, rva: u32) -> Vec<u8> {
     out
 }
 
-fn image(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), dll_name: Option<&str>) -> Vec<u8> {
+fn image(code: &mut Code, module: &Module, arm: bool, fixup: fn(&mut Code, &Layout), dll_name: Option<&str>) -> Vec<u8> {
     let library = dll_name.is_some();
+    // Windows on arm64 refuses an image it cannot move, so programs carry the table too. The code
+    // finds everything relative to itself: the table has nothing to fix.
+    let movable = library || arm;
     let base = if library { LIBRARY_BASE } else { BASE };
     let headers = FILE * 2; // enough for four section headers
     let text_rva = SECTION;
@@ -160,7 +163,7 @@ fn image(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), dll_na
     let rdata_len = if library { exports_rva - rdata_rva + exported.len() as u32 } else { data_len + table.len() as u32 };
     let bss_rva = (rdata_rva + rdata_len.max(1)).next_multiple_of(SECTION);
     let reloc_rva = (bss_rva + module.bss).next_multiple_of(SECTION);
-    let image_size = if library { reloc_rva + SECTION } else { (bss_rva + module.bss).next_multiple_of(SECTION) };
+    let image_size = if movable { reloc_rva + SECTION } else { (bss_rva + module.bss).next_multiple_of(SECTION) };
     let text_raw = (code.text.len() as u32).next_multiple_of(FILE);
     let rdata_raw = rdata_len.next_multiple_of(FILE);
 
@@ -178,31 +181,33 @@ fn image(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), dll_na
     out[..2].copy_from_slice(b"MZ");
     out[60] = 64;
     out.extend_from_slice(b"PE\0\0");
-    put16(&mut out, 0x8664);
-    put16(&mut out, if library { 4 } else { 3 });
+    put16(&mut out, if arm { 0xAA64 } else { 0x8664 });
+    put16(&mut out, 3 + u16::from(movable));
     put32(&mut out, &[0, 0, 0]);
     put16(&mut out, 240);
-    // Executable, large addresses; a DLL keeps its relocations, a program has none.
-    put16(&mut out, if library { 0x2022 } else { 0x0023 });
+    // Executable, large addresses; a movable image keeps its relocations.
+    put16(&mut out, if library { 0x2022 } else if movable { 0x0022 } else { 0x0023 });
     put16(&mut out, 0x020B);
     put16(&mut out, 0x0001);
     put32(&mut out, &[text_raw, rdata_raw, module.bss, if library { 0 } else { text_rva }, text_rva]);
     put64(&mut out, &[base]);
     put32(&mut out, &[SECTION, FILE]);
-    for v in [6u16, 0, 0, 0, 6, 0] {
+    // Arm64 Windows starts at version 6.2.
+    let minor = if arm { 2 } else { 0 };
+    for v in [6u16, minor, 0, 0, 6, minor] {
         put16(&mut out, v);
     }
     put32(&mut out, &[0, image_size, headers, 0]);
     put16(&mut out, 3); // console
     // No-execute stack; a DLL can also be moved, anywhere in the address space.
-    put16(&mut out, if library { 0x0160 } else { 0x8100 });
+    put16(&mut out, if library { 0x0160 } else if arm { 0x8160 } else { 0x8100 });
     put64(&mut out, &[64 << 20, 0x1000, 1 << 20, 0x1000]);
     put32(&mut out, &[0, 16]);
     for entry in 0..16 {
         match entry {
             0 if library => put32(&mut out, &[exports_rva, exported.len() as u32]),
             1 => put32(&mut out, &[directory.0, directory.1]),
-            5 if library => put32(&mut out, &[reloc_rva, 12]),
+            5 if movable => put32(&mut out, &[reloc_rva, 12]),
             12 => put32(&mut out, &[iat.0, iat.1]),
             _ => put32(&mut out, &[0, 0]),
         }
@@ -215,7 +220,7 @@ fn image(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), dll_na
     section(b".rdata\0\0", rdata_len, rdata_rva, rdata_raw, headers + text_raw, 0x4000_0040);
     section(b".bss\0\0\0\0", module.bss, bss_rva, 0, 0, 0xC000_0080);
     let reloc_at = headers + text_raw + rdata_raw;
-    if library {
+    if movable {
         section(b".reloc\0\0", 12, reloc_rva, FILE, reloc_at, 0x4200_0040);
     }
     out.resize(headers as usize, 0);
@@ -229,7 +234,7 @@ fn image(code: &mut Code, module: &Module, fixup: fn(&mut Code, &Layout), dll_na
         out.extend_from_slice(&exported);
     }
     out.resize((headers + text_raw + rdata_raw) as usize, 0);
-    if library {
+    if movable {
         // One block, for the first page, holding nothing but padding: no address needs fixing.
         put32(&mut out, &[text_rva, 12]);
         put16(&mut out, 0);

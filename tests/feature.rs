@@ -23,7 +23,8 @@ fn target() -> &'static str {
         ("macos", "x86_64") => "macos-x64",
         ("linux", "x86_64") => "linux-x64",
         ("linux", "aarch64") => "linux-arm64",
-        ("windows", _) => "windows-x64",
+        ("windows", "x86_64") => "windows-x64",
+        ("windows", "aarch64") => "windows-arm64",
         other => panic!("no feature is built for {other:?}"),
     }
 }

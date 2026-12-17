@@ -12,6 +12,7 @@ TAGS = {
     "bt-linux-x64.tar.gz": "manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64",
     "bt-linux-arm64.tar.gz": "manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64",
     "bt-windows-x64.zip": "win_amd64",
+    "bt-windows-arm64.zip": "win_arm64",
 }
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RAW = "https://raw.githubusercontent.com/BackTape-Language/backtape/main/"

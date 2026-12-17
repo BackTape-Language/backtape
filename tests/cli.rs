@@ -66,7 +66,7 @@ fn every_route_prints_the_same() {
 fn every_target_builds_and_translates() {
     let dir = scratch("targets");
     let file = source("stress.bt");
-    for target in ["macos-arm64", "macos-x64", "linux-x64", "linux-arm64", "windows-x64"] {
+    for target in ["macos-arm64", "macos-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"] {
         ok(run(&dir, BT, &["build", &file, "--target", target, "--strip", "-o", target]));
         ok(run(&dir, BT, &["decompile", target, "-o", "back.bt"]));
         ok(run(&dir, BT, &["build", "back.bt", "--target", target, "-o", "again"]));
@@ -999,4 +999,23 @@ fn a_one_file_script_can_be_read_back() {
     assert_eq!(ok(run(&dir, BT, &["decompile", "p.cmd"])), source);
     let report = ok(run(&dir, BT, &["inspect", "p.cmd"]));
     assert!(report.contains("one-file script") && report.contains("linux-x64") && report.contains("windows-x64"), "{report}");
+}
+
+/// Windows gives stack memory a page at a time, so a function with more than a page of variables
+/// touches each page on the way down.
+#[test]
+fn a_frame_larger_than_a_page_runs() {
+    let dir = scratch("big-frame");
+    let mut source = String::from("fn id(x: int) -> int { x }\n");
+    for i in 0..1200 {
+        source += &format!("v{i} := id({i})\n");
+    }
+    source += "total := 0\n";
+    for i in 0..1200 {
+        source += &format!("total += v{i}\n");
+    }
+    source += "print! total\n";
+    std::fs::write(dir.join("t.bt"), source).unwrap();
+    assert_eq!(ok(run(&dir, BT, &["run", "t.bt"])), "719400\n");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

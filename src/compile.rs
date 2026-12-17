@@ -23,11 +23,12 @@ pub enum Target {
     LinuxX64,
     LinuxArm,
     WindowsX64,
+    WindowsArm,
     Wasm,
 }
 
-pub const NATIVE: [Target; 5] =
-    [Target::MacArm, Target::MacX64, Target::LinuxX64, Target::LinuxArm, Target::WindowsX64];
+pub const NATIVE: [Target; 6] =
+    [Target::MacArm, Target::MacX64, Target::LinuxX64, Target::LinuxArm, Target::WindowsX64, Target::WindowsArm];
 
 impl Target {
     pub fn name(self) -> &'static str {
@@ -38,6 +39,7 @@ impl Target {
             Target::LinuxX64 => "linux-x64",
             Target::LinuxArm => "linux-arm64",
             Target::WindowsX64 => "windows-x64",
+            Target::WindowsArm => "windows-arm64",
             Target::Wasm => "wasm",
         }
     }
@@ -57,10 +59,18 @@ impl Target {
         } else if cfg!(target_os = "linux") {
             if arm { Target::LinuxArm } else { Target::LinuxX64 }
         } else if cfg!(target_os = "windows") {
-            Target::WindowsX64
+            if arm { Target::WindowsArm } else { Target::WindowsX64 }
         } else {
             return None;
         })
+    }
+
+    pub fn windows(self) -> bool {
+        matches!(self, Target::WindowsX64 | Target::WindowsArm)
+    }
+
+    pub fn arm(self) -> bool {
+        matches!(self, Target::MacArm | Target::LinuxArm | Target::WindowsArm)
     }
 
     /// Which `os "..."` blocks of the prelude apply.
@@ -71,7 +81,7 @@ impl Target {
             Target::MacX64 => &["macos", "macos-x64", "exe"],
             Target::LinuxX64 => &["linux-x64", "linux-exe", "exe"],
             Target::LinuxArm => &["linux-arm64", "linux-exe", "exe"],
-            Target::WindowsX64 => &["windows", "windows-exe", "exe"],
+            Target::WindowsX64 | Target::WindowsArm => &["windows", "windows-exe", "exe"],
             Target::Wasm => &["wasm", "exe"],
         }
     }
@@ -84,7 +94,7 @@ impl Target {
         if matches!(self, Target::LinuxX64 | Target::LinuxArm) {
             tags.push("linux-python");
         }
-        if self == Target::WindowsX64 {
+        if self.windows() {
             tags.push("windows-python");
         }
         tags

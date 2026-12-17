@@ -114,7 +114,7 @@ const HELP: &str = "BackTape
   bt run FILE [ARGS...]      run a .bt or .btb file (FILE alone works too)
   bt build FILE [options]    compile to a program for this computer
       -o NAME                where to write it
-      --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, wasm
+      --target T             macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, windows-arm64, wasm
       --btb                  write portable BackTape Binary instead (also: -o NAME.btb)
       --polyglot             one script that runs on macOS, Linux and Windows
       --strip                leave the source out of the output
@@ -209,13 +209,13 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
     let mut module = compile::compile_module(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
     module.data.extend(btb::embed(keep_source.then_some(source), opt::level(), &base_name(path)));
-    let arm = matches!(target, Target::MacArm | Target::LinuxArm);
+    let arm = target.arm();
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
     match target {
         Target::MacArm | Target::MacX64 => Ok(macho::write_library(&mut code, &module, arm, fixup)),
         Target::LinuxX64 | Target::LinuxArm => Ok(elf::write_library(&mut code, &module, arm, fixup)),
-        Target::WindowsX64 => Ok(pe::write_library(&mut code, &module, fixup)),
+        Target::WindowsX64 | Target::WindowsArm => Ok(pe::write_library(&mut code, &module, arm, fixup)),
         other => Err(format!("Python modules are not built for {} yet", other.name())),
     }
 }
@@ -241,14 +241,14 @@ fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, 
             .map_err(|why| format!("{}: {why}", path.display()))?;
         return Ok((bytes, header));
     }
-    let arm = matches!(target, Target::MacArm | Target::LinuxArm);
+    let arm = target.arm();
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
     module.data.extend(clib::table(&module.exports, &signatures, &code.starts, name));
     let bytes = match target {
         Target::MacArm | Target::MacX64 => macho::write_dylib(&mut code, &module, arm, fixup, file),
         Target::LinuxX64 | Target::LinuxArm => elf::write_shared(&mut code, &module, arm, fixup, file),
-        Target::WindowsX64 => pe::write_dll(&mut code, &module, fixup, file),
+        Target::WindowsX64 | Target::WindowsArm => pe::write_dll(&mut code, &module, arm, fixup, file),
         other => return Err(format!("libraries are not built for {} yet", other.name())),
     };
     Ok((bytes, header))
@@ -257,12 +257,12 @@ fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, 
 /// `bt build --lib`: the library, `NAME.h` beside it, and for Windows `NAME.def`.
 fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Target, mirror: bool) -> Result<i32, String> {
     let extension = match target {
-        Target::WindowsX64 => "dll",
+        Target::WindowsX64 | Target::WindowsArm => "dll",
         Target::MacArm | Target::MacX64 => "dylib",
         Target::Wasm => "wasm",
         _ => "so",
     };
-    let prefix = if matches!(target, Target::WindowsX64 | Target::Wasm) { "" } else { "lib" };
+    let prefix = if target.windows() || target == Target::Wasm { "" } else { "lib" };
     // `-o dir/demo` and `-o dir/libdemo.so` both make the library called demo.
     let base = out.clone().unwrap_or_else(|| input.to_path_buf());
     let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -275,8 +275,8 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
     let beside = |extension: &str| file.with_file_name(format!("{name}.{extension}"));
     let names = clib::names(&header);
     let mut files = vec![(file.clone(), bytes), (beside("h"), header.into_bytes())];
-    if target == Target::WindowsX64 {
-        // For Microsoft's linker: 'lib /def:NAME.def /machine:x64' makes the import library.
+    if target.windows() {
+        // For Microsoft's linker: 'lib /def:NAME.def /machine:x64' (or arm64) makes the import library.
         files.push((beside("def"), format!("LIBRARY {name}\nEXPORTS\n{names}").into_bytes()));
     }
     if files.iter().any(|(f, _)| f == input) {
@@ -295,7 +295,7 @@ fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> R
     if target == Target::Wasm {
         return wasm::write(&module, wasm::Kind::Program).map_err(|why| format!("{}: {why}", path.display()));
     }
-    let arm = matches!(target, Target::MacArm | Target::LinuxArm);
+    let arm = target.arm();
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
     Ok(match target {
@@ -309,7 +309,7 @@ fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> R
             }
             elf::write(&mut code, &module, arm, fixup)
         }
-        Target::WindowsX64 => pe::write(&mut code, &module, fixup),
+        Target::WindowsX64 | Target::WindowsArm => pe::write(&mut code, &module, arm, fixup),
         Target::Vm | Target::Wasm => return Err("not a native target".into()),
     })
 }
@@ -462,7 +462,7 @@ fn build(args: &[String]) -> Result<i32, String> {
     } else {
         let target = target.or_else(Target::host).ok_or("this computer has no native target; use --btb, or --target to build for another one")?;
         let extension = match target {
-            Target::WindowsX64 => "exe",
+            Target::WindowsX64 | Target::WindowsArm => "exe",
             Target::Wasm => "wasm",
             _ => "",
         };

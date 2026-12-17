@@ -31,7 +31,7 @@ pub fn verify(file: &[u8], file_name: &str, given: Option<&str>) -> Verdict {
     let named = |why: String| CannotVerify(format!("the source does not build here: {why}"));
     let stem = file_name.split('.').next().unwrap_or(file_name);
     let library = |target: Target| {
-        let prefix = if matches!(target, Target::WindowsX64 | Target::Wasm) { "" } else { "lib" };
+        let prefix = if target.windows() || target == Target::Wasm { "" } else { "lib" };
         let name = stem.strip_prefix(prefix).unwrap_or(stem).to_string();
         crate::c_library(&source, path, target, &name, file_name, marker.mirrored).map(|(bytes, _)| bytes)
     };

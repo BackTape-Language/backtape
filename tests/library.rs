@@ -107,7 +107,7 @@ fn a_mirrored_library_gives_back_its_source() {
 #[test]
 fn every_target_builds_a_library() {
     let dir = scratch("targets");
-    for (target, file) in [("macos-arm64", "libdemo.dylib"), ("macos-x64", "libdemo.dylib"), ("linux-x64", "libdemo.so"), ("linux-arm64", "libdemo.so"), ("windows-x64", "demo.dll")] {
+    for (target, file) in [("macos-arm64", "libdemo.dylib"), ("macos-x64", "libdemo.dylib"), ("linux-x64", "libdemo.so"), ("linux-arm64", "libdemo.so"), ("windows-x64", "demo.dll"), ("windows-arm64", "demo.dll")] {
         ok(run(&dir, BT, &["build", "demo.bt", "--lib", "--target", target]));
         assert!(std::fs::metadata(dir.join(file)).unwrap().len() > 1000, "{target}");
         // And translates, every instruction of it, into something that builds again.

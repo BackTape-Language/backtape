@@ -5,7 +5,6 @@
     $ErrorActionPreference = 'Stop'
     $repo = 'BackTape-Language/backtape'
     $dir = if ($env:BT_INSTALL_DIR) { $env:BT_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\bt' }
-    $name = 'bt-windows-x64.zip'
     $base = if ($env:BT_VERSION) {
         "https://github.com/$repo/releases/download/v$($env:BT_VERSION.TrimStart('v'))"
     } else {
@@ -16,9 +15,16 @@
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("bt-install-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
+        Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
+        # The registry names the machine's processor even to a shell that is being emulated.
+        # Releases before 2.0 have no arm64 build; the x64 one runs there too.
+        $cpu = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
+        $name = 'bt-windows-x64.zip'
+        if ($cpu -eq 'ARM64' -and (Select-String -Quiet -Pattern 'bt-windows-arm64\.zip$' -Path (Join-Path $tmp 'SHA256SUMS'))) {
+            $name = 'bt-windows-arm64.zip'
+        }
         Write-Host "Downloading $name"
         Invoke-WebRequest -UseBasicParsing "$base/$name" -OutFile (Join-Path $tmp $name)
-        Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
 
         $line = Get-Content (Join-Path $tmp 'SHA256SUMS') | Where-Object { ($_ -split '\s+')[1] -eq $name }
         $want = if ($line) { ($line -split '\s+')[0] }

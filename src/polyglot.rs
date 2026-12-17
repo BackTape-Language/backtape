@@ -29,12 +29,14 @@ pub fn script(programs: &[(Target, Vec<u8>)]) -> String {
         "setlocal",
         &format!("set \"BT_DIR=%LOCALAPPDATA%\\backtape\\{id}\""),
         "set \"BT_SELF=%~f0\"",
-        "if not exist \"%BT_DIR%\\p.exe\" (",
+        "set \"BT_T=windows-x64\"",
+        "if /i \"%PROCESSOR_ARCHITECTURE%\"==\"ARM64\" set \"BT_T=windows-arm64\"",
+        "if not exist \"%BT_DIR%\\%BT_T%.exe\" (",
         "  mkdir \"%BT_DIR%\" 2>nul",
-        "  powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t = [IO.File]::ReadAllText($env:BT_SELF); $m = [regex]::Match($t, '(?s)\\n#<windows-x64>\\r?\\n(.*?)#</windows-x64>'); if (-not $m.Success) { exit 1 }; [IO.File]::WriteAllBytes($env:BT_DIR + '\\p.exe', [Convert]::FromBase64String(($m.Groups[1].Value -replace '[#\\s]', '')))\"",
+        "  powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t = [IO.File]::ReadAllText($env:BT_SELF); $m = [regex]::Match($t, '(?s)\\n#<' + $env:BT_T + '>\\r?\\n(.*?)#</' + $env:BT_T + '>'); if (-not $m.Success) { exit 1 }; [IO.File]::WriteAllBytes($env:BT_DIR + '\\' + $env:BT_T + '.exe', [Convert]::FromBase64String(($m.Groups[1].Value -replace '[#\\s]', '')))\"",
         ")",
-        "if not exist \"%BT_DIR%\\p.exe\" (echo this file carries no Windows program 1>&2 & exit /b 1)",
-        "\"%BT_DIR%\\p.exe\" %*",
+        "if not exist \"%BT_DIR%\\%BT_T%.exe\" (echo this file carries no Windows program 1>&2 & exit /b 1)",
+        "\"%BT_DIR%\\%BT_T%.exe\" %*",
         "exit /b %errorlevel%",
     ]
     .join("\r\n");
