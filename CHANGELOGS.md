@@ -40,3 +40,10 @@ The first release with the new versioning (`2.Y.Z`) and three release channels.
 - C translation: `char w[32] = "hello";`, `char w[] = "..."`, `char w[32] = {0}` and
   `char *p = "..."` were refused or produced a file that did not compile.
 - The README said translated programs wrap on overflow; programs translated from source stop.
+- Reading a file that could not be read, such as a folder, looked like an empty file. The program
+  now stops with `cannot read`. *Why:* data must not go missing without a word.
+- A write that failed (a full disk) through `create!` or `append!` was ignored, leaving a cut-off file
+  and exit code 0. It now stops with `cannot write`.
+- `bt build --help` and the other commands' `--help` said `unknown option`; they print the help.
+- The help left out the `windows-arm64` feature, and `bt feature list` did not line up.
+- The README now says that text functions count bytes and that recursion has a limit.

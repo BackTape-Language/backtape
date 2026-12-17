@@ -206,10 +206,10 @@ pub fn list() -> Result<String, String> {
             continue;
         }
         match installed(name)? {
-            Some(path) => out.push_str(&format!("{name:<5} {VERSION}  {}\n", path.display())),
+            Some(path) => out.push_str(&format!("{name:<13} {VERSION}  {}\n", path.display())),
             None => match elsewhere(name).as_slice() {
-                [] => out.push_str(&format!("{name:<5} not installed; {}\n", install_hint(name))),
-                old => out.push_str(&format!("{name:<5} installed for bt {} only, not for {VERSION}; {}\n", old.join(" and "), install_hint(name))),
+                [] => out.push_str(&format!("{name:<13} not installed; {}\n", install_hint(name))),
+                old => out.push_str(&format!("{name:<13} installed for bt {} only, not for {VERSION}; {}\n", old.join(" and "), install_hint(name))),
             },
         }
     }

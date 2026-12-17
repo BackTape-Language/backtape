@@ -344,3 +344,46 @@ fn overflow_checks_stop_in_every_shape_at_every_level() {
         }
     }
 }
+
+#[test]
+#[cfg(unix)]
+fn a_read_that_fails_is_not_the_end_of_the_file() {
+    // Unix opens a directory and then refuses to read it; Windows refuses to open it.
+    let program = "with f := open! \".\" {\n    for l in lines!(f) { print! l }\n}\nprint! \"done\"\n";
+    for flags in [&[][..], &["--interpret"]] {
+        let o = go("read-dir", program, flags, "");
+        assert!(!o.status.success() && err(&o).contains("cannot read '.'") && out(&o).is_empty(), "{flags:?}: {} {}", out(&o), err(&o));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_write_that_fails_stops_the_program() {
+    // A file size limit stands in for a full disk: with the signal ignored, `write` returns an error.
+    let dir = scratch("write-fails");
+    for (name, size) in [("kept-in-the-buffer", 2_000), ("past-the-buffer", 100_000)] {
+        let program = format!("with o := create! \"big.txt\" {{ write!(o, repeat(\"x\", {size})) }}\nprint! \"done\"\n");
+        std::fs::write(dir.join("p.bt"), program).unwrap();
+        // Built before the limit, which is smaller than a program.
+        let built = Command::new(BT).args(["build", "p.bt", "-o", "p"]).current_dir(&dir).status().unwrap();
+        assert!(built.success());
+        for (flags, command) in [("compiled", "./p".to_string()), ("interpreted", format!("'{BT}' run --interpret p.bt"))] {
+            let line = format!("trap '' XFSZ; ulimit -f 1; exec {command}");
+            let o = Command::new("sh").args(["-c", &line]).current_dir(&dir).output().unwrap();
+            assert!(!o.status.success() && err(&o).contains("cannot write 'big.txt'") && out(&o).is_empty(), "{name} {flags}: {} {}", out(&o), err(&o));
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_failed_write_is_reported_however_the_file_is_closed() {
+    let dir = scratch("write-fails-late");
+    for (name, ending, want) in [("exit", "exit!(0)", "cannot write 'big.txt'"), ("fault", "xs := [1]\n    print! xs[3]", "out of bounds")] {
+        let program = format!("with o := create! \"big.txt\" {{\n    write!(o, repeat(\"x\", 2000))\n    {ending}\n}}\n");
+        std::fs::write(dir.join("p.bt"), program).unwrap();
+        let line = format!("trap '' XFSZ; ulimit -f 1; exec '{BT}' run --interpret p.bt");
+        let o = Command::new("sh").args(["-c", &line]).current_dir(&dir).output().unwrap();
+        assert!(!o.status.success() && err(&o).contains(want), "{name}: {}", err(&o));
+    }
+}

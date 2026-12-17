@@ -95,7 +95,7 @@ fn a_feature_is_downloaded_checked_and_listed() {
     let (out, err) = text(&added);
     assert!(added.status.success(), "{out}{err}");
     let listed = text(&bt(&home, None, &["feature", "list"])).0;
-    assert!(listed.contains("rust") && listed.contains(VERSION) && !listed.contains("rust  not installed"), "{listed}");
+    assert!(listed.contains("rust") && listed.contains(VERSION) && !listed.lines().any(|l| l.starts_with("rust") && l.contains("not installed")), "{listed}");
     assert!(listed.lines().any(|l| l.starts_with("cpp") && l.contains("not installed")), "{listed}");
     let path = text(&bt(&home, None, &["feature", "path", "rust"])).0;
     assert!(Path::new(path.trim()).is_file(), "{path}");
@@ -214,7 +214,7 @@ fn features_cargo_installed_beside_bt_count() {
     std::fs::copy(env!("CARGO_BIN_EXE_bt-feature-rust"), bin.join(exe("rust"))).unwrap();
     let o = Command::new(&copy).args(["feature", "list"]).env("BT_HOME", dir.join("home")).env_remove("CARGO_HOME").output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
-    assert!(out.contains(&format!("rust  {VERSION}")) && out.contains("cpp   not installed"), "{out}");
+    assert!(out.contains(&format!("rust          {VERSION}")) && out.contains("cpp           not installed"), "{out}");
     let o = Command::new(&copy).args(["feature", "remove", "rust"]).env("BT_HOME", dir.join("home")).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stdout).contains("came with cargo install"));
     std::fs::remove_dir_all(&dir).unwrap();
