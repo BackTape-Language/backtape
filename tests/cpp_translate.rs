@@ -42,10 +42,11 @@ fn translations_print_what_clang_builds_print() {
         .filter(|p| p.extension().is_some_and(|e| e == "c" || e == "cpp"))
         .collect();
     let compare = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/compare");
-    programs.extend(["fib", "mandel", "collatz", "sieve", "strings", "words", "lines"].map(|n| compare.join(format!("{n}.c"))));
-    // `getline` is POSIX, and MSVC's C library has none.
+    // Windows has no `getline`, and its `long` is too narrow for what the benchmarks count.
     if cfg!(windows) {
-        programs.retain(|p| !["reading", "lines"].iter().any(|n| p.file_stem().is_some_and(|s| s == *n)));
+        programs.retain(|p| p.file_stem().is_none_or(|s| s != "reading"));
+    } else {
+        programs.extend(["fib", "mandel", "collatz", "sieve", "strings", "words", "lines"].map(|n| compare.join(format!("{n}.c"))));
     }
     programs.sort();
     let mut wrong = Vec::new();
