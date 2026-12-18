@@ -136,6 +136,16 @@ fn a_block_includes_headers_beside_the_program_and_notices_when_they_change() {
     let run = || bt(&dir, &["run", "prog/a.bt"]);
     let o = run();
     assert_eq!(text(&o.stdout), "115\n", "{}", text(&o.stderr));
+    // Nothing changed, so the second run is a cache hit: a mark left in the kept text survives it.
+    let kept = || -> Vec<PathBuf> { std::fs::read_dir(dir.join("home/cache/inline")).unwrap().map(|e| e.unwrap().path()).collect() };
+    let entry = kept().pop().expect("the first run kept its translation");
+    assert_eq!(kept().len(), 1);
+    let mut marked = std::fs::read_to_string(&entry).unwrap();
+    marked.push_str("// from the cache\n");
+    std::fs::write(&entry, &marked).unwrap();
+    assert_eq!(text(&run().stdout), "115\n");
+    assert_eq!(std::fs::read_to_string(&entry).unwrap(), marked, "an unchanged header was translated again");
+    assert_eq!(kept().len(), 1);
     // A header edited in place must not be served from the cache.
     write(&dir, "prog/mine.h", "#define FACTOR 4\nint scale(int a);\n");
     assert_eq!(text(&run().stdout), "120\n");

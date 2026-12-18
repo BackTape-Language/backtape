@@ -285,7 +285,7 @@ write!(stderr, "done\n")                           // stdin, stdout and stderr a
 - A file lives only inside its `with` block. It cannot be stored in a variable, a list, a record or a
   closure, or returned; it can be handed to a function (`fn count!(f: File) -> int`) as a plain
   argument. The checker says so, so nothing can use a file that is already closed.
-- If the file cannot be opened the program stops with `cannot open 'big.log'`. Add `else { ... }` to
+- If the file cannot be opened the program stops with `file.bt:LINE: cannot open 'big.log'`. Add `else { ... }` to
   handle it yourself; `break`, `continue` and `return` work there.
 - `lines!(f)` gives each line without its newline (a last line without one still counts).
   `chunks!(f, 4096)` gives text of up to that many bytes. Each trip of the loop is a rewind block: the
