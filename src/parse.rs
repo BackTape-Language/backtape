@@ -7,7 +7,7 @@ use crate::inline;
 use crate::modules;
 use std::collections::HashSet;
 
-const KEYWORDS: &[&str] = &[
+pub const KEYWORDS: &[&str] = &[
     "and", "or", "not", "if", "else", "while", "for", "in", "break", "continue", "return", "fn",
     "type", "true", "false", "each", "where", "gpu", "match", "extern", "os", "export", "with",
 ];

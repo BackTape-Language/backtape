@@ -9,6 +9,7 @@ mod compile;
 mod decompile;
 mod elf;
 mod feature;
+mod fmt;
 mod git;
 mod image;
 mod inline;
@@ -196,6 +197,7 @@ const HELP: &str = "BackTape
       --python               a Python module of the functions marked 'export fn'
       --lib [--mirror]       a C library of them, with its header; --mirror puts the source inside
   bt check FILE              report mistakes without building
+  bt fmt [--check] FILE...   put files in the standard layout (--check: list those that would change, exit 1); bt fmt - reads stdin
   -O0 -O1 -O2 -O3            optimisation level for run, build and check (default -O2); none changes any result
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
@@ -776,6 +778,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 }
             }
         }
+        "fmt" => fmt::cli(rest),
         "feature" => feature::cli(rest),
         "add" => package::add(rest),
         "remove" => package::remove(rest),

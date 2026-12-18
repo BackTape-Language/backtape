@@ -110,6 +110,11 @@ fn closing(text: &[u8], open: usize, rust: bool) -> Option<usize> {
     None
 }
 
+/// The byte ranges of the blocks of other languages, from the start of their first line to their closing brace.
+pub fn spans(source: &str) -> Result<Vec<(usize, usize)>, String> {
+    Ok(blocks(source, "")?.iter().map(|b| (b.from, b.to)).collect())
+}
+
 fn blocks(source: &str, label: &str) -> Result<Vec<Block>, String> {
     // A program's own `fn c!` keeps meaning that function.
     let taken: Vec<bool> = LANGUAGES.iter().map(|l| source.contains(&format!("fn {}", l.word))).collect();
