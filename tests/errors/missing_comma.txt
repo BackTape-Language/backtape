@@ -1,0 +1,3 @@
+missing_comma.bt:1:13: error: expected ')', found a string
+  print!("hi" "there")
+              ^

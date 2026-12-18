@@ -1,0 +1,3 @@
+bang_forgotten.bt:1:1: error: 'print' touches the outside world; write it as 'print!'
+  print("hi")
+  ^

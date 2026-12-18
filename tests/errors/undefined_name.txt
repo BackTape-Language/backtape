@@ -1,0 +1,3 @@
+undefined_name.bt:2:8: error: 'y' does not exist
+  print! y
+         ^

@@ -1,0 +1,3 @@
+typo_method.bt:2:10: error: unknown function 'lenn'
+  print! xs.lenn()
+           ^

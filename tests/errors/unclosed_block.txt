@@ -1,0 +1,1 @@
+unclosed_block.bt:3:1: error: expected '}' before end of file
