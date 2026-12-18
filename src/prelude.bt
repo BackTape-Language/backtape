@@ -1418,15 +1418,18 @@ fn __input() -> int {
     s
 }
 
-fn __cannot(what: int, path: int) {
+fn __cannot(what: int, path: int) { __cannot_at(addr("bt: "), what, path) }
+
+// `place` is "file.bt:line: ", the line of the call that failed.
+fn __cannot_at(place: int, what: int, path: int) {
     __flush()
-    __die(__str_concat(__str_concat(__str_concat(what, " '"), path), "'"))
+    __fail(place, __str_concat(__str_concat(__str_concat(what, " '"), path), "'"))
 }
 
-fn __read_file(path: int) -> int {
+fn __read_file(path: int, place: int) -> int {
     text := __try_read(path)
-    if text == 0 { __cannot("cannot open", path) }
-    if text == 1 { __cannot("cannot read", path) }
+    if text == 0 { __cannot_at(place, "cannot open", path) }
+    if text == 1 { __cannot_at(place, "cannot read", path) }
     text
 }
 
@@ -1456,7 +1459,7 @@ fn __try_read(path: int) -> int {
     __str_from(buf, n)
 }
 
-fn __read_ints(path: int, limit: int) -> int { __ints_in(__read_file(path), limit, path, true) }
+fn __read_ints(path: int, limit: int, place: int) -> int { __ints_in(__read_file(path, place), limit, path, true) }
 
 fn __try_read_ints(path: int, limit: int) -> int {
     text := __try_read(path)
@@ -1481,14 +1484,14 @@ fn __ints_in(text: int, limit: int, path: int, strict: bool) -> int {
     out
 }
 
-fn __write_file(path: int, content: int) {
+fn __write_file(path: int, content: int, place: int) {
     fd := __os_open(path + 16, 1)
-    if fd < 0 { __cannot("cannot write", path) }
+    if fd < 0 { __cannot_at(place, "cannot write", path) }
     at := content + 16
     left := peek64(content + 8)
     while left > 0 {
         done := __os_write(fd, at, left)
-        if done <= 0 { __cannot("cannot write", path) }
+        if done <= 0 { __cannot_at(place, "cannot write", path) }
         at += done
         left -= done
     }
@@ -1544,7 +1547,7 @@ fn __f_open(path: int, mode: int) -> int {
     -1
 }
 
-fn __f_cannot_open(path: int) { __cannot("cannot open", path) }
+fn __f_cannot_open(path: int, place: int) { __cannot_at(place, "cannot open", path) }
 fn __f_cannot_write(r: int) { __cannot("cannot write", peek64(r + 56)) }
 
 // Closing reports a failure and never stops: stopping closes every file, and a cycle there would put

@@ -234,6 +234,10 @@ fn crashes_say_what_and_where() {
         ("big.bt", "print! 9223372036854775808\n".into(), "number too large"),
         ("plus.bt", "x := 9223372036854775807\nx += 1\nprint! x\n".into(), "plus.bt:2: integer overflow"),
         ("both.bt", "fn f(a: int, b: int) -> int { a * b + 1 }\nprint! f(3037000500, 3037000500)\n".into(), "both.bt:1: integer overflow"),
+        ("open.bt", "x := 1\nwith f := open! \"no_such_file.txt\" {\n    print! 1\n}\n".into(), "open.bt:2: cannot open 'no_such_file.txt'"),
+        ("readall.bt", "x := 1\ntext := read! \"no_such_file.txt\"\n".into(), "readall.bt:2: cannot open 'no_such_file.txt'"),
+        ("readnums.bt", "x := 1\nns := read! \"no_such_file.txt\", 3\n".into(), "readnums.bt:2: cannot open 'no_such_file.txt'"),
+        ("writeall.bt", "x := 1\nwrite! \"no_such_folder/out.txt\", \"a\"\n".into(), "writeall.bt:2: cannot write 'no_such_folder/out.txt'"),
         ("deep.bt", "fn f(n: int) -> int { 1 + f(n) }\nprint! f(1)\n".into(), "recursion is too deep"),
         (
             "loop.bt",

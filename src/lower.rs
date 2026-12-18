@@ -989,7 +989,8 @@ impl<'a> Lowerer<'a> {
                         self.body_value(cx, stmts)?;
                     }
                     None => {
-                        self.call(cx, "__f_cannot_open", vec![path], false)?;
+                        let place = self.place(cx, opener.line);
+                        self.call(cx, "__f_cannot_open", vec![path, place], false)?;
                     }
                 }
                 cx.end(Term::Jmp(done), good);
@@ -1556,7 +1557,6 @@ impl<'a> Lowerer<'a> {
                 "clock!" => ("__clock", true),
                 "sleep!" => ("__sleep", false),
                 "random!" => ("__random", true),
-                "write!" => ("__write_file", false),
                 "__f_more!" => ("__f_have", true),
                 "__f_line!" => ("__f_next_line", true),
                 "__f_chunk!" => ("__f_next_chunk", true),
@@ -1582,12 +1582,21 @@ impl<'a> Lowerer<'a> {
         if name == "write!" && args[0].ty == Ty::File {
             return self.call(cx, "__f_write", a, false);
         }
+        if name == "write!" || (name == "read!" && a.len() <= 2) {
+            let place = self.place(cx, e.line);
+            let mut a = a;
+            a.push(place);
+            let f = match (name, a.len()) {
+                ("write!", _) => "__write_file",
+                (_, 2) => "__read_file",
+                _ => "__read_ints",
+            };
+            return self.call(cx, f, a, name == "read!");
+        }
         if let Some((f, value)) = simple(name) {
             return self.call(cx, f, a, value);
         }
         Ok(match name {
-            "read!" if a.len() == 1 => self.call(cx, "__read_file", a, true)?,
-            "read!" => self.call(cx, "__read_ints", a, true)?,
             "len" => cx.load(a[0], 8, 8),
             "push" => {
                 let mut v = a[1];
