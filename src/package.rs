@@ -485,8 +485,11 @@ fn translate_dependency(tree: &Tree, id: &str, out: &Path) -> Result<PathBuf, Ve
 /// first of them, and a sentence on why, most used first.
 fn grouped(refused: &[Refused]) -> Vec<String> {
     // A method that is refused gives its result the type `()`, and what is said about that
-    // afterwards only repeats the first mistake.
-    let follows = |r: &Refused| r.construct.contains("()") || r.construct.contains("cannot be looped over");
+    // afterwards only repeats the first mistake. A `()` inside a type that is fine says nothing of the kind.
+    let follows = |r: &Refused| {
+        let c = r.construct.as_str();
+        c.ends_with(" on ()") || c == "this cannot be looped over" || (c.starts_with("types do not agree") && c.rsplit(": ").next().is_some_and(|pair| pair.split(" and ").any(|t| t == "()")))
+    };
     let own: Vec<&Refused> = refused.iter().filter(|r| !follows(r)).collect();
     let shown: Vec<&Refused> = if own.is_empty() { refused.iter().collect() } else { own };
     let mut groups: Vec<(String, usize, &Refused)> = Vec::new();
@@ -519,12 +522,20 @@ fn grouped(refused: &[Refused]) -> Vec<String> {
 /// How many different refusals of one crate are listed.
 const MOST_KINDS: usize = 6;
 
-/// A file of a downloaded crate without the long path to cargo's cache in front of it.
-fn inside_registry(file: &str) -> &str {
-    match file.split_once("/registry/src/") {
-        Some((_, rest)) => rest.split_once('/').map_or(rest, |(_, inside)| inside),
-        None => file,
+/// A file of a downloaded crate without the long path to cargo's cache in front of it, written with
+/// `/` whatever the system uses. A path that is not in a registry is only given the same slashes.
+fn inside_registry(file: &str) -> String {
+    let file = file.replace('\\', "/");
+    // `.../registry/src/INDEX-HASH/crate-1.0.0/...`, where the folder named after the index ends in 16 hex digits.
+    let parts: Vec<&str> = file.split('/').collect();
+    for i in 0..parts.len().saturating_sub(3) {
+        let index = parts[i + 2];
+        let hashed = index.rsplit_once('-').is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        if parts[i] == "registry" && parts[i + 1] == "src" && hashed {
+            return parts[i + 3..].join("/");
+        }
     }
+    file
 }
 
 /// One sentence on why BackTape does not take a construct, where there is something to say.
@@ -911,9 +922,9 @@ mod refusal_tests {
     #[test]
     fn refusals_are_counted_by_what_they_are_and_what_follows_from_one_is_left_out() {
         let found = [
-            refused("/h/.cargo/registry/src/index.crates.io-1/a-1.0.0/src/lib.rs", 9, "unsafe"),
-            refused("/h/.cargo/registry/src/index.crates.io-1/a-1.0.0/src/lib.rs", 4, "u128"),
-            refused("/h/.cargo/registry/src/index.crates.io-1/a-1.0.0/src/x.rs", 20, "unsafe"),
+            refused("/h/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/a-1.0.0/src/lib.rs", 9, "unsafe"),
+            refused("/h/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/a-1.0.0/src/lib.rs", 4, "u128"),
+            refused("/h/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/a-1.0.0/src/x.rs", 20, "unsafe"),
             refused("x.rs", 5, "the method chunks_exact on Vec<u8>"),
             refused("x.rs", 6, "the method remainder on ()"),
             refused("x.rs", 7, "this cannot be looped over"),
@@ -927,5 +938,23 @@ mod refusal_tests {
         assert!(text[2].starts_with("the method chunks_exact on Vec<u8> is not supported (x.rs:5)"), "{}", text[2]);
         assert!(!text.join("\n").contains("on ()"));
         assert!(!text.join("\n").contains("/h/"), "the path to the cargo cache is not shown");
+        // A `()` inside a type that is fine is its own refusal.
+        let own = [refused("x.rs", 1, "the method reserve_exact on Vec<()>"), refused("x.rs", 2, "the method to_le_bytes on u64")];
+        assert_eq!(grouped(&own).len(), 2);
+        let pair = [refused("x.rs", 1, "the method chunks_exact on Vec<u8>"), refused("x.rs", 2, "types do not agree in an argument: () and Vec<u8>")];
+        assert_eq!(grouped(&pair).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod registry_path_tests {
+    use super::inside_registry;
+
+    #[test]
+    fn only_a_cargo_registry_is_cut_and_both_slashes_work() {
+        assert_eq!(inside_registry("/h/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/a-1.0.0/src/lib.rs"), "a-1.0.0/src/lib.rs");
+        assert_eq!(inside_registry("C:\\Users\\u\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\a-1.0.0\\src\\lib.rs"), "a-1.0.0/src/lib.rs");
+        // A crate of the user's that happens to sit in a folder called registry/src.
+        assert_eq!(inside_registry("/work/registry/src/local/src/lib.rs"), "/work/registry/src/local/src/lib.rs");
     }
 }

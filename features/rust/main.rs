@@ -120,6 +120,8 @@ struct Loader {
     names: Vec<String>,
     /// Lines carry the file in them: `file * LINES_PER_FILE + line`.
     refused: Vec<(u32, String)>,
+    /// The files being read right now, so a module that leads back to one of them is caught.
+    loading: Vec<PathBuf>,
 }
 
 pub const LINES_PER_FILE: u32 = 1_000_000;
@@ -136,8 +138,15 @@ impl Loader {
         let src = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let first = self.files.len() as u32 * LINES_PER_FILE;
         self.files.push(path.display().to_string());
-        let inside = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        // The name ends up in a comment of the output, so a line break in a file name must not get there.
+        let inside = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/").replace(|c: char| c.is_control(), "?");
         self.names.push(if id.is_empty() { inside } else { format!("{id}/{inside}") });
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if self.loading.contains(&canon) {
+            self.refused.push((first + 1, "modules that load each other".into()));
+            return Ok(vec![]);
+        }
+        self.loading.push(canon);
         let below = below.unwrap_or_else(|| {
             let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
             match path.file_stem().and_then(|s| s.to_str()) {
@@ -145,7 +154,7 @@ impl Loader {
                 Some(stem) => dir.join(stem),
             }
         });
-        match parser::parse_file(&src, cfg, &mut self.ids, first) {
+        let read = match parser::parse_file(&src, cfg, &mut self.ids, first) {
             Ok(parsed) => {
                 self.refused.extend(parsed.refusals);
                 let mut r = refuse::Refuser::new();
@@ -153,30 +162,33 @@ impl Loader {
                 self.refused.extend(r.found);
                 let mut items = parsed.file.items;
                 let here = path.parent().unwrap_or(Path::new("")).to_path_buf();
-                self.modules(&mut items, cfg, &below, &here, dir, id)?;
-                Ok(items)
+                self.modules(&mut items, cfg, &below, &here, dir, id).map(|()| items)
             }
             Err(e) => {
                 self.refused.push((e.line, format!("syntax this translator does not read: {}", e.what)));
                 Ok(vec![])
             }
-        }
+        };
+        self.loading.pop();
+        read
     }
 
-    fn modules(&mut self, items: &mut [ast::Item], cfg: &parser::Cfg, below: &Path, here: &Path, dir: &Path, id: &str) -> Result<(), String> {
+    /// Reads the files of the `mod x;` items. `below` is where their files are looked for, and `base`
+    /// is what a `#[path]` is relative to: the folder of the file for the modules in it, and the folder
+    /// of an inline module for those inside it.
+    fn modules(&mut self, items: &mut [ast::Item], cfg: &parser::Cfg, below: &Path, base: &Path, dir: &Path, id: &str) -> Result<(), String> {
         for item in items {
             let ast::ItemKind::Mod { name, items } = &mut item.kind else { continue };
+            let named = item.attrs.iter().find(|a| a.name == "path").map(|a| a.tokens.iter().find_map(|t| if let lexer::Tok::Str(s) = &t.tok { Some(s.clone()) } else { None }));
             if let Some(n) = name.strip_suffix(';') {
                 let n = n.to_string();
                 let flat = below.join(format!("{n}.rs"));
-                let named = item.attrs.iter().find(|a| a.name == "path").map(|a| a.tokens.iter().find_map(|t| if let lexer::Tok::Str(s) = &t.tok { Some(s.clone()) } else { None }));
                 if let Some(named) = named {
-                    // `#[path = "x.rs"]` names the file, from the folder of the file the `mod` is in.
-                    let Some(file) = named else {
-                        self.refused.push((item.line, "the attribute #[path] without a file name".into()));
+                    // `#[path = "x.rs"]` names the file. It must stay inside the crate's own folder.
+                    let Some(file) = named.and_then(|f| inside(&base.join(f), dir)) else {
+                        self.refused.push((item.line, "the attribute #[path] without a file name inside the crate's folder".into()));
                         continue;
                     };
-                    let file = here.join(file);
                     let own = file.parent().unwrap_or(Path::new("")).to_path_buf();
                     *items = self.file(&file, cfg, Some(own), dir, id)?;
                 } else if flat.is_file() {
@@ -186,14 +198,47 @@ impl Loader {
                 }
                 *name = n;
             } else if name.ends_with('!') {
-                self.modules(items, cfg, below, here, dir, id)?;
+                self.modules(items, cfg, below, base, dir, id)?;
             } else {
-                let inner = below.join(name.as_str());
-                self.modules(items, cfg, &inner, here, dir, id)?;
+                // An inline module is a folder of its own, or the one its `#[path = "folder"]` names.
+                let (inner, base) = match named.flatten().and_then(|f| inside(&base.join(f), dir)) {
+                    Some(own) => (own.clone(), own),
+                    None => (below.join(name.as_str()), base.join(name.as_str())),
+                };
+                self.modules(items, cfg, &inner, &base, dir, id)?;
             }
         }
         Ok(())
     }
+}
+
+/// `path` without its `.` and `..`, if it is then still inside `root`; also when both exist and a link would lead out.
+fn inside(path: &Path, root: &Path) -> Option<PathBuf> {
+    fn plain(p: &Path) -> Option<PathBuf> {
+        let mut out = PathBuf::new();
+        for part in p.components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    if !out.pop() {
+                        return None;
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        Some(out)
+    }
+    let (path, root) = (plain(path)?, plain(root)?);
+    if !path.starts_with(&root) {
+        return None;
+    }
+    if let (Ok(real), Ok(top)) = (std::fs::canonicalize(&path), std::fs::canonicalize(&root))
+        && !real.starts_with(top)
+    {
+        return None;
+    }
+    Some(path)
 }
 
 /// The crates around the input: `--crate`, `--feature` and `--link`.
@@ -219,7 +264,7 @@ fn translate(out: &Path, cfg: &parser::Cfg, crates: &Crates, inputs: &[String]) 
     let mut written = Vec::new();
     let mut refused = Vec::new();
     for input in inputs {
-        let mut loader = Loader { ids: 0, files: vec![], names: vec![], refused: vec![] };
+        let mut loader = Loader { ids: 0, files: vec![], names: vec![], refused: vec![], loading: vec![] };
         let path = Path::new(input);
         let mut items = loader.root(path, &crates.cfg(cfg, ""), "")?;
         let mut deps = Vec::new();

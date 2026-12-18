@@ -114,6 +114,77 @@ fn a_module_can_name_its_file_with_path_or_cfg_attr() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Writes `files` under a new folder `crate/src`, translates `src/lib.rs`, and gives the report and the output.
+fn crate_of(name: &str, files: &[(&str, &str)]) -> (Output, String, PathBuf) {
+    let dir = scratch(name);
+    for (file, text) in files {
+        let at = dir.join("src").join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    std::fs::write(dir.join("outside.rs"), "pub fn leaked() -> i64 { 9 }\n").unwrap();
+    let o = translate(&dir, &dir.join("src/lib.rs"));
+    let out = std::fs::read_to_string(dir.join("out/lib.bt")).unwrap_or_default();
+    (o, out, dir)
+}
+
+#[test]
+fn a_path_attribute_cannot_leave_the_crate_folder() {
+    for (name, attr) in [("up", "../outside.rs"), ("absolute", "/etc/hostname")] {
+        let (o, out, dir) = crate_of(name, &[("lib.rs", &format!("#[path = \"{attr}\"]\nmod m;\npub fn f() -> i64 {{ 1 }}\n"))]);
+        let said = json_of(&o);
+        assert_eq!(o.status.code(), Some(1), "{name}: {said}");
+        assert!(said.contains("inside the crate"), "{name}: {said}");
+        assert!(!out.contains("leaked"), "{name}: the file outside was read");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    // A `..` that stays inside is fine, and so is a file named through a `cfg_attr`.
+    let (o, out, dir) = crate_of("within", &[("lib.rs", "mod a;\npub fn f() -> i64 { a::g() }\n"), ("a/mod.rs", "#[path = \"../b.rs\"]\nmod b;\npub fn g() -> i64 { b::h() }\n"), ("b.rs", "pub fn h() -> i64 { 3 }\n")]);
+    assert!(o.status.success() && out.contains("fn b_h"), "{} {out}", json_of(&o));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn path_attributes_follow_inline_modules_and_stop_at_cycles() {
+    // `mod inline { #[path = "other.rs"] mod m; }` is `inline/other.rs`; an inline `#[path = "alt"]` renames the folder.
+    let (o, out, dir) = crate_of("inline", &[("lib.rs", "mod inline {\n    #[path = \"other.rs\"]\n    pub mod m;\n}\n#[path = \"alt\"]\nmod renamed {\n    #[path = \"deep.rs\"]\n    pub mod d;\n}\npub fn f() -> i64 { inline::m::one() + renamed::d::two() }\n"), ("inline/other.rs", "pub fn one() -> i64 { 1 }\n"), ("other.rs", "pub fn one() -> i64 { 100 }\n"), ("alt/deep.rs", "pub fn two() -> i64 { 2 }\n")]);
+    assert!(o.status.success() && out.contains("// from inline/other.rs") && !out.contains("// from other.rs") && out.contains("fn m_one") && out.contains("// from alt/deep.rs") && out.contains("fn d_two"), "{} {out}", json_of(&o));
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A module that loads itself is refused, not followed for ever.
+    let (o, _, dir) = crate_of("cycle", &[("lib.rs", "#[path = \"lib.rs\"]\nmod again;\npub fn f() -> i64 { 1 }\n")]);
+    assert!(json_of(&o).contains("load each other"), "{}", json_of(&o));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cfg_is_honoured_wherever_it_can_be_written() {
+    // A `cfg` that a `cfg_attr` makes false removes the module before its file is read.
+    let (o, _, dir) = crate_of("cfg_attr_false", &[("lib.rs", "#[cfg_attr(all(), cfg(any()), path = \"missing.rs\")]\nmod m;\npub fn f() -> i64 { 1 }\n")]);
+    assert!(o.status.success(), "{}", json_of(&o));
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A constant whose value has braces in it is skipped whole.
+    let (o, _, dir) = crate_of("const_braces", &[("lib.rs", "#[cfg(any())]\nconst X: i64 = {1} + 2;\n#[cfg(any())]\npub(crate) static Y: [i64; 1] = { [3] };\npub fn f() -> i64 { 1 }\n")]);
+    assert!(o.status.success(), "{}", json_of(&o));
+    std::fs::remove_dir_all(&dir).unwrap();
+    // On an expression it would change what the program computes, so it is refused, not dropped.
+    let (o, _, dir) = crate_of("cfg_expr", &[("lib.rs", "pub fn f() -> i64 { [#[cfg(any())] 1, 2][0] }\n")]);
+    assert!(json_of(&o).contains("a #[cfg] on an expression"), "{}", json_of(&o));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_with_a_line_break_stays_in_its_comment() {
+    let (_, _, dir) = crate_of("newline", &[("lib.rs", "#[path = \"x\\nINJECT.rs\"]\nmod m;\npub fn f() -> i64 { m::g() }\n")]);
+    // The escape in the source is a real line break in the name; make the file that has one.
+    std::fs::write(dir.join("src/x\nINJECT.rs"), "pub fn g() -> i64 { 1 }\n").unwrap();
+    let o = translate(&dir, &dir.join("src/lib.rs"));
+    let out = std::fs::read_to_string(dir.join("out/lib.bt")).unwrap_or_default();
+    assert!(o.status.success() && out.contains("INJECT"), "{} {out}", json_of(&o));
+    assert!(!out.lines().any(|l| l.starts_with("INJECT")), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Every program under `tests/rust_programs/run`, and the comparison programs, built by `rustc` and
 /// by way of BackTape: the same output, and both succeed or both fail.
 #[test]

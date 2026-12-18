@@ -276,7 +276,12 @@ impl<'a> Parser<'a> {
             }
             if name == "cfg_attr" {
                 // `cfg_attr(condition, a, b)` is `a` and `b` when the condition holds, and nothing when not.
-                attrs.extend(self.cfg_attr(inner));
+                for made in self.cfg_attr(inner) {
+                    if made.name == "cfg" && !self.eval_cfg(&made.tokens[1..]) {
+                        keep = false;
+                    }
+                    attrs.push(made);
+                }
                 continue;
             }
             attrs.push(Attr { name, args, tokens: inner.to_vec() });
@@ -380,6 +385,17 @@ impl<'a> Parser<'a> {
 
     /// Steps over one item without reading it: up to its `;`, or past its `{ ... }` body.
     fn skip_item(&mut self) {
+        // The body of a constant is an expression, so a `{ }` in it does not end the item.
+        let mut at = 0;
+        if self.is_kw("pub") {
+            // `pub(crate)` is four tokens.
+            at = if self.peek_at(1) == &Tok::Open('(') { 4 } else { 1 };
+        }
+        let until_semicolon = match self.peek_at(at) {
+            Tok::Ident(w) if w == "static" => true,
+            Tok::Ident(w) if w == "const" => !matches!(self.peek_at(at + 1), Tok::Ident(f) if matches!(f.as_str(), "fn" | "unsafe" | "async" | "extern")),
+            _ => false,
+        };
         while self.peek() != &Tok::Eof {
             match self.peek() {
                 Tok::P(";") => {
@@ -391,7 +407,7 @@ impl<'a> Parser<'a> {
                     if self.skip_group().is_err() {
                         return;
                     }
-                    if braces {
+                    if braces && !until_semicolon {
                         self.eat_p(";");
                         return;
                     }
@@ -1828,7 +1844,11 @@ impl<'a> Parser<'a> {
         // An attribute on an expression, as in `fold(init, #[inline] |a, b| a + b)`, changes nothing here.
         while self.is_p("#") && self.peek_at(1) == &Tok::Open('[') {
             self.bump();
-            self.skip_group()?;
+            let group = self.skip_group()?;
+            if matches!(group.get(1).map(|t| &t.tok), Some(Tok::Ident(w)) if w == "cfg" || w == "cfg_attr") {
+                // It would decide whether the expression exists, which is not carried over.
+                self.refuse(self.line(), "a #[cfg] on an expression");
+            }
         }
         let line = self.line();
         match self.peek().clone() {
