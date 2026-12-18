@@ -218,9 +218,18 @@ impl<'a> Parser<'a> {
             _ => false,
         }
     }
-    /// A `<` that may be the front of `<<`.
+    /// A `<` that may be the front of `<<`, as in `Either<<A as B>::C, D>`.
     fn is_lt(&self) -> bool {
-        self.is_p("<")
+        self.is_p("<") || self.is_p("<<")
+    }
+
+    /// Takes one `<`, leaving the second of a `<<` in place.
+    fn eat_lt(&mut self) {
+        if self.is_p("<<") {
+            self.toks[self.pos].tok = Tok::P("<");
+        } else {
+            self.bump();
+        }
     }
 
     /// Skips one balanced group `(...)`, `[...]` or `{...}`, starting at its opener.
@@ -265,9 +274,54 @@ impl<'a> Parser<'a> {
             if name == "cfg" && !self.eval_cfg(&inner[1..]) {
                 keep = false;
             }
+            if name == "cfg_attr" {
+                // `cfg_attr(condition, a, b)` is `a` and `b` when the condition holds, and nothing when not.
+                for made in self.cfg_attr(inner) {
+                    if made.name == "cfg" && !self.eval_cfg(&made.tokens[1..]) {
+                        keep = false;
+                    }
+                    attrs.push(made);
+                }
+                continue;
+            }
             attrs.push(Attr { name, args, tokens: inner.to_vec() });
         }
         Ok((attrs, keep))
+    }
+
+    /// The attributes a `cfg_attr(condition, a, b)` stands for, given its tokens.
+    fn cfg_attr(&self, inner: &[Token]) -> Vec<Attr> {
+        // Split what is inside the parentheses at the commas that are not inside brackets.
+        let (mut parts, mut depth, mut from) = (Vec::new(), 0, 2);
+        let end = inner.len().saturating_sub(1);
+        for (i, t) in inner.iter().enumerate().take(end).skip(2) {
+            match t.tok {
+                Tok::Open(_) => depth += 1,
+                Tok::Close(_) => depth -= 1,
+                Tok::P(",") if depth == 0 => {
+                    parts.push(&inner[from..i]);
+                    from = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if from < end {
+            parts.push(&inner[from..end]);
+        }
+        let Some((cond, rest)) = parts.split_first() else { return vec![] };
+        let mut test = vec![inner[1].clone()];
+        test.extend(cond.iter().cloned());
+        test.push(inner[inner.len() - 1].clone());
+        if !self.eval_cfg(&test) {
+            return vec![];
+        }
+        rest.iter()
+            .filter_map(|toks| {
+                let Some(Tok::Ident(name)) = toks.first().map(|t| t.tok.clone()) else { return None };
+                let args = toks.iter().skip(1).filter_map(|t| if let Tok::Ident(w) = &t.tok { Some(w.clone()) } else { None }).collect();
+                Some(Attr { name, args, tokens: toks.to_vec() })
+            })
+            .collect()
     }
 
     /// Evaluates `(...)` of a `cfg`.
@@ -318,13 +372,51 @@ impl<'a> Parser<'a> {
 
     fn item(&mut self) -> R<Option<Item>> {
         let (attrs, keep) = self.attrs()?;
+        if !keep {
+            // Not built here, so it is not read either: it may use things this translator refuses.
+            self.skip_item();
+            return Ok(None);
+        }
         let line = self.line();
         let public = self.visibility()?;
         let item = self.item_kind(line, &attrs)?;
-        Ok(match item {
-            Some(kind) if keep => Some(Item { line, public, attrs, kind }),
-            _ => None,
-        })
+        Ok(item.map(|kind| Item { line, public, attrs, kind }))
+    }
+
+    /// Steps over one item without reading it: up to its `;`, or past its `{ ... }` body.
+    fn skip_item(&mut self) {
+        // The body of a constant is an expression, so a `{ }` in it does not end the item.
+        let mut at = 0;
+        if self.is_kw("pub") {
+            // `pub(crate)` is four tokens.
+            at = if self.peek_at(1) == &Tok::Open('(') { 4 } else { 1 };
+        }
+        let until_semicolon = match self.peek_at(at) {
+            Tok::Ident(w) if w == "static" => true,
+            Tok::Ident(w) if w == "const" => !matches!(self.peek_at(at + 1), Tok::Ident(f) if matches!(f.as_str(), "fn" | "unsafe" | "async" | "extern")),
+            _ => false,
+        };
+        while self.peek() != &Tok::Eof {
+            match self.peek() {
+                Tok::P(";") => {
+                    self.bump();
+                    return;
+                }
+                Tok::Open(c) => {
+                    let braces = *c == '{';
+                    if self.skip_group().is_err() {
+                        return;
+                    }
+                    if braces && !until_semicolon {
+                        self.eat_p(";");
+                        return;
+                    }
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
     }
 
     fn visibility(&mut self) -> R<bool> {
@@ -583,7 +675,7 @@ impl<'a> Parser<'a> {
         if !self.is_lt() {
             return Ok(g);
         }
-        self.bump();
+        self.eat_lt();
         while !self.eat_gt() {
             if let Tok::Lifetime(_) = self.peek() {
                 self.bump();
@@ -626,6 +718,15 @@ impl<'a> Parser<'a> {
         Ok(g)
     }
 
+    /// The `for<'a>` in front of a bound or a where-clause, which only names lifetimes.
+    fn for_binder(&mut self) -> R<()> {
+        if self.is_kw("for") && self.peek_at(1) == &Tok::P("<") {
+            self.bump();
+            self.generics()?;
+        }
+        Ok(())
+    }
+
     /// `A + B<C> + 'a + ?Sized + Fn(X) -> Y`
     fn bounds(&mut self) -> R<Vec<Path>> {
         let mut out = Vec::new();
@@ -638,7 +739,13 @@ impl<'a> Parser<'a> {
                     self.bump();
                     self.path_type()?;
                 }
+                Tok::Ident(w) if w == "use" && self.peek_at(1) == &Tok::P("<") => {
+                    // `impl Trait + use<'a, T>` only says what the type holds on to.
+                    self.bump();
+                    self.generic_args()?;
+                }
                 Tok::Ident(_) | Tok::P("::") => {
+                    self.for_binder()?;
                     if self.is_kw("dyn") {
                         let line = self.line();
                         self.refuse(line, "dyn Trait");
@@ -671,6 +778,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else {
+                self.for_binder()?;
                 let target = self.ty()?;
                 self.expect_p(":")?;
                 let bounds = self.bounds()?;
@@ -1046,7 +1154,7 @@ impl<'a> Parser<'a> {
                 let ret = if self.eat_p("->") { self.ty()? } else { Type::Tuple(vec![]) };
                 Ok(Type::Fn(args, Box::new(ret)))
             }
-            Tok::Ident(_) | Tok::P("::") | Tok::P("<") => Ok(Type::Path(self.path_type()?)),
+            Tok::Ident(_) | Tok::P("::") | Tok::P("<") | Tok::P("<<") => Ok(Type::Path(self.path_type()?)),
             _ => self.fail(format!("expected a type, found {}", self.describe())),
         }
     }
@@ -1058,7 +1166,7 @@ impl<'a> Parser<'a> {
         self.eat_p("::");
         if self.is_lt() {
             // `<T as Trait>::Name`
-            self.bump();
+            self.eat_lt();
             let inner = self.ty()?;
             let mut trait_name = None;
             if self.eat_kw("as") {
@@ -1070,7 +1178,10 @@ impl<'a> Parser<'a> {
             let _ = trait_name;
             let base = match inner {
                 Type::Path(p) => p,
-                _ => return self.fail("a qualified path on this type"),
+                _ => {
+                    self.refuse(line, "an associated type of a trait on a reference or tuple type (<&T as Trait>::Name)");
+                    Path::one("_", line)
+                }
             };
             segs.extend(base.segs);
             while self.eat_p("::") {
@@ -1120,7 +1231,7 @@ impl<'a> Parser<'a> {
     /// `<A, B, Item = C, 'a>` with the `<` next.
     fn generic_args(&mut self) -> R<Vec<Type>> {
         let mut args = Vec::new();
-        self.bump(); // <
+        self.eat_lt();
         while !self.eat_gt() {
             match self.peek().clone() {
                 Tok::Lifetime(_) => {
@@ -1133,6 +1244,11 @@ impl<'a> Parser<'a> {
                     args.push(self.ty()?);
                 }
                 Tok::Int(..) | Tok::Open('{') => {
+                    let line = self.line();
+                    self.refuse(line, "const generics");
+                    self.expr_primary()?;
+                }
+                Tok::Ident(w) if w == "true" || w == "false" => {
                     let line = self.line();
                     self.refuse(line, "const generics");
                     self.expr_primary()?;
@@ -1665,7 +1781,7 @@ impl<'a> Parser<'a> {
         self.eat_p("::");
         if self.is_lt() {
             // `<T as Trait>::method`, `<Vec<i32>>::new`
-            self.bump();
+            self.eat_lt();
             let inner = self.ty()?;
             if self.eat_kw("as") {
                 self.path_type()?;
@@ -1725,6 +1841,15 @@ impl<'a> Parser<'a> {
     }
 
     fn primary(&mut self, no_struct: bool) -> R<Expr> {
+        // An attribute on an expression, as in `fold(init, #[inline] |a, b| a + b)`, changes nothing here.
+        while self.is_p("#") && self.peek_at(1) == &Tok::Open('[') {
+            self.bump();
+            let group = self.skip_group()?;
+            if matches!(group.get(1).map(|t| &t.tok), Some(Tok::Ident(w)) if w == "cfg" || w == "cfg_attr") {
+                // It would decide whether the expression exists, which is not carried over.
+                self.refuse(self.line(), "a #[cfg] on an expression");
+            }
+        }
         let line = self.line();
         match self.peek().clone() {
             Tok::Int(..) | Tok::Float(..) | Tok::Str(_) | Tok::Char(_) | Tok::Byte(_) | Tok::ByteStr(_) => self.literal(),

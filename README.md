@@ -439,9 +439,10 @@ part is refused. Keep all three in version control. A translated file that was e
 unless you pass `--allow-edited`; `bt add` and `bt remove` will not overwrite it, `bt update` will. A crate that is only a program is translated to
 `bt_modules/NAME-VERSION/main.bt` for you to `bt build`.
 
-**Expect many crates to be refused.** Of fourteen small ones tried, four were added. The usual
-reasons are a build script (`build.rs`), `unsafe`, `u128`, `impl Trait` as a return type, and
-procedural macros. A library offers its public functions; generic ones are left out, except those
+**Expect many crates to be refused.** Of thirty popular small ones tried (`dist/crates.sh` repeats the
+test), four were added. The usual reasons are `unsafe` (most of them), `u128`, const generics,
+`impl Trait` as a return type, a build script (`build.rs`) and procedural macros. A refusal says what
+it found, how many places use it and where the first is, and why BackTape does not take it. A library offers its public functions; generic ones are left out, except those
 taking `impl AsRef<str>`, and so are the methods of traits.
 
 ### A few lines of Rust or C inside a .bt file
