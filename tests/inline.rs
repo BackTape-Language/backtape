@@ -122,3 +122,28 @@ fn translate_exe_compiles_then_decompiles() {
     assert_eq!(text(&o.stdout), "499500\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_block_includes_headers_beside_the_program_and_notices_when_they_change() {
+    if !clang() {
+        return;
+    }
+    let dir = scratch("headers");
+    // Run from the parent folder, so the header must be found next to the file, not where bt runs.
+    write(&dir, "prog/mine.h", "#define FACTOR 3\nint scale(int a);\n");
+    write(&dir, "prog/sub/other.h", "#define ADD 100\n");
+    write(&dir, "prog/a.bt", "print! scale(5)\nc! {\n    #include \"mine.h\"\n    #include \"sub/other.h\"\n    int scale(int a) { return a * FACTOR + ADD; }\n}\n");
+    let run = || bt(&dir, &["run", "prog/a.bt"]);
+    let o = run();
+    assert_eq!(text(&o.stdout), "115\n", "{}", text(&o.stderr));
+    // A header edited in place must not be served from the cache.
+    write(&dir, "prog/mine.h", "#define FACTOR 4\nint scale(int a);\n");
+    assert_eq!(text(&run().stdout), "120\n");
+    write(&dir, "prog/sub/other.h", "#define ADD 7\n");
+    assert_eq!(text(&run().stdout), "27\n");
+    // And one that is missing is named.
+    std::fs::remove_file(dir.join("prog/mine.h")).unwrap();
+    let o = run();
+    assert!(!o.status.success() && text(&o.stderr).contains("mine.h"), "{}", text(&o.stderr));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
