@@ -389,6 +389,15 @@ fn locked_version(lock: &str, name: &str) -> Option<String> {
 }
 
 /// A crate with no library: cargo will not list it as a dependency, so it is resolved by itself.
+/// Where cargo keeps the source of the crates it downloaded: `$CARGO_HOME/registry/src`.
+fn registry_sources() -> Option<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| {
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        std::env::var_os(var).map(|h| PathBuf::from(h).join(".cargo"))
+    });
+    Some(home?.join("registry/src"))
+}
+
 fn resolve_program(project: &Path, name: &str, wanted: &Wanted, lock: &str, work: &Path) -> Result<Tree, String> {
     let unknown = || format!("cargo did not resolve '{name}'");
     if let Some(p) = &wanted.path {
@@ -397,12 +406,7 @@ fn resolve_program(project: &Path, name: &str, wanted: &Wanted, lock: &str, work
     }
     // A downloaded one is copied out, so that nothing is written into cargo's registry.
     let version = locked_version(lock, name).ok_or_else(unknown)?;
-    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| {
-        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        std::env::var_os(var).map(|h| PathBuf::from(h).join(".cargo"))
-    });
-    let home = home.ok_or_else(unknown)?;
-    let registries = std::fs::read_dir(home.join("registry/src")).map_err(|_| unknown())?;
+    let registries = std::fs::read_dir(registry_sources().ok_or_else(unknown)?).map_err(|_| unknown())?;
     let source = registries.flatten().map(|r| r.path().join(format!("{name}-{version}"))).find(|d| d.is_dir()).ok_or_else(unknown)?;
     let copy = work.join(format!("program-{name}"));
     copy_dir(&source, &copy).map_err(|e| format!("cannot copy the source of {name}: {e}"))?;
@@ -444,13 +448,14 @@ fn label(p: &Package) -> String {
 
 /// Translates one dependency of the project, with all it uses inside the one file.
 fn translate_dependency(tree: &Tree, id: &str, out: &Path) -> Result<PathBuf, Vec<String>> {
+    let registry = registry_sources().unwrap_or_default();
     let all = closure(tree, id);
     let package = &tree.packages[id];
     let mut refused = Vec::new();
     for dep in &all {
         let p = &tree.packages[dep];
         if let Some(why) = p.barrier {
-            refused.push(format!("{}: cannot be translated: {why} ({})\n  It runs code while it is built, which BackTape does not do.", label(p), inside_registry(&p.manifest.display().to_string())));
+            refused.push(format!("{}: cannot be translated: {why} ({})\n  It runs code while it is built, which BackTape does not do.", label(p), inside_registry(&p.manifest.display().to_string(), &registry)));
         }
     }
     if !refused.is_empty() {
@@ -476,14 +481,14 @@ fn translate_dependency(tree: &Tree, id: &str, out: &Path) -> Result<PathBuf, Ve
     args.push(package.root.display().to_string());
     let report = feature_translate("rust", &args).map_err(|e| vec![e])?;
     if !report.refused.is_empty() {
-        return Err(grouped(&report.refused));
+        return Err(grouped(&report.refused, &registry));
     }
     report.written.first().map(PathBuf::from).ok_or_else(|| vec![format!("{}: the rust feature wrote nothing", label(package))])
 }
 
 /// What a crate was refused for: one entry for each construct, with how many places use it, the
 /// first of them, and a sentence on why, most used first.
-fn grouped(refused: &[Refused]) -> Vec<String> {
+fn grouped(refused: &[Refused], registry: &Path) -> Vec<String> {
     // A method that is refused gives its result the type `()`, and what is said about that
     // afterwards only repeats the first mistake. A `()` inside a type that is fine says nothing of the kind.
     let follows = |r: &Refused| {
@@ -508,7 +513,7 @@ fn grouped(refused: &[Refused]) -> Vec<String> {
     groups
         .into_iter()
         .map(|(what, count, first)| {
-            let at = format!("{}:{}", inside_registry(&first.file), first.line);
+            let at = format!("{}:{}", inside_registry(&first.file, registry), first.line);
             let mut text = if count == 1 { format!("{what} ({at})") } else { format!("{what} ({count} places, first at {at})") };
             if let Some(why) = why_refused(&first.construct) {
                 text.push_str(&format!("\n  {why}"));
@@ -523,19 +528,17 @@ fn grouped(refused: &[Refused]) -> Vec<String> {
 const MOST_KINDS: usize = 6;
 
 /// A file of a downloaded crate without the long path to cargo's cache in front of it, written with
-/// `/` whatever the system uses. A path that is not in a registry is only given the same slashes.
-fn inside_registry(file: &str) -> String {
+/// `/` whatever the system uses. `registry` is cargo's `registry/src`; a path that is not below it
+/// is only given the same slashes.
+fn inside_registry(file: &str, registry: &Path) -> String {
     let file = file.replace('\\', "/");
-    // `.../registry/src/INDEX-HASH/crate-1.0.0/...`, where the folder named after the index ends in 16 hex digits.
-    let parts: Vec<&str> = file.split('/').collect();
-    for i in 0..parts.len().saturating_sub(3) {
-        let index = parts[i + 2];
-        let hashed = index.rsplit_once('-').is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
-        if parts[i] == "registry" && parts[i + 1] == "src" && hashed {
-            return parts[i + 3..].join("/");
-        }
+    let root = registry.to_string_lossy().replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    // `registry/src/INDEX/crate-1.0.0/...`: below the root, the folder of the index comes first.
+    match file.strip_prefix(root).and_then(|rest| rest.strip_prefix('/')).filter(|_| !root.is_empty()).and_then(|rest| rest.split_once('/')) {
+        Some((_, crate_file)) => crate_file.to_string(),
+        None => file,
     }
-    file
 }
 
 /// One sentence on why BackTape does not take a construct, where there is something to say.
@@ -929,9 +932,9 @@ mod refusal_tests {
             refused("x.rs", 6, "the method remainder on ()"),
             refused("x.rs", 7, "this cannot be looped over"),
         ];
-        let text = grouped(&found);
+        let text = grouped(&found, Path::new("/h/.cargo/registry/src"));
         assert_eq!(text.len(), 3, "{text:?}");
-        assert!(grouped(&(0..9).map(|i| refused("x.rs", 1, &format!("thing{i}"))).collect::<Vec<_>>()).last().unwrap().starts_with("and 3 more kinds"));
+        assert!(grouped(&(0..9).map(|i| refused("x.rs", 1, &format!("thing{i}"))).collect::<Vec<_>>(), Path::new("")).last().unwrap().starts_with("and 3 more kinds"));
         assert!(text[0].starts_with("unsafe is not supported (2 places, first at a-1.0.0/src/lib.rs:9)"), "{}", text[0]);
         assert!(text[0].contains("no raw memory"));
         assert!(text[1].starts_with("u128 is not supported (a-1.0.0/src/lib.rs:4)"), "{}", text[1]);
@@ -940,21 +943,29 @@ mod refusal_tests {
         assert!(!text.join("\n").contains("/h/"), "the path to the cargo cache is not shown");
         // A `()` inside a type that is fine is its own refusal.
         let own = [refused("x.rs", 1, "the method reserve_exact on Vec<()>"), refused("x.rs", 2, "the method to_le_bytes on u64")];
-        assert_eq!(grouped(&own).len(), 2);
+        assert_eq!(grouped(&own, Path::new("")).len(), 2);
         let pair = [refused("x.rs", 1, "the method chunks_exact on Vec<u8>"), refused("x.rs", 2, "types do not agree in an argument: () and Vec<u8>")];
-        assert_eq!(grouped(&pair).len(), 1);
+        assert_eq!(grouped(&pair, Path::new("")).len(), 1);
     }
 }
 
 #[cfg(test)]
 mod registry_path_tests {
     use super::inside_registry;
+    use std::path::Path;
 
     #[test]
-    fn only_a_cargo_registry_is_cut_and_both_slashes_work() {
-        assert_eq!(inside_registry("/h/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/a-1.0.0/src/lib.rs"), "a-1.0.0/src/lib.rs");
-        assert_eq!(inside_registry("C:\\Users\\u\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\a-1.0.0\\src\\lib.rs"), "a-1.0.0/src/lib.rs");
-        // A crate of the user's that happens to sit in a folder called registry/src.
-        assert_eq!(inside_registry("/work/registry/src/local/src/lib.rs"), "/work/registry/src/local/src/lib.rs");
+    fn only_cargos_own_registry_is_cut_and_both_slashes_work() {
+        let root = Path::new("/h/.cargo/registry/src");
+        assert_eq!(inside_registry("/h/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/a-1.0.0/src/lib.rs", root), "a-1.0.0/src/lib.rs");
+        // A custom CARGO_HOME, and a system that writes `\\`.
+        let custom = Path::new("D:\\cargo\\registry\\src");
+        assert_eq!(inside_registry("D:\\cargo\\registry\\src\\index-1\\a-1.0.0\\src\\lib.rs", custom), "a-1.0.0/src/lib.rs");
+        // A crate of the user's in a folder that only looks like a registry, even with a 16-digit hex name.
+        for local in ["/work/registry/src/local/src/lib.rs", "/work/registry/src/local-0123456789abcdef/src/lib.rs"] {
+            assert_eq!(inside_registry(local, root), local);
+        }
+        // Without a known registry nothing is cut.
+        assert_eq!(inside_registry("/h/.cargo/registry/src/i/a-1/src/lib.rs", Path::new("")), "/h/.cargo/registry/src/i/a-1/src/lib.rs");
     }
 }

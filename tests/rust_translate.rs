@@ -151,7 +151,7 @@ fn the_crate_folder_is_known_for_a_bare_root_and_links_do_not_lead_out() {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("outside.rs"), "pub fn leaked() -> i64 { 9 }\n").unwrap();
     let outside = dir.join("outside.rs");
-    std::fs::write(dir.join("src/lib.rs"), format!("#[path = \"{}\"]\nmod m;\npub fn f() -> i64 {{ 1 }}\n", outside.display())).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), format!("#[path = \"{}\"]\nmod m;\npub fn f() -> i64 {{ 1 }}\n", outside.display().to_string().replace('\\', "/"))).unwrap();
     let run = || Command::new(FEATURE).current_dir(dir.join("src")).args(["translate", "--out", "../out", "lib.rs"]).output().unwrap();
     let o = run();
     assert_eq!(o.status.code(), Some(1), "{}", json_of(&o));
