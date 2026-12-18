@@ -177,7 +177,7 @@ fn mistakes_are_explained() {
     hub.stops("import \"github.com/me/../ok@v1\"\n", "bad address");
     hub.stops("import \"github.com/me/lib/../../ok@v1\"\n", "bad address");
     hub.stops("import \"github.com/me/lib/ok@v9\"\n", "cannot fetch github.com/me/lib@v9");
-    hub.stops("import \"github.com/me/lib/nothing@v1\"\n", "cannot read");
+    hub.stops("import \"github.com/me/lib/nothing@v1\"\n", "cannot find the module");
     hub.stops("import \"ok@v1\"\n", "only an address has a version");
 }
 
