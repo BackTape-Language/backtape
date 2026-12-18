@@ -1,0 +1,4 @@
+unused_typo_in_call_chain.bt:2:11: error: unknown function 'sortt'
+  print! xs.sortt()
+            ^^^^^
+  help: did you mean 'sort'?

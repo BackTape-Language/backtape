@@ -1,0 +1,3 @@
+fn_missing_paren.bt:1:7: error: expected a parameter name, found '{'
+  fn f( { }
+        ^

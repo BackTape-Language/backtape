@@ -1,0 +1,4 @@
+two_statements.bt:1:8: error: expected end of line, found 'y'
+  x := 1 y := 2
+         ^
+  help: write one statement on each line, or separate them with ';'

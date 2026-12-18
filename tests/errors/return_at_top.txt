@@ -1,0 +1,3 @@
+return_at_top.bt:1:1: error: 'return' only works inside a function; use exit! to stop
+  return 1
+  ^

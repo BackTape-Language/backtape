@@ -1,0 +1,3 @@
+closure_effect.bt:1:13: error: a closure cannot touch the outside world, so it cannot call 'print!'
+  f := fn() { print!("x") }
+              ^

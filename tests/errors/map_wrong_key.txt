@@ -1,0 +1,3 @@
+map_wrong_key.bt:2:10: error: expected str, found int
+  print! m[0]
+           ^

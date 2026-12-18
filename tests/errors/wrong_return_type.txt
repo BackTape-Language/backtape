@@ -1,0 +1,3 @@
+wrong_return_type.bt:1:1: error: function 'f' should give int but its last line gives str
+  fn f() -> int { "a" }
+  ^

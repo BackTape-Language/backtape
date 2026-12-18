@@ -1,0 +1,4 @@
+missing_field.bt:3:10: error: 'P' has no field 'z'
+  print! p.z
+           ^
+  help: did you mean 'x'?

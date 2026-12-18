@@ -48,6 +48,8 @@ struct Var {
     constant: bool,
     /// A top-level `$` constant: every function reads the same value, so nothing may change it.
     shared: bool,
+    /// Where it was made (line, column); `(0, 0)` when nobody wrote it.
+    at: (u32, u32),
 }
 
 /// The first name given twice. `_` is a name nobody reads, so it may repeat.
@@ -98,6 +100,33 @@ struct Checker<'a> {
 type R<T> = Result<T, Error>;
 
 const NO_STORE: &str = "a file cannot be stored: pass it to a function or use it where it was opened";
+
+/// How many single-letter changes turn `a` into `b`.
+fn values(n: usize) -> String {
+    format!("{n} value{}", if n == 1 { "" } else { "s" })
+}
+
+/// How many single-letter changes turn `a` into `b`.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(x != *y)).min(row[j] + 1).min(above + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// The name nearest to `word`, when it is near enough to be a slip of the fingers.
+fn closest<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let limit = (word.chars().count() / 3).clamp(1, 2);
+    names.into_iter().filter(|n| *n != word && !n.starts_with("__")).map(|n| (distance(word, n), n)).filter(|(d, _)| *d <= limit).min_by_key(|(d, n)| (*d, n.len(), *n)).map(|(_, n)| n)
+}
 
 fn err<T>(e: &Expr, msg: impl Into<String>) -> R<T> {
     Err(Error::new(e.line, e.col, msg.into()))
@@ -162,7 +191,14 @@ impl Types {
                     None if self.templates.contains_key(n) => {
                         return err_at(*line, format!("'{n}' needs its types: {n}<...>"));
                     }
-                    None => return err_at(*line, format!("unknown type '{n}'")),
+                    None => {
+                        let names = self.names.keys().map(String::as_str).chain(self.templates.keys().map(String::as_str)).chain(["int", "str", "float", "bool"]);
+                        let e = Error::new(*line, 1, format!("unknown type '{n}'"));
+                        return Err(match closest(n, names) {
+                            Some(t) => e.help(format!("did you mean '{t}'?")),
+                            None => e,
+                        });
+                    }
                 },
             },
             TyExpr::Fn(params, ret, _) => {
@@ -515,7 +551,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
                 None => None,
             };
             let ty = ck.expr(&mut value, want.as_ref())?;
-            let var = Var { name: name.clone(), ty: ty.clone(), constant: true, shared: true };
+            let var = Var { name: name.clone(), ty: ty.clone(), constant: true, shared: true, at: (0, 0) };
             ck.scopes[0].push(var.clone());
             ck.globals.push(var);
             consts.push((name, ty));
@@ -626,6 +662,13 @@ impl Checker<'_> {
         }
     }
 
+    /// Keep a mistake that does not stop the statement from being checked.
+    fn soft(&mut self, r: R<()>) {
+        if let Err(e) = r {
+            self.note(e);
+        }
+    }
+
     /// Check one statement; a mistake in it is kept, and what it would have made is marked so that
     /// the lines that use it are not blamed too.
     fn statement(&mut self, s: &mut Stmt) {
@@ -644,7 +687,7 @@ impl Checker<'_> {
                 }
                 // A written type is still good to know, whatever the value was.
                 match ann.as_ref().and_then(|t| self.types.resolve(t, &self.bindings).ok()) {
-                    Some(ty) => self.scopes.last_mut().unwrap().push(Var { name: name.clone(), ty, constant: false, shared: false }),
+                    Some(ty) => self.scopes.last_mut().unwrap().push(Var { name: name.clone(), ty, constant: false, shared: false, at: (0, 0) }),
                     None => {
                         self.poisoned.insert(name.clone());
                     }
@@ -672,7 +715,7 @@ impl Checker<'_> {
         self.effects = f.prelude || f.name.split('<').next().unwrap_or_default().ends_with('!');
         self.scopes = vec![Vec::new()];
         for ((name, _), ty) in f.params.iter().zip(&params) {
-            self.scopes[0].push(Var { name: name.clone(), ty: ty.clone(), constant: false, shared: false });
+            self.scopes[0].push(Var { name: name.clone(), ty: ty.clone(), constant: false, shared: false, at: (0, 0) });
         }
         let want = (ret != Ty::Unit).then_some(ret);
         let got = self.block(&mut f.body, want.as_ref());
@@ -703,7 +746,7 @@ impl Checker<'_> {
     fn instantiate(&mut self, t: &Func, args: &mut [Expr], line: u32, col: u32) -> R<(String, Ty)> {
         let fail = |msg: String| Err::<(String, Ty), _>(Error::new(line, col, msg));
         if t.params.len() != args.len() {
-            return fail(format!("'{}' takes {} values, given {}", t.name, t.params.len(), args.len()));
+            return fail(format!("'{}' takes {}, given {}", t.name, values(t.params.len()), args.len()));
         }
         let mut bound = HashMap::new();
         for (a, (_, want)) in args.iter_mut().zip(&t.params) {
@@ -845,7 +888,7 @@ impl Checker<'_> {
 
     fn stmt(&mut self, s: &mut Stmt) -> R<()> {
         match s {
-            Stmt::Let { name, ann, value, line } => {
+            Stmt::Let { name, ann, value, line, col } => {
                 let want = match ann {
                     Some(t) => Some(self.types.resolve(t, &self.bindings)?),
                     None => None,
@@ -858,13 +901,18 @@ impl Checker<'_> {
                     return err(value, format!("'{name}' is {}, found {}", self.name_of(w), self.name_of(&ty)));
                 }
                 if self.scopes.last().unwrap().iter().any(|v| v.name == *name) {
-                    return err_at(*line, format!("'{name}' already exists here; use '=' to change it"));
+                    let first = self.scopes.last().unwrap().iter().find(|v| v.name == *name).map(|v| v.at).filter(|at| *at != (0, 0));
+                    let e = Error::new(*line, *col, format!("'{name}' already exists here")).len(name.len()).help(format!("to change it write '{name} = ...'"));
+                    return Err(match first {
+                        Some((l, c)) => e.also(l, c, "first made here"),
+                        None => e,
+                    });
                 }
                 let constant = is_const_expr(value);
                 // Only the main file's own top level has one scope.
                 let shared = constant && self.scopes.len() == 1;
                 let ty = want.unwrap_or(ty);
-                self.scopes.last_mut().unwrap().push(Var { name: name.clone(), ty, constant, shared });
+                self.scopes.last_mut().unwrap().push(Var { name: name.clone(), ty, constant, shared, at: (*line, *col) });
             }
             Stmt::Assign { target, op, value, line } => {
                 let ty = self.target(target, *line)?;
@@ -892,7 +940,7 @@ impl Checker<'_> {
             }
             Stmt::For { var, iter, body, .. } => {
                 let ty = self.iter(iter)?;
-                self.scopes.push(vec![Var { name: var.clone(), ty, constant: false, shared: false }]);
+                self.scopes.push(vec![Var { name: var.clone(), ty, constant: false, shared: false, at: (0, 0) }]);
                 self.loops += 1;
                 self.block(body, None)?;
                 self.loops -= 1;
@@ -908,7 +956,7 @@ impl Checker<'_> {
                 if let Some(fail) = fail {
                     self.block(fail, None)?;
                 }
-                self.scopes.push(vec![Var { name: var.clone(), ty: Ty::File, constant: false, shared: false }]);
+                self.scopes.push(vec![Var { name: var.clone(), ty: Ty::File, constant: false, shared: false, at: (0, 0) }]);
                 let result = self.block(body, None);
                 self.scopes.pop();
                 self.dead_files.insert(var.clone());
@@ -1011,10 +1059,15 @@ impl Checker<'_> {
                 let ExprKind::Var(name) = &t.kind else { return err(t, "cannot declare this") };
                 // `_` throws a value away, so it may come back.
                 if name != "_" && self.scopes.last().unwrap().iter().any(|v| v.name == *name) {
-                    return err(t, format!("'{name}' already exists here; use '=' to change it"));
+                    let first = self.scopes.last().unwrap().iter().find(|v| v.name == *name).map(|v| v.at).filter(|at| *at != (0, 0));
+                    let e = Error::new(t.line, t.col, format!("'{name}' already exists here")).len(name.len()).help(format!("to change it write '{name} = ...'"));
+                    return Err(match first {
+                        Some((l, c)) => e.also(l, c, "first made here"),
+                        None => e,
+                    });
                 }
                 // Never a `$` constant: only `name := $ value` is one.
-                let var = Var { name: name.clone(), ty: ty.clone(), constant: false, shared: false };
+                let var = Var { name: name.clone(), ty: ty.clone(), constant: false, shared: false, at: (t.line, t.col) };
                 self.scopes.last_mut().unwrap().push(var);
                 t.ty = ty;
             }
@@ -1152,7 +1205,9 @@ impl Checker<'_> {
             (_, i) => self.types.records[i.expect("an enum")].variants.iter().map(|v| (v.0.clone(), v.1.len())).collect(),
         };
         let Some(tag) = declared.iter().position(|v| v.0 == variant) else {
-            return fail(format!("'{name}' has no variant '{variant}'"));
+            let names: Vec<&str> = declared.iter().map(|v| v.0.as_str()).collect();
+            let help = closest(&variant, names.iter().copied()).map_or_else(|| format!("'{name}' has the variants {}", names.join(", ")), |n| format!("did you mean '{n}'?"));
+            return Err(Error::new(line, col, format!("'{name}' has no variant '{variant}'")).len(variant.len()).help(help));
         };
         let n = declared[tag].1;
         if n != args.len() {
@@ -1246,7 +1301,7 @@ impl Checker<'_> {
             }
             case.tag = tag;
             case.binds = binds.clone();
-            let vars = binds.iter().zip(holds).map(|(n, t)| Var { name: n.clone(), ty: t.clone(), constant: false, shared: false });
+            let vars = binds.iter().zip(holds).map(|(n, t)| Var { name: n.clone(), ty: t.clone(), constant: false, shared: false, at: (0, 0) });
             self.scopes.push(vars.collect());
             let hint = (result != Ty::Never).then(|| result.clone());
             let t = self.block(&mut case.body, hint.as_ref().or(want))?;
@@ -1339,7 +1394,11 @@ impl Checker<'_> {
                         return fail(format!("'{name}' is a function; to pass it as a value write 'fn(...) {{ {name}(...) }}'"));
                     }
                     None if self.poisoned.contains(name) => return Err(Error::new(0, 0, String::new())),
-                    None => return fail(format!("'{name}' does not exist")),
+                    None => {
+                        let names = self.scopes.iter().flatten().map(|v| v.name.as_str()).chain(self.sigs.keys().map(String::as_str));
+                        let help = closest(name, names).map_or_else(|| format!("make it first with '{name} := ...'"), |n| format!("did you mean '{n}'?"));
+                        return Err(Error::new(line, col, format!("'{name}' does not exist")).len(name.len()).help(help));
+                    }
                 }
             }
             ExprKind::Unary(op, x) => match op {
@@ -1424,7 +1483,16 @@ impl Checker<'_> {
             ExprKind::Field(base, field) => match self.expr(base, None)? {
                 Ty::Rec(i) => match self.types.records[i].fields.iter().find(|f| f.0 == *field) {
                     Some(f) => f.1.clone(),
-                    None => return fail(format!("'{}' has no field '{field}'", self.types.records[i].name)),
+                    None => {
+                        let record = &self.types.records[i];
+                        let names: Vec<&str> = record.fields.iter().map(|f| f.0.as_str()).collect();
+                        let help = closest(field, names.iter().copied()).map(|n| format!("did you mean '{n}'?")).or_else(|| (!names.is_empty()).then(|| format!("'{}' has the fields {}", record.name, names.join(", "))));
+                        let e = Error::new(line, col, format!("'{}' has no field '{field}'", record.name)).len(field.len());
+                        return Err(match help {
+                            Some(h) => e.help(h),
+                            None => e,
+                        });
+                    }
                 },
                 t => return fail(format!("{} has no field '{field}'", self.name_of(&t))),
             },
@@ -1552,7 +1620,7 @@ impl Checker<'_> {
             }
             ExprKind::Each { var, source, filter, body, .. } => {
                 let elem = self.iter(source)?;
-                self.scopes.push(vec![Var { name: var.clone(), ty: elem, constant: false, shared: false }]);
+                self.scopes.push(vec![Var { name: var.clone(), ty: elem, constant: false, shared: false, at: (0, 0) }]);
                 let saved = (self.effects, self.each_floor, self.loops);
                 self.effects = false;
                 self.each_floor = self.scopes.len() - 1;
@@ -1623,7 +1691,7 @@ impl Checker<'_> {
                 };
                 let saved = (std::mem::replace(&mut self.ret, ret_ty.clone()), self.effects, self.loops, self.each_floor);
                 (self.effects, self.loops, self.each_floor) = (false, 0, 0);
-                let own = params.iter().zip(&params_ty).map(|(p, ty)| Var { name: p.0.clone(), ty: ty.clone(), constant: false, shared: false });
+                let own = params.iter().zip(&params_ty).map(|(p, ty)| Var { name: p.0.clone(), ty: ty.clone(), constant: false, shared: false, at: (0, 0) });
                 self.scopes.push(own.collect());
                 self.lambdas.push((self.scopes.len() - 1, Vec::new()));
                 let wanted = (ret_ty != Ty::Unit).then(|| ret_ty.clone());
@@ -1654,7 +1722,7 @@ impl Checker<'_> {
                 if let Some(t) = templates.get(name)
                     && self.visible(name)
                 {
-                    self.may_call(name, line, col)?;
+                    self.soft(self.may_call(name, line, col));
                     let (instance, ret) = self.instantiate(t, args, line, col)?;
                     *name = instance;
                     return Ok(ret);
@@ -1823,19 +1891,22 @@ impl Checker<'_> {
         let visible = self.visible(name);
         let user = self.sigs.get(name).filter(|_| visible).map(|s| (s.params.clone(), s.ret.clone()));
         let external = self.externs.iter().find(|x| visible && x.name == name);
-        self.may_call(name, line, col)?;
+        // Not stopping here, so the arguments are checked too and their mistakes are reported with it.
+        self.soft(self.may_call(name, line, col));
         if let Some((params, ret)) = user {
             if params.len() != args.len() {
-                return fail(format!("'{name}' takes {} values, given {}", params.len(), args.len()));
+                let shape = params.iter().map(|t| self.name_of(t)).collect::<Vec<_>>().join(", ");
+                return Err(Error::new(line, col, format!("'{name}' takes {}, given {}", values(params.len()), args.len())).len(name.len()).help(format!("it is written {name}({shape})")));
             }
-            for (a, t) in args.iter_mut().zip(&params) {
+            for (n, (a, t)) in args.iter_mut().zip(&params).enumerate() {
                 if self.file_arg(a) {
                     if *t != Ty::File && !(self.prelude && *t == Ty::Int) {
                         return err(a, format!("expected {}, found file", self.name_of(t)));
                     }
                     continue;
                 }
-                self.expect(a, t)?;
+                let shape = params.iter().map(|t| self.name_of(t)).collect::<Vec<_>>().join(", ");
+                self.expect(a, t).map_err(|e| e.help_if_none(format!("value {} of '{name}', which is written {name}({shape})", n + 1)))?;
             }
             return Ok(ret);
         }
@@ -1960,13 +2031,22 @@ impl Checker<'_> {
                 }
                 let known = ["print!", "show!", "read!", "write!", "open!", "create!", "append!", "lines!", "chunks!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
                 if known.contains(&name) {
-                    return fail(format!("'{name}' does not work with ({})", given.join(", ")));
+                    let e = Error::new(line, col, format!("'{name}' does not work with ({})", given.join(", "))).len(name.len());
+                    return Err(match (name, types.first()) {
+                        ("push", Some(Ty::List(t))) => e.help(format!("the list holds {}, so push {}", self.name_of(t), self.name_of(t))),
+                        _ => e,
+                    });
                 }
                 let bang = format!("{name}!");
                 if known.contains(&bang.as_str()) || self.sigs.contains_key(&bang) {
                     return fail(format!("'{name}' touches the outside world; write it as '{bang}'"));
                 }
-                return fail(format!("unknown function '{name}'"));
+                let near = closest(name, known.iter().copied().chain(self.sigs.keys().map(String::as_str)).chain(self.templates.keys().map(String::as_str)));
+                let e = Error::new(line, col, format!("unknown function '{name}'")).len(name.len());
+                return Err(match near {
+                    Some(n) => e.help(format!("did you mean '{n}'?")),
+                    None => e,
+                });
             }
         };
         if matches!(name, "push" | "pop" | "sort" | "remove") && !self.prelude {
@@ -2271,5 +2351,29 @@ fn unshareable(prog: &Program) -> HashSet<String> {
         if bad.len() == before {
             return bad;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_names_are_suggested_and_far_ones_are_not() {
+        assert_eq!(distance("lenn", "len"), 1);
+        assert_eq!(distance("kitten", "sitting"), 3);
+        assert_eq!(closest("lenn", ["len", "sum"]), Some("len"));
+        assert_eq!(closest("totl", ["total", "x"]), Some("total"));
+        // Too different, the same word, and the runtime's own names are never offered.
+        assert_eq!(closest("banana", ["len", "sum"]), None);
+        assert_eq!(closest("len", ["len"]), None);
+        assert_eq!(closest("lenn", ["__len"]), None);
+        // The nearest wins, then the shorter.
+        assert_eq!(closest("sorr", ["sort", "sorry", "sore"]), Some("sore"));
+    }
+
+    #[test]
+    fn plural_is_right_for_one() {
+        assert_eq!((values(1), values(2)), ("1 value".to_string(), "2 values".to_string()));
     }
 }

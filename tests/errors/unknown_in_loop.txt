@@ -1,0 +1,4 @@
+unknown_in_loop.bt:1:31: error: 'j' does not exist
+  for i in range(0, 3) { print! j }
+                                ^
+  help: did you mean 'i'?

@@ -1,0 +1,4 @@
+typo_user_method.bt:2:10: error: unknown function 'doble'
+  print! 3.doble()
+           ^^^^^
+  help: did you mean 'double'?

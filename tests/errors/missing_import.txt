@@ -1,0 +1,2 @@
+missing_import.bt:1: error: cannot find the module 'nothing_here': there is no file nothing_here.bt
+  help: put nothing_here.bt beside this file, or add it with 'bt add'

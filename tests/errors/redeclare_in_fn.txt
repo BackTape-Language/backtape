@@ -1,0 +1,7 @@
+redeclare_in_fn.bt:3:5: error: 'x' already exists here
+      x := 6
+      ^
+  help: to change it write 'x = ...'
+redeclare_in_fn.bt:2:5: note: first made here
+      x := 5
+      ^

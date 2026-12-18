@@ -297,8 +297,8 @@ impl Parser {
             return Err(fail());
         }
         match self.stmt()? {
-            Stmt::Let { name, ann, value, line } if matches!(value.kind, ExprKind::Comptime(_)) => {
-                Ok(Stmt::Let { name: format!("{}.{name}", self.names.module), ann, value, line })
+            Stmt::Let { name, ann, value, line, col } if matches!(value.kind, ExprKind::Comptime(_)) => {
+                Ok(Stmt::Let { name: format!("{}.{name}", self.names.module), ann, value, line, col })
             }
             _ => Err(fail()),
         }
@@ -307,7 +307,11 @@ impl Parser {
     fn end_of_stmt(&mut self) -> R<()> {
         match self.peek() {
             Tok::Newline | Tok::Eof | Tok::Punct(";" | "}" | ">]") => Ok(()),
-            _ => self.err(format!("expected end of line, found {}", self.found())),
+            _ => {
+                let (line, col) = self.here();
+                let len = if let Tok::Ident(n) = self.peek() { n.len() } else { 1 };
+                Err(Error::new(line, col, format!("expected end of line, found {}", self.found())).len(len).help("write one statement on each line, or separate them with ';'"))
+            }
         }
     }
 
@@ -548,8 +552,10 @@ impl Parser {
 
     fn braces(&mut self) -> R<Vec<Stmt>> {
         self.skip_newlines();
+        let open = self.here();
         self.expect("{")?;
-        self.body("}")
+        // Said once, by the innermost block that is left open.
+        self.body("}").map_err(|e| if e.msg.ends_with("before end of file") && e.also.is_none() { e.also(open.0, open.1, "this '{' is never closed") } else { e })
     }
 
     fn body(&mut self, close: &str) -> R<Vec<Stmt>> {
@@ -617,7 +623,7 @@ impl Parser {
     }
 
     fn stmt(&mut self) -> R<Stmt> {
-        let line = self.here().0;
+        let (line, col) = self.here();
         if self.eat_kw("while") {
             let cond = self.expr()?;
             return Ok(Stmt::While { cond, body: self.braces()? });
@@ -642,7 +648,7 @@ impl Parser {
                 let cond = Expr::new(ExprKind::Call(more.into(), vec![args[0].clone()]), line, col);
                 let value = Expr::new(ExprKind::Call(take.into(), args.clone()), line, col);
                 // Each trip is a rewind block, so the piece is given back before the next is read.
-                let mut once = vec![Stmt::Let { name: var, ann: None, value, line }];
+                let mut once = vec![Stmt::Let { name: var, ann: None, value, line, col }];
                 once.extend(self.braces()?);
                 let body = vec![Stmt::Expr(Expr::new(ExprKind::Rewind(once), line, col))];
                 return Ok(Stmt::While { cond, body });
@@ -678,7 +684,7 @@ impl Parser {
             let ann = if self.eat(":") { Some(self.type_expr()?) } else { None };
             self.expect(":=")?;
             let value = self.expr()?;
-            return Ok(Stmt::Let { name, ann, value, line });
+            return Ok(Stmt::Let { name, ann, value, line, col });
         }
         let e = self.expr()?;
         if self.is(",") {
@@ -888,6 +894,8 @@ impl Parser {
                 e = Expr::new(ExprKind::Index(Box::new(e), Box::new(i)), line, col);
             } else if self.is(".") {
                 self.bump();
+                // A mistake in a field or method is shown under its name, not under the dot.
+                let (line, col) = self.here();
                 let name = self.name("a field or method name")?;
                 if self.is("(") && !self.spaced() {
                     let mut args = vec![e];
@@ -917,8 +925,13 @@ impl Parser {
             args.push(self.expr()?);
             self.skip_newlines();
             if !self.eat(",") {
-                self.expect(")")?;
-                return Ok(args);
+                if self.eat(")") {
+                    return Ok(args);
+                }
+                let e = Error::new(self.here().0, self.here().1, format!("expected ')', found {}", self.found()));
+                // Another value straight after one is most often a forgotten comma.
+                let another = !matches!(self.peek(), Tok::Newline | Tok::Eof | Tok::Punct(_));
+                return Err(if another { e.help("a comma may be missing between two values") } else { e });
             }
         }
     }

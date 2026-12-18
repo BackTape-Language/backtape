@@ -1,0 +1,3 @@
+unknown_type.bt:1:1: error: unknown type 'Foo'
+  x: Foo := 1
+  ^

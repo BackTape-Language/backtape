@@ -1,0 +1,4 @@
+typo_long_variable.bt:2:8: error: 'totl' does not exist
+  print! totl
+         ^^^^
+  help: did you mean 'total'?

@@ -1,0 +1,3 @@
+if_not_bool.bt:1:4: error: expected bool, found int
+  if 1 { print!("x") }
+     ^

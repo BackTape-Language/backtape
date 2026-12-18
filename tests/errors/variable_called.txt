@@ -1,0 +1,3 @@
+variable_called.bt:2:8: error: 'x' is a variable, not a function
+  print! x(1)
+         ^

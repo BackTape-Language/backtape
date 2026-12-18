@@ -1,0 +1,4 @@
+unknown_variant.bt:2:14: error: 'Color' has no variant 'Blue'
+  print! Color.Blue
+               ^^^^
+  help: 'Color' has the variants Red, Green

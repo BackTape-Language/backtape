@@ -200,6 +200,14 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
                     strip_mark(&mut module);
                     module
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // A module from a repository has no folder of the user's to point at.
+                    return fail(if fence.is_some() {
+                        format!("cannot find the module '{spec}': that repository has no file {name}.bt there")
+                    } else {
+                        format!("cannot find the module '{spec}': there is no file {}\n  help: put {spec}.bt beside this file, or add it with 'bt add'", file.display())
+                    });
+                }
                 Err(e) => return fail(format!("cannot read {}: {e}", file.display())),
             };
             if let Some((_, dir)) = &fence {

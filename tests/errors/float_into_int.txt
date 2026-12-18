@@ -1,0 +1,3 @@
+float_into_int.bt:1:11: error: 'x' is int, found float
+  x: int := 2.5
+            ^

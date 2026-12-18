@@ -1,0 +1,3 @@
+string_plus_int.bt:1:12: error: both sides must have the same type, found str and int (use float(), int() or str())
+  print! "a" + 1
+             ^

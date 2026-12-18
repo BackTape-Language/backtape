@@ -51,6 +51,12 @@ pub struct Error {
     pub msg: String,
     /// Mistakes found after this one, in the order of the file.
     pub more: Vec<Error>,
+    /// How many characters from `col` to underline: the whole word, not one spot.
+    pub len: u32,
+    /// What to try, on a line of its own under the mistake.
+    pub help: Option<String>,
+    /// A second place that explains this one: line, column and what is there.
+    pub also: Option<(u32, u32, String)>,
 }
 
 /// The most mistakes reported at once.
@@ -58,7 +64,28 @@ const MOST_ERRORS: usize = 20;
 
 impl Error {
     pub fn new(line: u32, col: u32, msg: String) -> Error {
-        Error { line, col, msg, more: Vec::new() }
+        Error { line, col, msg, more: Vec::new(), len: 1, help: None, also: None }
+    }
+
+    /// Underline `len` characters from the column.
+    pub fn len(mut self, len: usize) -> Error {
+        self.len = len.max(1) as u32;
+        self
+    }
+
+    /// Adds help unless the mistake already has some.
+    pub fn help_if_none(self, text: impl Into<String>) -> Error {
+        if self.help.is_some() { self } else { self.help(text) }
+    }
+
+    pub fn help(mut self, text: impl Into<String>) -> Error {
+        self.help = Some(text.into());
+        self
+    }
+
+    pub fn also(mut self, line: u32, col: u32, text: impl Into<String>) -> Error {
+        self.also = Some((line, col, text.into()));
+        self
     }
 
     /// Every mistake found, as one error: the first by position, then the rest.
@@ -90,22 +117,70 @@ impl Error {
     }
 
     fn show_one(&self, path: &str, source: &str) -> String {
-        let (path, line) = match modules::locate(source, self.line) {
-            (Some(spec), line) => {
-                (Path::new(path).with_file_name("").join(format!("{spec}.bt")).display().to_string(), line)
-            }
-            (None, line) => (path.to_string(), line),
-        };
-        let mut out = format!("{path}:{line}:{}: error: {}", self.col, self.msg);
-        if let Some(text) = source.lines().nth((self.line as usize).wrapping_sub(1)) {
-            let pad: String = text
-                .chars()
-                .take((self.col as usize).saturating_sub(1))
-                .map(|c| if c == '\t' { '\t' } else { ' ' })
-                .collect();
-            out.push_str(&format!("\n  {text}\n  {pad}^"));
+        let paint = Paint::new();
+        let (file, line) = Self::place(path, source, self.line);
+        let mut out = format!("{file}:{line}:{}: {}: {}", self.col, paint.bold_red("error"), self.msg);
+        out.push_str(&Self::snippet(&paint, source, self.line, self.col, self.len));
+        if let Some(help) = &self.help {
+            out.push_str(&format!("\n  {}: {help}", paint.green("help")));
+        }
+        if let Some((line, col, what)) = &self.also {
+            let (file, shown) = Self::place(path, source, *line);
+            out.push_str(&format!("\n{file}:{shown}:{col}: {}: {what}", paint.cyan("note")));
+            out.push_str(&Self::snippet(&paint, source, *line, *col, 1));
         }
         out
+    }
+
+    /// The file a line of `source` came from (an imported module has its own) and its line there.
+    fn place(path: &str, source: &str, line: u32) -> (String, u32) {
+        match modules::locate(source, line) {
+            (Some(spec), line) => (Path::new(path).with_file_name("").join(format!("{spec}.bt")).display().to_string(), line),
+            (None, line) => (path.to_string(), line),
+        }
+    }
+
+    /// The line of text with `^` under `len` characters from `col`.
+    fn snippet(paint: &Paint, source: &str, line: u32, col: u32, len: u32) -> String {
+        // A mistake at the end of the file is shown under the last line.
+        let last = source.lines().count();
+        let Some(text) = source.lines().nth((line as usize).min(last).wrapping_sub(1)) else { return String::new() };
+        let col = if line as usize > last { text.chars().count() as u32 + 1 } else { col };
+        let before = (col as usize).saturating_sub(1);
+        let pad: String = text.chars().take(before).map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
+        // Never past the end of the line, and at least one mark.
+        let room = text.chars().count().saturating_sub(before).max(1);
+        let marks = "^".repeat((len as usize).clamp(1, room));
+        format!("\n  {text}\n  {pad}{}", paint.red(&marks))
+    }
+}
+
+/// Colour for errors, only when they go to a terminal and `NO_COLOR` is not set.
+struct Paint(bool);
+
+impl Paint {
+    fn new() -> Paint {
+        Paint(std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()))
+    }
+
+    fn wrap(&self, code: &str, text: &str) -> String {
+        if self.0 { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_string() }
+    }
+
+    fn bold_red(&self, text: &str) -> String {
+        self.wrap("1;31", text)
+    }
+
+    fn red(&self, text: &str) -> String {
+        self.wrap("31", text)
+    }
+
+    fn green(&self, text: &str) -> String {
+        self.wrap("32", text)
+    }
+
+    fn cyan(&self, text: &str) -> String {
+        self.wrap("36", text)
     }
 }
 
@@ -754,4 +829,38 @@ fn write_new(name: &str, text: &str) -> Result<String, String> {
         }
     }
     Err(format!("too many files called {stem}.bt here; name one with -o"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_shows_its_word_underlined_with_help_and_the_first_place() {
+        let source = "x := 5\nx := 6\n";
+        let e = Error::new(2, 1, "'x' already exists here".into()).len(1).help("write x = ...").also(1, 1, "first made here");
+        let text = e.show_one("a.bt", source);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "a.bt:2:1: error: 'x' already exists here");
+        assert_eq!((lines[1], lines[2]), ("  x := 6", "  ^"));
+        assert_eq!(lines[3], "  help: write x = ...");
+        assert_eq!(lines[4], "a.bt:1:1: note: first made here");
+        // Under the whole word, but never past the end of the line.
+        let wide = Error::new(1, 6, "m".into()).len(40).show_one("a.bt", source);
+        assert!(wide.ends_with("       ^"), "{wide:?}");
+        let long = Error::new(1, 1, "m".into()).len(3).show_one("a.bt", "abcdef\n");
+        assert!(long.ends_with("  ^^^"), "{long:?}");
+    }
+
+    #[test]
+    fn colour_is_only_added_when_asked_for() {
+        assert_eq!(Paint(false).bold_red("error"), "error");
+        assert_eq!(Paint(true).green("help"), "\x1b[32mhelp\x1b[0m");
+    }
+
+    #[test]
+    fn a_mistake_past_the_last_line_is_shown_under_the_last_line() {
+        let text = Error::new(5, 1, "expected ')'".into()).show_one("a.bt", "print!((1 + 2)\n");
+        assert!(text.contains("print!((1 + 2)\n                ^"), "{text:?}");
+    }
 }
