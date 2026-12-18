@@ -203,7 +203,9 @@ impl Loader {
                 // An inline module is a folder of its own, or the one its `#[path = "folder"]` names.
                 let (inner, base) = match named.flatten().and_then(|f| inside(&base.join(f), dir)) {
                     Some(own) => (own.clone(), own),
-                    None => (below.join(name.as_str()), base.join(name.as_str())),
+                    // Inside an inline module, a `#[path]` goes by the folder `below` names: for a file called
+                    // `foo.rs` that is `foo/`, not the folder `foo.rs` is in.
+                    None => (below.join(name.as_str()), below.join(name.as_str())),
                 };
                 self.modules(items, cfg, &inner, &base, dir, id)?;
             }
@@ -229,7 +231,8 @@ fn inside(path: &Path, root: &Path) -> Option<PathBuf> {
         }
         Some(out)
     }
-    let (path, root) = (plain(path)?, plain(root)?);
+    // A root given as `lib.rs` has no folder in it, so both are made absolute first.
+    let (path, root) = (plain(&std::path::absolute(path).ok()?)?, plain(&std::path::absolute(root).ok()?)?);
     if !path.starts_with(&root) {
         return None;
     }

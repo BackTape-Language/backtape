@@ -144,11 +144,38 @@ fn a_path_attribute_cannot_leave_the_crate_folder() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The crate root named as `lib.rs` from inside its folder, and a `#[path]` that is a link out of it.
+#[test]
+fn the_crate_folder_is_known_for_a_bare_root_and_links_do_not_lead_out() {
+    let dir = scratch("bare");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("outside.rs"), "pub fn leaked() -> i64 { 9 }\n").unwrap();
+    let outside = dir.join("outside.rs");
+    std::fs::write(dir.join("src/lib.rs"), format!("#[path = \"{}\"]\nmod m;\npub fn f() -> i64 {{ 1 }}\n", outside.display())).unwrap();
+    let run = || Command::new(FEATURE).current_dir(dir.join("src")).args(["translate", "--out", "../out", "lib.rs"]).output().unwrap();
+    let o = run();
+    assert_eq!(o.status.code(), Some(1), "{}", json_of(&o));
+    assert!(json_of(&o).contains("inside the crate"), "{}", json_of(&o));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, dir.join("src/link.rs")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "#[path = \"link.rs\"]\nmod m;\npub fn f() -> i64 { 1 }\n").unwrap();
+        let o = run();
+        assert_eq!(o.status.code(), Some(1), "{}", json_of(&o));
+        assert!(!std::fs::read_to_string(dir.join("out/lib.bt")).unwrap_or_default().contains("leaked"));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn path_attributes_follow_inline_modules_and_stop_at_cycles() {
     // `mod inline { #[path = "other.rs"] mod m; }` is `inline/other.rs`; an inline `#[path = "alt"]` renames the folder.
     let (o, out, dir) = crate_of("inline", &[("lib.rs", "mod inline {\n    #[path = \"other.rs\"]\n    pub mod m;\n}\n#[path = \"alt\"]\nmod renamed {\n    #[path = \"deep.rs\"]\n    pub mod d;\n}\npub fn f() -> i64 { inline::m::one() + renamed::d::two() }\n"), ("inline/other.rs", "pub fn one() -> i64 { 1 }\n"), ("other.rs", "pub fn one() -> i64 { 100 }\n"), ("alt/deep.rs", "pub fn two() -> i64 { 2 }\n")]);
     assert!(o.status.success() && out.contains("// from inline/other.rs") && !out.contains("// from other.rs") && out.contains("fn m_one") && out.contains("// from alt/deep.rs") && out.contains("fn d_two"), "{} {out}", json_of(&o));
+    std::fs::remove_dir_all(&dir).unwrap();
+    // In a file that is not `lib.rs`, `foo.rs`, the folder is `foo/inline`.
+    let (o, out, dir) = crate_of("inline_foo", &[("lib.rs", "mod foo;\npub fn f() -> i64 { foo::g() }\n"), ("foo.rs", "mod inline {\n    #[path = \"other.rs\"]\n    pub mod m;\n}\npub fn g() -> i64 { inline::m::one() }\n"), ("foo/inline/other.rs", "pub fn one() -> i64 { 1 }\n"), ("inline/other.rs", "pub fn one() -> i64 { 100 }\n")]);
+    assert!(o.status.success() && out.contains("// from foo/inline/other.rs"), "{} {out}", json_of(&o));
     std::fs::remove_dir_all(&dir).unwrap();
     // A module that loads itself is refused, not followed for ever.
     let (o, _, dir) = crate_of("cycle", &[("lib.rs", "#[path = \"lib.rs\"]\nmod again;\npub fn f() -> i64 { 1 }\n")]);
