@@ -1,0 +1,3 @@
+string_into_int.bt:1:11: error: 'x' is int, found str
+  x: int := "5"
+            ^

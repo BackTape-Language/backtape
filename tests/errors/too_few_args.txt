@@ -1,3 +1,4 @@
 too_few_args.bt:2:8: error: 'add' takes 2 values, given 1
   print! add(1)
-         ^
+         ^^^
+  help: it is written add(int, int)

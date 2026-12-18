@@ -1,0 +1,4 @@
+push_wrong_type.bt:2:1: error: 'push' does not work with ([int], str)
+  push(xs, "a")
+  ^^^^
+  help: the list holds int, so push int

@@ -1,3 +1,4 @@
 wrong_arg_type.bt:2:10: error: expected int, found str
   print! f("s")
            ^
+  help: value 1 of 'f', which is written f(int)

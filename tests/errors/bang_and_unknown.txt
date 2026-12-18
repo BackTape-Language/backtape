@@ -1,0 +1,8 @@
+bang_and_unknown.bt:2:5: error: 'print!' touches the outside world, so the function calling it needs '!' in its name
+      print!(zzz)
+      ^
+bang_and_unknown.bt:2:12: error: 'zzz' does not exist
+      print!(zzz)
+             ^^^
+  help: make it first with 'zzz := ...'
+2 mistakes

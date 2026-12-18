@@ -1,0 +1,3 @@
+stray_character.bt:1:8: error: unexpected character '@'
+  x := 5 @ 2
+         ^

@@ -1,0 +1,3 @@
+unclosed_paren.bt:2:1: error: expected ')', found end of file
+  print!((1 + 2)
+                ^

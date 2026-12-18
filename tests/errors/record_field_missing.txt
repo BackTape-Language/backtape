@@ -1,0 +1,3 @@
+record_field_missing.bt:2:6: error: field 'y' of 'P' must be given exactly once
+  p := P { x: 1 }
+       ^

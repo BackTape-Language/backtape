@@ -1,0 +1,3 @@
+if_without_braces.bt:1:9: error: expected '{', found 'print!'
+  if true print!("x")
+          ^

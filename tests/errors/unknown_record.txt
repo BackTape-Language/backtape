@@ -1,0 +1,3 @@
+unknown_record.bt:1:6: error: unknown type 'Q'
+  p := Q { x: 1 }
+       ^

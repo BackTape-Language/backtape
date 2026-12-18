@@ -1,0 +1,4 @@
+unclosed_string.bt:1:8: error: string is not closed
+  print!("abc)
+         ^
+  help: end it with a second '"' on the same line

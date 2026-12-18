@@ -1,0 +1,3 @@
+while_not_bool.bt:1:7: error: expected bool, found str
+  while "x" { break }
+        ^

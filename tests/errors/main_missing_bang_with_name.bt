@@ -1,0 +1,4 @@
+fn main() {
+    x := 1
+}
+fn helper() { print!("x") }

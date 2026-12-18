@@ -1,3 +1,4 @@
 missing_comma.bt:1:13: error: expected ')', found a string
   print!("hi" "there")
               ^
+  help: a comma may be missing between two values

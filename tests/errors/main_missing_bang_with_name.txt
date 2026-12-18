@@ -1,0 +1,3 @@
+main_missing_bang_with_name.bt:4:15: error: 'print!' touches the outside world, so the function calling it needs '!' in its name
+  fn helper() { print!("x") }
+                ^

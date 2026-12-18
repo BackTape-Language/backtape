@@ -1,0 +1,3 @@
+option_math.bt:2:10: error: this is int?, which may be missing: use '??' or 'match' first
+  print! x + 1
+           ^

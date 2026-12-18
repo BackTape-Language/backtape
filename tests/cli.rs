@@ -127,7 +127,7 @@ fn modules_say_what_is_wrong_and_where() {
     write("m.bt", "fn f() -> int { 1 }\n");
     stops("import \"m\"\nm := 3\n", "'m' is a module");
     stops("import \"m\"\nprint! m.g()\n", "unknown function 'm.g'");
-    stops("import \"nothing\"\n", "cannot read");
+    stops("import \"nothing\"\n", "cannot find the module 'nothing'");
     write("lib/m.bt", "fn g() -> int { 2 }\n");
     stops("import \"m\"\nimport \"lib/m\"\n", "two different modules are called 'm'");
     write("m.bt", "x := 1\n");

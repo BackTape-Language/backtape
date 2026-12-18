@@ -189,12 +189,13 @@ impl Lexer {
     }
 
     fn string(&mut self) -> Result<Vec<Part>, Error> {
+        let (line, col) = (self.line, self.col);
         self.bump();
         let mut parts = Vec::new();
         let mut lit = String::new();
         loop {
             match self.bump() {
-                None | Some('\n') => return Err(self.err("string is not closed")),
+                None | Some('\n') => return Err(Error::new(line, col, "string is not closed".into()).help("end it with a second '\"' on the same line")),
                 Some('"') => break,
                 Some('\\') => match self.bump() {
                     Some('n') => lit.push('\n'),

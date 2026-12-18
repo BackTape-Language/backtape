@@ -1,0 +1,4 @@
+typo_builtin_call.bt:1:8: error: unknown function 'lenn'
+  print! lenn([1])
+         ^^^^
+  help: did you mean 'len'?

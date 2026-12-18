@@ -1,0 +1,3 @@
+function_as_value.bt:2:6: error: 'f' is a function; to pass it as a value write 'fn(...) { f(...) }'
+  x := f
+       ^

@@ -1,0 +1,3 @@
+compare_mismatch.bt:1:10: error: both sides must have the same type, found int and str (use float(), int() or str())
+  print! 1 == "a"
+           ^

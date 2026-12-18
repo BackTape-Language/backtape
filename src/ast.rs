@@ -157,7 +157,7 @@ impl Expr {
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
-    Let { name: String, ann: Option<TyExpr>, value: Expr, line: u32 },
+    Let { name: String, ann: Option<TyExpr>, value: Expr, line: u32, col: u32 },
     Assign { target: Expr, op: Option<BinOp>, value: Expr, line: u32 },
     Expr(Expr),
     While { cond: Expr, body: Vec<Stmt> },

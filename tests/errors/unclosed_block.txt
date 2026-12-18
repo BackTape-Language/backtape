@@ -1,1 +1,6 @@
 unclosed_block.bt:3:1: error: expected '}' before end of file
+      1
+       ^
+unclosed_block.bt:1:8: note: this '{' is never closed
+  fn f() {
+         ^

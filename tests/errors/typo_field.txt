@@ -1,0 +1,4 @@
+typo_field.bt:3:10: error: 'Point' has no field 'xx'
+  print! p.xx
+           ^^
+  help: did you mean 'x'?

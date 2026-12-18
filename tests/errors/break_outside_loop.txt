@@ -1,0 +1,3 @@
+break_outside_loop.bt:1:1: error: 'break' and 'continue' only work inside a loop
+  break
+  ^

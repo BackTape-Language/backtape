@@ -1,0 +1,3 @@
+duplicate_function.bt:2:1: error: function 'f' is defined twice
+  fn f() {}
+  ^

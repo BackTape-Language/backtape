@@ -1,0 +1,4 @@
+too_many_args.bt:2:8: error: 'f' takes 1 value, given 2
+  print! f(1, 2)
+         ^
+  help: it is written f(int)
