@@ -2,12 +2,15 @@
 //! Also the compression and the marker used to tuck source into native executables.
 
 use crate::ir::*;
+use crate::sha256;
 
 const MAGIC: &[u8; 4] = b"BTB\x01";
 /// The mark 1.6 and earlier put before embedded source in a native file.
 pub const SOURCE_MARK: &[u8; 12] = b"\0\xB7BACKTAPE\x01\0";
 /// The mark every build from 1.7 on carries: a [`Marker`], then the source if it was kept.
 pub const MARK: &[u8; 12] = b"\0\xB7BACKTAPE\x02\0";
+/// Bytes of checksum at the end of a format 3 file.
+const CHECK: usize = 8;
 const MAX_VREGS: u64 = 1 << 20;
 
 pub struct Btb {
@@ -332,7 +335,7 @@ impl Writer {
 
 pub fn encode(m: &Module, source: Option<&str>, level: u8, name: &str) -> Vec<u8> {
     let mut w = Writer(MAGIC.to_vec());
-    w.0.push(2);
+    w.0.push(3);
     w.0.extend_from_slice(&Marker::current(source.is_some(), level, name).to_bytes());
     if let Some(s) = source {
         w.bytes(&compress(s.as_bytes()));
@@ -361,6 +364,9 @@ pub fn encode(m: &Module, source: Option<&str>, level: u8, name: &str) -> Vec<u8
             w.term(&b.term);
         }
     }
+    // Format 3: the first bytes of the SHA-256 of everything before them, so damage is noticed.
+    let sum = sha256::sha256(&w.0);
+    w.0.extend_from_slice(&sum[..CHECK]);
     w.0
 }
 
@@ -498,12 +504,23 @@ impl FuncLimits {
 }
 
 pub fn decode(file: &[u8]) -> Option<Btb> {
-    let mut r = Reader { data: file.strip_prefix(MAGIC)? };
+    let body = file.strip_prefix(MAGIC)?;
+    // Format 2 (2.0) has no checksum and still loads; format 3 must match its own.
+    let body = if body.first() == Some(&3) {
+        let (rest, sum) = file.split_at(file.len().checked_sub(CHECK)?);
+        if sha256::sha256(rest)[..CHECK] != *sum {
+            return None;
+        }
+        rest.get(MAGIC.len()..)?
+    } else {
+        body
+    };
+    let mut r = Reader { data: body };
     // Files from 1.6 and earlier have format 0 or 1 and no marker.
     let (marker, source) = match r.byte()? {
         0 => (None, None),
         1 => (None, Some(String::from_utf8(decompress(&r.bytes()?)?).ok()?)),
-        2 => {
+        2 | 3 => {
             let mut raw = Vec::new();
             for _ in 0..7 {
                 raw.push(r.byte()?);
@@ -603,6 +620,22 @@ mod tests {
     }
 
     #[test]
+    fn any_changed_byte_is_noticed_and_files_without_a_checksum_still_load() {
+        let module = crate::compile::compile("print! \"hi\"", std::path::Path::new("t.bt"), crate::compile::Target::Vm).unwrap();
+        let good = encode(&module, None, 2, "t.bt");
+        assert!(decode(&good).is_some());
+        for at in 0..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 0x01;
+            assert!(decode(&bad).is_none(), "a change at byte {at} went unnoticed");
+        }
+        // Format 2 is what 2.0 wrote: the same file, without the checksum at the end.
+        let mut before = good[..good.len() - 8].to_vec();
+        before[MAGIC.len()] = 2;
+        assert!(decode(&before).is_some());
+    }
+
+    #[test]
     fn marker_round_trips() {
         let m = Marker { mirrored: true, version: [1, 7, 0], level: 3, name: "hello.bt".into() };
         let bytes = m.to_bytes();
@@ -650,7 +683,9 @@ mod tests {
     #[test]
     fn old_btb_formats_zero_and_one_still_decode() {
         let module = crate::compile::compile("print! \"hi\"", std::path::Path::new("t.bt"), crate::compile::Target::Vm).unwrap();
+        // Files of the old formats have no checksum at the end.
         let new = encode(&module, None, 2, "");
+        let new = &new[..new.len() - CHECK];
         // Rebuild the old layout: format byte 0, no marker.
         let mut old = MAGIC.to_vec();
         old.push(0);

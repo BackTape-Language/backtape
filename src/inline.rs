@@ -4,6 +4,7 @@
 //! carries is BackTape that needs no feature to build again.
 
 use crate::{feature, package, sha256};
+use std::path::Path;
 
 /// Starts the translation of the blocks: the rest of the line is where the first block is.
 pub const MARK: &str = "//bt:inline ";
@@ -168,13 +169,34 @@ fn tag_helpers(code: &str, tag: &str) -> String {
     out
 }
 
-/// Whether the translation depends on the block's text alone. An include that is not `<...>` names a
-/// file which can change without the block changing.
-fn cacheable(unit: &str) -> bool {
-    !unit.lines().any(|line| {
-        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
-        directive.and_then(|d| d.strip_prefix("include")).is_some_and(|rest| !rest.trim_start_matches("_next").trim_start().starts_with('<'))
-    })
+/// What a translation depends on besides the block's text: the bytes of every header it includes by
+/// name, and the headers of those, found beside the program like `-I` does. `None` when that cannot be
+/// known (an include through a macro, or a file that is not there), so nothing is cached.
+fn header_bytes(unit: &str, dir: &Path) -> Option<Vec<u8>> {
+    let (mut seen, mut bytes) = (Vec::new(), Vec::new());
+    let mut todo = vec![(unit.to_string(), dir.to_path_buf())];
+    while let Some((text, from)) = todo.pop() {
+        for line in text.lines() {
+            let Some(rest) = line.trim_start().strip_prefix('#').map(str::trim_start).and_then(|d| d.strip_prefix("include")) else { continue };
+            let rest = rest.trim_start();
+            if rest.starts_with('<') {
+                continue;
+            }
+            let name = rest.strip_prefix('"')?.split_once('"')?.0;
+            // The including file's own folder first, then the program's, as a C compiler does.
+            let path = [from.join(name), dir.join(name)].into_iter().find(|p| p.is_file())?;
+            if seen.contains(&path) {
+                continue;
+            }
+            let raw = std::fs::read(&path).ok()?;
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(&raw);
+            todo.push((String::from_utf8_lossy(&raw).into_owned(), path.parent()?.to_path_buf()));
+            seen.push(path);
+        }
+    }
+    Some(bytes)
 }
 
 /// The BackTape for every block of one language, which `source` holds at the same line numbers.
@@ -191,9 +213,13 @@ fn translate(source: &str, label: &str, blocks: &[&Block], lang: &Language) -> R
         unit.push_str(&source[b.inside.0..b.inside.1]);
         unit.push('\n');
     }
-    let key = format!("{}\0{}\0{unit}", lang.word, env!("CARGO_PKG_VERSION"));
-    let cache = feature::home().ok().filter(|_| cacheable(&unit));
-    let cache = cache.map(|h| h.join("cache/inline").join(format!("{}.bt", package::hex(&sha256::sha256(key.as_bytes())))));
+    // `#include "x.h"` looks beside the `.bt` file, which is what the translator is told with `-I`.
+    let folder = std::path::absolute(Path::new(label).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))).map_err(|e| fail(first, format!("cannot find the folder of {label}: {e}")))?;
+    let headers = if lang.feature == "cpp" { header_bytes(&unit, &folder) } else { Some(Vec::new()) };
+    let mut key = format!("{}\0{}\0{unit}\0", lang.word, env!("CARGO_PKG_VERSION")).into_bytes();
+    key.extend(headers.iter().flatten());
+    let cache = feature::home().ok().filter(|_| headers.is_some());
+    let cache = cache.map(|h| h.join("cache/inline").join(format!("{}.bt", package::hex(&sha256::sha256(&key)))));
     if let Some(text) = cache.as_ref().and_then(|c| std::fs::read_to_string(c).ok()) {
         return Ok(text);
     }
@@ -206,6 +232,8 @@ fn translate(source: &str, label: &str, blocks: &[&Block], lang: &Language) -> R
     let mut args = vec!["translate".to_string(), "--out".into(), work.0.join("out").display().to_string()];
     if lang.feature == "rust" {
         args.push("--all".into());
+    } else {
+        args.extend(["-I".into(), folder.display().to_string()]);
     }
     args.push(file.display().to_string());
     let report = package::feature_translate(lang.feature, &args).map_err(|why| {
@@ -307,10 +335,21 @@ mod tests {
     }
 
     #[test]
-    fn a_block_that_includes_a_file_by_name_is_not_cached() {
-        for unit in ["#include \"a.h\"", "#include  \"a.h\"", "#include\"a.h\"", "  # include \"a.h\"", "#define H \"a.h\"\n#include H", "#include_next \"a.h\""] {
-            assert!(!cacheable(unit), "{unit}");
+    fn headers_found_by_name_are_part_of_what_a_translation_depends_on() {
+        let dir = std::env::temp_dir().join(format!("bt-headers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.h"), "#include \"sub/b.h\"\n").unwrap();
+        std::fs::write(dir.join("sub/b.h"), "one").unwrap();
+        let with = |unit: &str| header_bytes(unit, &dir);
+        let first = with("#include \"a.h\"").unwrap();
+        std::fs::write(dir.join("sub/b.h"), "two").unwrap();
+        assert_ne!(first, with("#include  \"a.h\"").unwrap(), "a header of a header changed");
+        assert_eq!(with("#include <stdio.h>\n  #include<math.h>\nconst char *s = \"#include\";"), Some(Vec::new()));
+        // What cannot be known is not cached.
+        for unit in ["#include \"gone.h\"", "#define H \"a.h\"\n#include H", "#include_next \"a.h\""] {
+            assert!(with(unit).is_none(), "{unit}");
         }
-        assert!(cacheable("#include <stdio.h>\n  #include<math.h>\nconst char *s = \"#include\";"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
