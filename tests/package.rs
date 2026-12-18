@@ -200,7 +200,7 @@ fn two_adds_at_once_both_stay() {
 #[test]
 fn a_command_waits_for_the_folder_and_says_so() {
     let Some(p) = Project::new("wait", &[]) else { return };
-    let held = std::fs::OpenOptions::new().create(true).append(true).open(p.0.join("app/.bt-lock")).unwrap();
+    let held = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(p.0.join("app/.bt-lock")).unwrap();
     held.lock().unwrap();
     let child = Command::new(BT).args(["remove", "nothing"]).current_dir(p.0.join("app")).env("BT_HOME", p.0.join("home")).stderr(std::process::Stdio::piped()).spawn().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1500));

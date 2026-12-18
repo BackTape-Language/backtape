@@ -613,7 +613,8 @@ const ADD: &str = "usage: bt add NAME[@VERSION] [--features a,b] [--no-default-f
 fn lock(project: &Path) -> Result<std::fs::File, String> {
     use std::fs::TryLockError;
     let path = project.join(".bt-lock");
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    // Read and write access, not append: Windows refuses to lock a file opened only for appending.
+    let file = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
