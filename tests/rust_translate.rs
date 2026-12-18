@@ -74,6 +74,46 @@ fn what_is_outside_the_subset_is_refused_by_name_with_its_line() {
     }
 }
 
+/// What a real crate does, as small programs: each is read and translated, with nothing refused.
+#[test]
+fn what_crates_write_around_their_code_is_read() {
+    let cases = [
+        // Items that are not built here are not read, so what they use is not refused.
+        ("cfg_off", "#[cfg(test)]\nmod tests {\n    unsafe fn f() {}\n    fn g() { let p = &1 as *const i32; }\n}\n#[cfg(feature = \"never\")]\ncompile_error!(\"no\");\n#[cfg(feature = \"never\")]\nunsafe impl<#[may_dangle] T> Drop for S<T> { fn drop(&mut self) {} }\npub fn one() -> i64 { 1 }\n"),
+        // A lifetime binder, a closure attribute, and `<<` at the front of generic arguments.
+        ("binders", "pub fn f<T>(x: T) -> i64 where for<'a> &'a T: Sized { 1 }\npub fn g(v: Vec<i64>) -> i64 { v.iter().fold(0, #[inline] |a, b| a + b) }\npub struct W<A, B> { a: A, b: B }\npub fn h(w: W<Vec<<Vec<i64> as Clone>::Output>, i64>) -> i64 { 1 }\n"),
+    ];
+    for (name, src) in cases {
+        let dir = scratch(name);
+        let file = dir.join("x.rs");
+        std::fs::write(&file, src).unwrap();
+        let o = translate(&dir, &file);
+        let out = json_of(&o);
+        let refused = out.split("\"refused\":").nth(1).unwrap_or("");
+        if name == "cfg_off" {
+            assert!(o.status.success() && refused.starts_with("[]"), "{name}: {out}");
+        } else {
+            // Read, then refused for what it is, not for its spelling.
+            assert!(!out.contains("syntax this translator does not read"), "{name}: {out}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn a_module_can_name_its_file_with_path_or_cfg_attr() {
+    let dir = scratch("path");
+    std::fs::write(dir.join("lib.rs"), "#[cfg_attr(not(feature = \"x\"), path = \"other.rs\")]\nmod m;\n#[path = \"third.rs\"]\nmod t;\npub fn f() -> i64 { m::one() + t::two() }\n").unwrap();
+    std::fs::write(dir.join("other.rs"), "pub fn one() -> i64 { 1 }\n").unwrap();
+    std::fs::write(dir.join("third.rs"), "pub fn two() -> i64 { 2 }\n").unwrap();
+    let o = translate(&dir, &dir.join("lib.rs"));
+    let out = json_of(&o);
+    assert!(o.status.success() && out.contains("\"refused\":[]"), "{out} {}", String::from_utf8_lossy(&o.stderr));
+    let text = std::fs::read_to_string(dir.join("out/lib.bt")).unwrap_or_default();
+    assert!(text.contains("fn m_one") && text.contains("fn t_two"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Every program under `tests/rust_programs/run`, and the comparison programs, built by `rustc` and
 /// by way of BackTape: the same output, and both succeed or both fail.
 #[test]

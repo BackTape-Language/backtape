@@ -155,7 +155,7 @@ fn what_cannot_be_translated_writes_nothing_and_says_who_needed_it() {
     p.ok(&["add", "good", "--path", "../good"]);
     let before = (p.read("bt.toml"), p.read("bt.lock"));
     let why = p.fails(&["add", "outer", "--path", "../outer"]);
-    for part in ["inner", "lib.rs:2: unsafe", "needed by outer", "Nothing was written"] {
+    for part in ["inner", "unsafe is not supported (", "lib.rs:2)", "no raw memory", "needed by outer", "Nothing was written"] {
         assert!(why.contains(part), "{part} missing from\n{why}");
     }
     assert_eq!((p.read("bt.toml"), p.read("bt.lock")), before);

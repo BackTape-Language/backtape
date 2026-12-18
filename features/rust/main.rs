@@ -152,7 +152,8 @@ impl Loader {
                 r.file(&parsed.file);
                 self.refused.extend(r.found);
                 let mut items = parsed.file.items;
-                self.modules(&mut items, cfg, &below, dir, id)?;
+                let here = path.parent().unwrap_or(Path::new("")).to_path_buf();
+                self.modules(&mut items, cfg, &below, &here, dir, id)?;
                 Ok(items)
             }
             Err(e) => {
@@ -162,14 +163,22 @@ impl Loader {
         }
     }
 
-    fn modules(&mut self, items: &mut [ast::Item], cfg: &parser::Cfg, below: &Path, dir: &Path, id: &str) -> Result<(), String> {
+    fn modules(&mut self, items: &mut [ast::Item], cfg: &parser::Cfg, below: &Path, here: &Path, dir: &Path, id: &str) -> Result<(), String> {
         for item in items {
             let ast::ItemKind::Mod { name, items } = &mut item.kind else { continue };
             if let Some(n) = name.strip_suffix(';') {
                 let n = n.to_string();
                 let flat = below.join(format!("{n}.rs"));
-                if item.attrs.iter().any(|a| a.name == "path") {
-                    self.refused.push((item.line, "the attribute #[path]".into()));
+                let named = item.attrs.iter().find(|a| a.name == "path").map(|a| a.tokens.iter().find_map(|t| if let lexer::Tok::Str(s) = &t.tok { Some(s.clone()) } else { None }));
+                if let Some(named) = named {
+                    // `#[path = "x.rs"]` names the file, from the folder of the file the `mod` is in.
+                    let Some(file) = named else {
+                        self.refused.push((item.line, "the attribute #[path] without a file name".into()));
+                        continue;
+                    };
+                    let file = here.join(file);
+                    let own = file.parent().unwrap_or(Path::new("")).to_path_buf();
+                    *items = self.file(&file, cfg, Some(own), dir, id)?;
                 } else if flat.is_file() {
                     *items = self.file(&flat, cfg, Some(below.join(&n)), dir, id)?;
                 } else {
@@ -177,10 +186,10 @@ impl Loader {
                 }
                 *name = n;
             } else if name.ends_with('!') {
-                self.modules(items, cfg, below, dir, id)?;
+                self.modules(items, cfg, below, here, dir, id)?;
             } else {
                 let inner = below.join(name.as_str());
-                self.modules(items, cfg, &inner, dir, id)?;
+                self.modules(items, cfg, &inner, here, dir, id)?;
             }
         }
         Ok(())

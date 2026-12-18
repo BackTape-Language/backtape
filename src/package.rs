@@ -189,7 +189,7 @@ pub struct Refused {
 impl Refused {
     /// The construct, said to be unsupported unless it already says what is wrong.
     pub fn what(&self) -> String {
-        let said = ["not supported", "not understood", "do not agree"].iter().any(|w| self.construct.contains(w));
+        let said = ["not supported", "not understood", "do not agree", "does not read"].iter().any(|w| self.construct.contains(w));
         if said { self.construct.clone() } else { format!("{} is not supported", self.construct) }
     }
 }
@@ -450,7 +450,7 @@ fn translate_dependency(tree: &Tree, id: &str, out: &Path) -> Result<PathBuf, Ve
     for dep in &all {
         let p = &tree.packages[dep];
         if let Some(why) = p.barrier {
-            refused.push(format!("{}: cannot be translated: {why} ({})", label(p), p.manifest.display()));
+            refused.push(format!("{}: cannot be translated: {why} ({})\n  It runs code while it is built, which BackTape does not do.", label(p), inside_registry(&p.manifest.display().to_string())));
         }
     }
     if !refused.is_empty() {
@@ -476,9 +476,81 @@ fn translate_dependency(tree: &Tree, id: &str, out: &Path) -> Result<PathBuf, Ve
     args.push(package.root.display().to_string());
     let report = feature_translate("rust", &args).map_err(|e| vec![e])?;
     if !report.refused.is_empty() {
-        return Err(report.refused.iter().map(Refused::to_string).collect());
+        return Err(grouped(&report.refused));
     }
     report.written.first().map(PathBuf::from).ok_or_else(|| vec![format!("{}: the rust feature wrote nothing", label(package))])
+}
+
+/// What a crate was refused for: one entry for each construct, with how many places use it, the
+/// first of them, and a sentence on why, most used first.
+fn grouped(refused: &[Refused]) -> Vec<String> {
+    // A method that is refused gives its result the type `()`, and what is said about that
+    // afterwards only repeats the first mistake.
+    let follows = |r: &Refused| r.construct.contains("()") || r.construct.contains("cannot be looped over");
+    let own: Vec<&Refused> = refused.iter().filter(|r| !follows(r)).collect();
+    let shown: Vec<&Refused> = if own.is_empty() { refused.iter().collect() } else { own };
+    let mut groups: Vec<(String, usize, &Refused)> = Vec::new();
+    for r in shown {
+        let what = r.what();
+        match groups.iter_mut().find(|g| g.0 == what) {
+            Some(g) => g.1 += 1,
+            None => groups.push((what, 1, r)),
+        }
+    }
+    groups.sort_by_key(|g| std::cmp::Reverse(g.1));
+    // A crate that is refused for twenty reasons needs its first few, not all of them.
+    let (more, places) = (groups.len().saturating_sub(MOST_KINDS), groups.iter().skip(MOST_KINDS).map(|g| g.1).sum::<usize>());
+    groups.truncate(MOST_KINDS);
+    let rest = (more > 0).then(|| format!("and {more} more kinds of thing, in {places} places"));
+    groups
+        .into_iter()
+        .map(|(what, count, first)| {
+            let at = format!("{}:{}", inside_registry(&first.file), first.line);
+            let mut text = if count == 1 { format!("{what} ({at})") } else { format!("{what} ({count} places, first at {at})") };
+            if let Some(why) = why_refused(&first.construct) {
+                text.push_str(&format!("\n  {why}"));
+            }
+            text
+        })
+        .chain(rest)
+        .collect()
+}
+
+/// How many different refusals of one crate are listed.
+const MOST_KINDS: usize = 6;
+
+/// A file of a downloaded crate without the long path to cargo's cache in front of it.
+fn inside_registry(file: &str) -> &str {
+    match file.split_once("/registry/src/") {
+        Some((_, rest)) => rest.split_once('/').map_or(rest, |(_, inside)| inside),
+        None => file,
+    }
+}
+
+/// One sentence on why BackTape does not take a construct, where there is something to say.
+fn why_refused(construct: &str) -> Option<&'static str> {
+    let any = |words: &[&str]| words.iter().any(|w| construct.contains(w));
+    Some(if any(&["std::mem"]) {
+        "Functions such as mem::swap and mem::replace are not translated yet."
+    } else if any(&["unsafe", "raw pointer", "std::ptr"]) {
+        "BackTape has no raw memory, so code that reaches into memory itself cannot be translated."
+    } else if any(&["u128", "i128"]) {
+        "BackTape's whole numbers are 64 bits wide."
+    } else if any(&["impl Trait"]) {
+        "BackTape cannot hold or return a value that is only known by what it can do."
+    } else if any(&["dyn Trait"]) {
+        "BackTape has no value whose type is only decided while the program runs."
+    } else if any(&["const generics"]) {
+        "BackTape's generics are over types, not over numbers."
+    } else if any(&["build script", "procedural macro"]) {
+        "It runs code while it is built, which BackTape does not do."
+    } else if any(&["std::io", "std::fs", "std::process", "std::thread", "std::net", "std::env"]) {
+        "BackTape reaches the outside world with print!, read!, write!, open! and args!, not through this."
+    } else if construct.starts_with("the method ") {
+        "This method of Rust's library is not translated yet."
+    } else {
+        return None;
+    })
 }
 
 /// A translated file that is no longer what was written.
@@ -536,7 +608,7 @@ fn install(project: &Path, mut manifest: Manifest, keep_versions: bool) -> Resul
                         told.push_str(&format!("added the program {} {}: bt build {relative}\n", package.name, package.version));
                     }
                 }
-                Err(why) => refused.extend(why.into_iter().map(|w| format!("{w}\n  (needed by {name})"))),
+                Err(why) => refused.push(format!("{}\n  (needed by {name})", why.join("\n"))),
             }
             for dep in closure(tree, id) {
                 let p = &tree.packages[&dep];
@@ -825,5 +897,35 @@ mod tests {
         assert_eq!(m["y"].path.as_deref(), Some("../y, z"));
         assert_eq!(parse_manifest(&dependencies(&m)).unwrap(), m);
         assert!(parse_manifest("[dependencies]\n\"a b\" = \"1\"\n").is_err());
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    fn refused(file: &str, line: u32, construct: &str) -> Refused {
+        Refused { file: file.into(), line, construct: construct.into() }
+    }
+
+    #[test]
+    fn refusals_are_counted_by_what_they_are_and_what_follows_from_one_is_left_out() {
+        let found = [
+            refused("/h/.cargo/registry/src/index.crates.io-1/a-1.0.0/src/lib.rs", 9, "unsafe"),
+            refused("/h/.cargo/registry/src/index.crates.io-1/a-1.0.0/src/lib.rs", 4, "u128"),
+            refused("/h/.cargo/registry/src/index.crates.io-1/a-1.0.0/src/x.rs", 20, "unsafe"),
+            refused("x.rs", 5, "the method chunks_exact on Vec<u8>"),
+            refused("x.rs", 6, "the method remainder on ()"),
+            refused("x.rs", 7, "this cannot be looped over"),
+        ];
+        let text = grouped(&found);
+        assert_eq!(text.len(), 3, "{text:?}");
+        assert!(grouped(&(0..9).map(|i| refused("x.rs", 1, &format!("thing{i}"))).collect::<Vec<_>>()).last().unwrap().starts_with("and 3 more kinds"));
+        assert!(text[0].starts_with("unsafe is not supported (2 places, first at a-1.0.0/src/lib.rs:9)"), "{}", text[0]);
+        assert!(text[0].contains("no raw memory"));
+        assert!(text[1].starts_with("u128 is not supported (a-1.0.0/src/lib.rs:4)"), "{}", text[1]);
+        assert!(text[2].starts_with("the method chunks_exact on Vec<u8> is not supported (x.rs:5)"), "{}", text[2]);
+        assert!(!text.join("\n").contains("on ()"));
+        assert!(!text.join("\n").contains("/h/"), "the path to the cargo cache is not shown");
     }
 }
