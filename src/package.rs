@@ -608,8 +608,26 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 
 const ADD: &str = "usage: bt add NAME[@VERSION] [--features a,b] [--no-default-features] [--path DIR]";
 
+/// Held while a command reads `bt.toml` and writes it back, so two `bt add` at once cannot
+/// each save a manifest without the other's crate. The OS frees it if `bt` dies.
+fn lock(project: &Path) -> Result<std::fs::File, String> {
+    use std::fs::TryLockError;
+    let path = project.join(".bt-lock");
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            eprintln!("waiting for another bt command in this folder");
+            file.lock().map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
+        }
+        Err(TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", path.display())),
+    }
+    Ok(file)
+}
+
 pub fn add(args: &[String]) -> Result<i32, String> {
     let project = Path::new(".");
+    let _lock = lock(project)?;
     let mut manifest = read_manifest(project)?;
     let mut name = None;
     let mut wanted = Wanted::default();
@@ -644,6 +662,7 @@ pub fn add(args: &[String]) -> Result<i32, String> {
 pub fn remove(args: &[String]) -> Result<i32, String> {
     let [name] = args else { return Err("usage: bt remove NAME".into()) };
     let project = Path::new(".");
+    let _lock = lock(project)?;
     let mut manifest = read_manifest(project)?;
     if manifest.remove(name).is_none() {
         return Err(format!("'{name}' is not in {MANIFEST}"));
@@ -656,6 +675,7 @@ pub fn remove(args: &[String]) -> Result<i32, String> {
 /// Picks versions again: of everything, or with a name, only after checking it is listed.
 pub fn update(args: &[String]) -> Result<i32, String> {
     let project = Path::new(".");
+    let _lock = lock(project)?;
     let manifest = read_manifest(project)?;
     match args {
         [] => {}

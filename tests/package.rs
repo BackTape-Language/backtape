@@ -177,3 +177,36 @@ fn translate_writes_a_file_or_a_crate_folder() {
     p.write("app/bad.rs", "fn main() {\n    unsafe {}\n}\n");
     assert!(p.fails(&["translate", "bad.rs"]).contains("bad.rs:2: unsafe is not supported"));
 }
+
+#[test]
+fn two_adds_at_once_both_stay() {
+    let (one, two) = (manifest("one", "0.1.0", ""), manifest("two", "0.1.0", ""));
+    let Some(p) = Project::new("race", &[("one", &one, "pub fn a() -> i64 { 1 }\n"), ("two", &two, "pub fn b() -> i64 { 2 }\n")]) else {
+        return;
+    };
+    // Both start before either finishes, which is what lost one of them before.
+    let start = |path: &str| Command::new(BT).args(["add", path, "--path", &format!("../{path}")]).current_dir(p.0.join("app")).env("BT_HOME", p.0.join("home")).output();
+    std::thread::scope(|s| {
+        let (a, b) = (s.spawn(|| start("one")), s.spawn(|| start("two")));
+        for o in [a.join().unwrap().unwrap(), b.join().unwrap().unwrap()] {
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    });
+    let (toml, lock) = (p.read("bt.toml"), p.read("bt.lock"));
+    assert!(toml.contains("one") && toml.contains("two"), "bt.toml lost one:\n{toml}");
+    assert!(lock.contains("one") && lock.contains("two"), "bt.lock lost one:\n{lock}");
+}
+
+#[test]
+fn a_command_waits_for_the_folder_and_says_so() {
+    let Some(p) = Project::new("wait", &[]) else { return };
+    let held = std::fs::OpenOptions::new().create(true).append(true).open(p.0.join("app/.bt-lock")).unwrap();
+    held.lock().unwrap();
+    let child = Command::new(BT).args(["remove", "nothing"]).current_dir(p.0.join("app")).env("BT_HOME", p.0.join("home")).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    held.unlock().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("waiting for another bt command in this folder"), "{said}");
+    assert!(said.contains("'nothing' is not in bt.toml"), "ran after the lock was freed: {said}");
+}
