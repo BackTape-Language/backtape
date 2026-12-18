@@ -1090,3 +1090,22 @@ fn help_is_there_for_every_command_and_names_every_feature() {
     let starts: Vec<_> = list.lines().map(|l| l.find("not ").or_else(|| l.find("built ")).or_else(|| l.find("installed"))).collect();
     assert!(starts.windows(2).all(|w| w[0] == w[1]), "columns: {list}");
 }
+
+/// A `.btb` with two bytes changed used to be read as altered code, and could loop forever.
+#[test]
+fn a_damaged_btb_is_refused() {
+    let dir = scratch("damaged");
+    ok(run(&dir, BT, &["build", &source("hello.bt"), "-o", "p.btb"]));
+    assert_eq!(ok(run(&dir, BT, &["p.btb"])), ok(run(&dir, BT, &["run", &source("hello.bt")])));
+    let mut bytes = std::fs::read(dir.join("p.btb")).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x55;
+    bytes[middle + 1] ^= 0xAA;
+    std::fs::write(dir.join("bad.btb"), &bytes).unwrap();
+    for args in [&["run", "--interpret", "bad.btb"][..], &["bad.btb"], &["decompile", "bad.btb"]] {
+        let o = run(&dir, BT, args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("damaged"), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
