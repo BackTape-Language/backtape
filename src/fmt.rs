@@ -8,6 +8,7 @@
 
 use crate::lex::{self, PUNCT, Part, Tok};
 use crate::parse::KEYWORDS;
+use std::io::Write;
 use std::path::Path;
 
 const INDENT: &str = "    ";
@@ -265,9 +266,8 @@ pub fn format(src: &str) -> Result<String, Failure> {
     let chars_before = |byte: usize| src[..byte].chars().count();
     let foreign: Vec<(usize, usize)> = spans.iter().map(|&(a, b)| (chars_before(a), chars_before(b))).collect();
     let all = pieces(src, &foreign)?;
-    let text = layout(&all);
+    let text = layout(&all, if crlf { "\r\n" } else { "\n" });
     check(src, &text, &spans)?;
-    let text = if crlf { text.replace('\n', "\r\n") } else { text };
     Ok(format!("{bom}{text}"))
 }
 
@@ -279,7 +279,8 @@ struct Line {
     blank: bool,
 }
 
-fn layout(all: &[Piece]) -> String {
+/// `eol` ends the lines that bt fmt writes; a block of another language keeps the line ends it had.
+fn layout(all: &[Piece], eol: &str) -> String {
     let mut lines: Vec<Line> = Vec::new();
     let mut now = Line { code: Vec::new(), comment: None, blank: true };
     for piece in all {
@@ -304,14 +305,14 @@ fn layout(all: &[Piece]) -> String {
             continue;
         }
         if blanks > 0 && !out.is_empty() {
-            out.push('\n');
+            out.push_str(eol);
         }
         blanks = 0;
         let first = line.code.first();
         if let Some(block) = first.filter(|p| p.kind == Kind::Foreign) {
             // Starts at the left edge, as it did, and the lines after the first stay as they were.
             out.push_str(&block.text);
-            out.push('\n');
+            out.push_str(eol);
             before_end = None;
             continue;
         }
@@ -332,7 +333,7 @@ fn layout(all: &[Piece]) -> String {
             }
         }
         out.push_str(&text);
-        out.push('\n');
+        out.push_str(eol);
         for p in &line.code {
             if OPENERS.iter().any(|o| p.is(o)) {
                 depth += 1;
@@ -351,6 +352,15 @@ fn layout(all: &[Piece]) -> String {
 fn check(old: &str, new: &str, spans: &[(usize, usize)]) -> Result<(), Failure> {
     let bug = |what: &str| format!("bt fmt would have changed the program ({what}); nothing was written. This is a bug in bt fmt");
     let again = crate::inline::spans(new).map_err(|e| bug(&e))?;
+    // The first line can turn wrapping arithmetic on; dropping blank lines above it would do that.
+    if crate::parse::wraps_by_header(old) != crate::parse::wraps_by_header(new) {
+        return Err("the first line is a header that sets how arithmetic behaves, and it is not at the very start of the file, so moving it would change the program; put it on line 1 by hand".into());
+    }
+    // A block of another language is copied, never rewritten.
+    let blocks = |text: &str, at: &[(usize, usize)]| at.iter().map(|&(a, b)| text[a..b].to_string()).collect::<Vec<_>>();
+    if blocks(old, spans) != blocks(new, &again) {
+        return Err(bug("a block of another language was changed"));
+    }
     let (a, b) = (skeleton(old, spans), skeleton(new, &again));
     let (before, after) = (lex::lex(&a, 1, 1).map_err(|e| format!("{}:{}: error: {}", e.line, e.col, e.msg))?, lex::lex(&b, 1, 1).map_err(|e| bug(&e.msg))?);
     let (before, after) = (without_runs(before), without_runs(after));
@@ -385,7 +395,7 @@ fn check(old: &str, new: &str, spans: &[(usize, usize)]) -> Result<(), Failure> 
 
 /// A `-` that had no space on either side and now has one on each, after a value, is still the subtraction.
 fn binary_both_sides(before: &[lex::Token], after: &[lex::Token], i: usize) -> bool {
-    let value = |t: &Tok| matches!(t, Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Punct(")" | "]")) || matches!(t, Tok::Ident(s) if !s.ends_with('!') && !KEYWORDS.contains(&s.as_str()));
+    let value = |t: &Tok| matches!(t, Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Punct(")" | "]")) || matches!(t, Tok::Ident(s) if s == "true" || s == "false" || (!s.ends_with('!') && !KEYWORDS.contains(&s.as_str())));
     i + 1 < before.len() && value(&before[i - 1].tok) && !before[i].space && !before[i + 1].space && after[i].space && after[i + 1].space
 }
 
@@ -434,6 +444,34 @@ fn without_runs(tokens: Vec<lex::Token>) -> Vec<lex::Token> {
     out
 }
 
+/// Writes to the output. A reader that has gone is a failure here: the text did not arrive.
+fn say(out: &mut impl Write, text: &str) -> Result<(), String> {
+    out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|e| format!("cannot write the output: {e}"))
+}
+
+/// Puts `text` in the place of the file, if it still holds `old`. The text goes into a new file beside it
+/// first, so a write that fails or stops halfway leaves the file as it was. A link stays a link.
+fn replace(path: &Path, old: &str, text: &str) -> Result<(), String> {
+    let real = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let perms = std::fs::metadata(&real).map_err(|e| e.to_string())?.permissions();
+    let name = real.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let tmp = real.with_file_name(format!(".{name}.fmt-{}.tmp", std::process::id()));
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| e.to_string())?;
+    let done = (|| -> Result<(), String> {
+        out.write_all(text.as_bytes()).and_then(|()| out.sync_all()).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&tmp, perms).map_err(|e| e.to_string())?;
+        // shortcut: a save by another program in the instant after this read is still lost; a lock file would close it
+        if std::fs::read_to_string(&real).map_err(|e| e.to_string())? != old {
+            return Err("the file changed while it was being formatted, so nothing was written".into());
+        }
+        std::fs::rename(&tmp, &real).map_err(|e| e.to_string())
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
 const USAGE: &str = "usage: bt fmt [--check] FILE...   (bt fmt - reads the standard input and writes the standard output)";
 
 /// `bt fmt`: rewrites the files, or with `--check` only says which would change.
@@ -448,7 +486,7 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| format!("cannot read the standard input: {e}"))?;
         let done = format(&text).map_err(|why| located("<stdin>", &why))?;
         if !check_only {
-            print!("{done}");
+            say(&mut std::io::stdout().lock(), &done)?;
         }
         return Ok(i32::from(check_only && done != text));
     }
@@ -468,8 +506,11 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
             Ok(done) => {
                 changed += 1;
                 if check_only {
-                    println!("{file}");
-                } else if let Err(e) = std::fs::write(path, done) {
+                    if let Err(e) = say(&mut std::io::stdout().lock(), &format!("{file}\n")) {
+                        eprintln!("bt: {e}");
+                        failed += 1;
+                    }
+                } else if let Err(e) = replace(path, &text, &done) {
                     eprintln!("bt: cannot write {file}: {e}");
                     failed += 1;
                 }
@@ -503,6 +544,64 @@ mod tests {
         // And what is free is let through: a subtraction, a space after a comma.
         assert!(check("x-1\n", "x - 1\n", &[]).is_ok());
         assert!(check("f(a,b)\n", "f(a, b)\n", &[]).is_ok());
+    }
+
+    #[test]
+    fn a_block_of_another_language_keeps_its_own_line_ends() {
+        let text = "rust! {\r\n    fn f() {}\r\n}\r\nx:=1\r\n";
+        let once = format(text).unwrap();
+        assert_eq!(once, "rust! {\r\n    fn f() {}\r\n}\r\nx := 1\r\n");
+        assert_eq!(format(&once).unwrap(), once);
+        // And the net refuses a rewrite that touched the block.
+        let old = "rust! {\n    a\n}\n";
+        let at = crate::inline::spans(old).unwrap();
+        assert!(check(old, "rust! {\r\n    a\n}\n", &at).unwrap_err().contains("another language"));
+    }
+
+    #[test]
+    fn a_header_that_sets_wrapping_must_stay_on_the_first_line() {
+        assert_eq!(format("// bt: wrapping\nx:=1\n").unwrap(), "// bt: wrapping\nx := 1\n");
+        for moved in ["\n// bt: wrapping\nx := 1\n", "  // bt: wrapping\nx := 1\n", "\n// Translated from a.rs\nx := 1\n"] {
+            let why = format(moved).unwrap_err();
+            assert!(why.contains("header"), "{moved:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn true_and_false_are_values_for_a_minus() {
+        assert_eq!(format("x:=true-1\ny:=false-1\n").unwrap(), "x := true - 1\ny := false - 1\n");
+    }
+
+    #[test]
+    fn a_file_is_replaced_whole_and_only_if_it_is_unchanged() {
+        let dir = std::env::temp_dir().join(format!("bt-fmt-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.bt");
+        std::fs::write(&file, "x:=1\n").unwrap();
+        // Someone saved the file after it was read: refuse, leave their text, leave nothing behind.
+        let why = replace(&file, "an older text\n", "x := 1\n").unwrap_err();
+        assert!(why.contains("changed"), "{why}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x:=1\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        replace(&file, "x:=1\n", "x := 1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x := 1\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn output_that_does_not_arrive_is_an_error() {
+        struct Gone;
+        impl Write for Gone {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(say(&mut Gone, "x := 1\n").unwrap_err().contains("cannot write the output"));
     }
 
     #[test]

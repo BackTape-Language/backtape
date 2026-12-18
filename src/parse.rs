@@ -17,13 +17,19 @@ const MAX_NEST: u32 = 200;
 
 /// Parses `src` into `prog`. `os` selects `os "..." { }` blocks (prelude only). A program's
 /// imported modules follow it in `src` (see `modules`).
+/// Whether the first line makes arithmetic wrap: `// bt: wrapping`, or the header of a translation or a
+/// decompilation, which must start at byte 0.
+pub fn wraps_by_header(src: &str) -> bool {
+    src.starts_with("// Translated from ") || src.starts_with("// Decompiled from ") || src.lines().next().is_some_and(|l| l.trim_end() == "// bt: wrapping")
+}
+
 pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Result<(), Error> {
     if prelude {
         let mut p = Parser { toks: lex(src, 1, 1)?, pos: 0, prelude, nest: 0, names: Names::default(), errors: Vec::new() };
         return p.items(prog, os, false);
     }
     let mut errors = Vec::new();
-    prog.wrapping |= src.starts_with("// Translated from ") || src.starts_with("// Decompiled from ") || src.lines().next().is_some_and(|l| l.trim_end() == "// bt: wrapping");
+    prog.wrapping |= wraps_by_header(src);
     for section in modules::split(src) {
         let toks = lex(section.text, section.line, 1)?;
         ours(&toks)?;

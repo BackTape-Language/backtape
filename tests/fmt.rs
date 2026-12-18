@@ -68,6 +68,7 @@ fn formatting_twice_is_formatting_once_and_the_program_is_the_same() {
             assert!(String::from_utf8_lossy(&o.stdout).contains("identical"), "{name}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         }
     }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -123,4 +124,22 @@ fn spaces_that_mean_something_stay() {
     }
     assert_eq!(formatted("z:=a-b*2\n"), "z := a - b * 2\n");
     assert_eq!(formatted("m:={\"a\":1,\"b\":2}\n"), "m := { \"a\": 1, \"b\": 2 }\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rewrite_keeps_the_mode_and_the_link_and_leaves_no_other_file() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = scratch("keep");
+    let real = dir.join("real.bt");
+    let link = dir.join("link.bt");
+    std::fs::write(&real, "x:=1\n").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&real, &link).unwrap();
+    assert!(Command::new(BT).arg("fmt").arg(&link).status().unwrap().success());
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "x := 1\n");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
