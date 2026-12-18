@@ -388,7 +388,6 @@ fn locked_version(lock: &str, name: &str) -> Option<String> {
         .map(|v| v.trim_matches('"').to_string())
 }
 
-/// A crate with no library: cargo will not list it as a dependency, so it is resolved by itself.
 /// Where cargo keeps the source of the crates it downloaded: `$CARGO_HOME/registry/src`.
 fn registry_sources() -> Option<PathBuf> {
     let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| {
@@ -398,6 +397,7 @@ fn registry_sources() -> Option<PathBuf> {
     Some(home?.join("registry/src"))
 }
 
+/// A crate with no library: cargo will not list it as a dependency, so it is resolved by itself.
 fn resolve_program(project: &Path, name: &str, wanted: &Wanted, lock: &str, work: &Path) -> Result<Tree, String> {
     let unknown = || format!("cargo did not resolve '{name}'");
     if let Some(p) = &wanted.path {
