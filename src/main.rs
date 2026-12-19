@@ -32,6 +32,7 @@ mod package;
 mod parse;
 mod pe;
 mod polyglot;
+mod qol;
 mod python;
 mod same;
 mod setup;
@@ -221,6 +222,9 @@ const HELP: &str = "BackTape
   bt feature add|remove NAME | list | path NAME
                              optional helpers (rust, cpp, windows-arm64), downloaded for this version and checked
   bt setup toolchain         install the optional helpers in one go (--default, --only NAME,NAME, --list, --carry-over); asks when run by hand
+  bt new NAME                make the folder NAME with a starter project: main.bt, a test, bt.toml, README.md
+  bt completions zsh|bash|fish   print a tab-completion script (for example: bt completions zsh > ~/.zfunc/_bt)
+  bt clean                   remove the inline-translation cache and old temporary folders, and say how much was freed
   bt --version
 ";
 
@@ -438,7 +442,8 @@ fn lock_path(dir: &Path) -> PathBuf {
 /// itself and keeps it until the folder is gone. A lock file with no folder is left alone: the run that
 /// made it may be between making the file and making the folder, and taking the file from under it would
 /// leave its folder without a lock. shortcut: a crash in that moment leaves one empty file in the temp folder.
-fn sweep(temp: &Path, now: u128) {
+fn sweep(temp: &Path, now: u128) -> (usize, u64) {
+    let (mut folders, mut bytes) = (0, 0);
     const HOUR: u128 = 3_600_000_000_000;
     let number = |s: &str| s.parse::<u128>().ok();
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
@@ -456,10 +461,15 @@ fn sweep(temp: &Path, now: u128) {
         if lock.as_ref().is_some_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
             continue;
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        let size = qol::dir_size(&dir);
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            folders += 1;
+            bytes += size;
+        }
         drop(lock);
         let _ = std::fs::remove_file(lock_path(&dir));
     }
+    (folders, bytes)
 }
 
 /// A new folder `bt-PID-TIME` in the temp folder, that only this user can enter.
@@ -853,6 +863,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         "lsp" => lsp::cli(rest),
         "feature" => feature::cli(rest),
         "setup" => setup::cli(rest),
+        "new" | "completions" | "clean" => qol::cli(command, rest),
         "add" => package::add(rest),
         "remove" => package::remove(rest),
         "update" => package::update(rest),

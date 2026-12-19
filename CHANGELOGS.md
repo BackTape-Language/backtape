@@ -30,6 +30,14 @@ The newest section is the notes of the next release.
   moving all of them out would save at most 9%. They stay in the base: a missing formatter or language
   server would break an editor to save a few kilobytes.
 
+- **`bt new NAME`** makes a starter project: `main.bt` with a function and its `test_` function,
+  `bt.toml` and a README. It never writes into a folder that already exists. *Why:* the first minutes
+  with a language should not be spent making files by hand.
+- **`bt completions zsh|bash|fish`** prints a tab-completion script for the commands and their flags. A
+  test keeps the list in step with `bt --help`.
+- **`bt clean`** removes the inline-translation cache and the temporary folders over an hour old, and
+  says how much it freed. It leaves folders that a running `bt` may still use.
+
 #### Known limits of `bt test`
 
 - A test that writes to the file path it is given as its second argument, on purpose, passes without
