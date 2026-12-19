@@ -184,12 +184,22 @@ fn header_bytes(unit: &str, dir: &Path) -> Option<Vec<u8>> {
         for line in text.lines() {
             let Some(rest) = line.trim_start().strip_prefix('#').map(str::trim_start).and_then(|d| d.strip_prefix("include")) else { continue };
             let rest = rest.trim_start();
-            if rest.starts_with('<') {
-                continue;
+            // `<name>` is searched only in the `-I` folder, and a name that is not there is the system's.
+            let (name, angle) = match rest.strip_prefix('<') {
+                Some(r) => (r.split_once('>')?.0, true),
+                None => (rest.strip_prefix('"')?.split_once('"')?.0, false),
+            };
+            // The including file's own folder first (not for `<name>`), then the program's, as a C compiler does.
+            let mut places = vec![dir.join(name)];
+            if !angle {
+                places.insert(0, from.join(name));
             }
-            let name = rest.strip_prefix('"')?.split_once('"')?.0;
-            // The including file's own folder first, then the program's, as a C compiler does.
-            let path = [from.join(name), dir.join(name)].into_iter().find(|p| p.is_file())?;
+            let Some(path) = places.into_iter().find(|p| p.is_file()) else {
+                if angle {
+                    continue;
+                }
+                return None;
+            };
             if seen.contains(&path) {
                 continue;
             }
@@ -264,6 +274,8 @@ fn translate(source: &str, label: &str, blocks: &[&Block], lang: &Language) -> R
         return Err(fail(first, "an inline block cannot have a main".into()));
     }
     let text = tag_helpers(&text, lang.tag);
+    // A header edited while the translator ran was read in a state the key does not describe.
+    let cache = cache.filter(|_| lang.feature != "cpp" || header_bytes(&unit, &folder) == headers);
     if let Some(c) = cache {
         // Only a convenience, so nothing to report if it cannot be kept.
         let _ = c.parent().map(std::fs::create_dir_all);
@@ -351,6 +363,12 @@ mod tests {
         std::fs::write(dir.join("sub/b.h"), "two").unwrap();
         assert_ne!(first, with("#include  \"a.h\"").unwrap(), "a header of a header changed");
         assert_eq!(with("#include <stdio.h>\n  #include<math.h>\nconst char *s = \"#include\";"), Some(Vec::new()));
+        // `<name>` finds a header beside the program, because the translator is given `-I` for that folder.
+        std::fs::write(dir.join("cfg.h"), "one").unwrap();
+        let angle = with("#include <cfg.h>").unwrap();
+        assert!(!angle.is_empty());
+        std::fs::write(dir.join("cfg.h"), "two").unwrap();
+        assert_ne!(angle, with("#include <cfg.h>").unwrap(), "a header found with <> changed");
         // What cannot be known is not cached.
         for unit in ["#include \"gone.h\"", "#define H \"a.h\"\n#include H", "#include_next \"a.h\""] {
             assert!(with(unit).is_none(), "{unit}");

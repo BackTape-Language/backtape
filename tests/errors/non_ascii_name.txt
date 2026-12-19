@@ -1,0 +1,4 @@
+non_ascii_name.bt:1:8: error: expected end of line, found 'ifé'
+  x := 1 ifé := 2
+         ^^^
+  help: write one statement on each line, or separate them with ';'

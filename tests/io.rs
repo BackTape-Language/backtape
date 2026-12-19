@@ -387,3 +387,12 @@ fn a_failed_write_is_reported_however_the_file_is_closed() {
         assert!(!o.status.success() && err(&o).contains(want), "{name}: {}", err(&o));
     }
 }
+
+#[test]
+fn a_word_that_is_not_a_number_is_reported_at_the_line_that_read_it() {
+    let dir = scratch("badnum");
+    std::fs::write(dir.join("nums.txt"), "1 2 abc\n").unwrap();
+    std::fs::write(dir.join("p.bt"), "xs := read! \"nums.txt\", 3\nprint! xs\n").unwrap();
+    let o = Command::new(BT).args(["run", "p.bt"]).current_dir(&dir).output().unwrap();
+    assert_eq!(err(&o).trim(), "p.bt:1: not a number: 'abc'");
+}

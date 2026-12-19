@@ -6,6 +6,9 @@ use std::process::Command;
 
 pub const HOST: &str = "github.com/";
 
+/// Set by `bt lsp`: an import that is not already kept is an error, not a download.
+pub static OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A part of an address that can safely become a folder name and part of a URL.
 fn part(s: &str) -> bool {
     !s.is_empty() && !s.starts_with(['.', '-']) && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
@@ -84,6 +87,9 @@ pub fn checkout(lock: &Path, repo: &str, version: &str) -> Result<PathBuf, Strin
     }
 
     let fail = |why: String| format!("cannot fetch {wanted}: {why}");
+    if OFFLINE.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(fail("not fetched while you type; run bt check to fetch it".into()));
+    }
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let part = home.join(format!("part-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&part).map_err(|e| fail(e.to_string()))?;

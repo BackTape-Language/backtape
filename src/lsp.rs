@@ -206,6 +206,17 @@ struct State {
     shutdown: bool,
 }
 
+impl State {
+    /// A file may import the one that changed, and then its mistakes change too. Which files import which is not
+    /// tracked: with a few files open, looking at all of them again is cheaper than knowing.
+    fn look_again_at_others(&mut self, changed: &str) {
+        let at = Instant::now() + QUIET;
+        for uri in self.open.keys().filter(|u| u.as_str() != changed) {
+            self.due.entry(uri.clone()).or_insert(at);
+        }
+    }
+}
+
 /// Answers one message; `Some(code)` when the program is to end with that exit code.
 fn handle(body: &str, state: &mut State, out: &mut impl Write) -> Result<Option<i32>, String> {
     let message = match json::parse(body) {
@@ -218,7 +229,7 @@ fn handle(body: &str, state: &mut State, out: &mut impl Write) -> Result<Option<
     let uri = params.get("textDocument").get("uri").str().to_string();
     match method {
         "initialize" => {
-            let capabilities = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"bt lsp\",\"version\":\"";
+            let capabilities = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{}},\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"bt lsp\",\"version\":\"";
             reply(out, id.as_deref().unwrap_or("null"), &format!("{capabilities}{}\"}}}}", env!("CARGO_PKG_VERSION")))?;
         }
         "shutdown" => {
@@ -228,13 +239,17 @@ fn handle(body: &str, state: &mut State, out: &mut impl Write) -> Result<Option<
         "exit" => return Ok(Some(if state.shutdown { 0 } else { 1 })),
         "textDocument/didOpen" if !uri.is_empty() => {
             state.open.insert(uri.clone(), params.get("textDocument").get("text").str().to_string());
-            state.due.insert(uri, Instant::now());
+            state.due.insert(uri.clone(), Instant::now());
+            state.look_again_at_others(&uri);
         }
+        // The file on disk is what an importing file reads, so a save is when the others are looked at.
+        "textDocument/didSave" if !uri.is_empty() => state.look_again_at_others(&uri),
         "textDocument/didChange" if !uri.is_empty() => {
             // The whole text is sent each time (`change: 1`), so the last change is the file.
             if let Some(last) = params.get("contentChanges").list().last() {
                 state.open.insert(uri.clone(), last.get("text").str().to_string());
-                state.due.insert(uri, Instant::now() + QUIET);
+                state.due.insert(uri.clone(), Instant::now() + QUIET);
+                state.look_again_at_others(&uri);
             }
         }
         "textDocument/didClose" if !uri.is_empty() => {
@@ -294,6 +309,8 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
             }
         }
     });
+    // Never fetch an import from an address while someone types, however deep in the imports it is.
+    git::OFFLINE.store(true, std::sync::atomic::Ordering::Relaxed);
     let (mut state, mut out) = (State::default(), std::io::stdout().lock());
     loop {
         flush(&mut state, &mut out)?;

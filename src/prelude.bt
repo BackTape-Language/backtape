@@ -1496,16 +1496,16 @@ fn __try_read(path: int) -> int {
     __str_from(buf, n)
 }
 
-fn __read_ints(path: int, limit: int, place: int) -> int { __ints_in(__read_file(path, place), limit, path, true) }
+fn __read_ints(path: int, limit: int, place: int) -> int { __ints_in(__read_file(path, place), limit, place, true) }
 
 fn __try_read_ints(path: int, limit: int) -> int {
     text := __try_read(path)
     if text == 0 or text == 1 { return 0 }
-    __ints_in(text, limit, path, false)
+    __ints_in(text, limit, 0, false)
 }
 
-// Something that is not a number stops the program when `strict`, and gives 0 when not.
-fn __ints_in(text: int, limit: int, path: int, strict: bool) -> int {
+// Something that is not a number stops the program, naming `place`, when `strict`, and gives 0 when not.
+fn __ints_in(text: int, limit: int, place: int, strict: bool) -> int {
     out := __list_new(16)
     n := peek64(text + 8)
     i := 0
@@ -1516,7 +1516,7 @@ fn __ints_in(text: int, limit: int, path: int, strict: bool) -> int {
         while i < n and not __is_space(peek8(text + 16 + i)) and peek8(text + 16 + i) != 44 { i += 1 }
         word := __str_from(text + 16 + from, i - from)
         if not strict and not __is_int(word) { return 0 }
-        __list_push(out, __parse_int(word, path))
+        __list_push(out, __parse_int(word, place))
     }
     out
 }
