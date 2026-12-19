@@ -94,9 +94,13 @@ fn a_test_counts_only_when_it_ran_to_its_end() {
     // `exit! 0` before the tests, and inside one: both stop the program with code 0, which is not a pass.
     std::fs::write(&top, "fn test_a() {\n    assert(true)\n}\nexit! 0\n").unwrap();
     std::fs::write(&inside, "fn test_a!() {\n    exit! 0\n}\n").unwrap();
+    // The same with 42, the number a test would most likely use, and another that is not 0.
+    let (top42, inside42) = (dir.join("top42.bt"), dir.join("inside42.bt"));
+    std::fs::write(&top42, "fn test_a() {\n    assert(true)\n}\nexit! 42\n").unwrap();
+    std::fs::write(&inside42, "fn test_a!() {\n    exit! 42\n}\n").unwrap();
     // The file's own variable may have the name bt test would pick.
     std::fs::write(&user, "bt_test_name := \"mine\"\nfn test_a() {\n    assert(true)\n}\n").unwrap();
-    for file in [&top, &inside] {
+    for file in [&top, &inside, &top42, &inside42] {
         let o = bt(&[file.to_str().unwrap()]);
         assert_eq!(o.status.code(), Some(1), "{}", plain(&o.stdout));
         assert!(plain(&o.stdout).contains("the program ended with exit! before the test finished"), "{}", plain(&o.stdout));

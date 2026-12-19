@@ -59,12 +59,17 @@ struct Outcome {
     millis: u128,
 }
 
-/// The program ends with this code when a test ran to its end. Any other end, even code 0 from an `exit!`
-/// inside the test or before it, means the test did not finish.
-const FINISHED: i32 = 42;
+/// A code for "the test ran to its end", new for each run and above the ones programs choose by habit, so
+/// that an `exit!` in the file, with 0 or 42 or any number it has in mind, is not taken for it.
+/// shortcut: a file that exits with exactly this number by chance, or looks it up, passes; a run is told from
+/// another by the clock and the process number only.
+fn finished_code() -> i32 {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    100 + ((nanos ^ (u128::from(std::process::id()) << 7)) % 150) as i32
+}
 
 /// The names of the file's own tests, and the lines to add to run one by name.
-fn tests_of(path: &Path, own: &str) -> Result<(Vec<String>, String), String> {
+fn tests_of(path: &Path, own: &str, finished: i32) -> Result<(Vec<String>, String), String> {
     let shown = path.display().to_string();
     let bundled = modules::bundle(path, own.to_string())?;
     let (prog, _) = compile::front(&bundled, Target::host().unwrap_or(Target::Vm)).map_err(|e| e.show(&shown, &bundled))?;
@@ -82,7 +87,7 @@ fn tests_of(path: &Path, own: &str) -> Result<(Vec<String>, String), String> {
     }
     let mut add = format!("\n// added by bt test: run the test named by the first argument\n{var} := args!()[0]\n");
     for n in &names {
-        add.push_str(&format!("if {var} == \"{n}\" {{ {n}(); exit!({FINISHED}) }}\n"));
+        add.push_str(&format!("if {var} == \"{n}\" {{ {n}(); exit!({finished}) }}\n"));
     }
     Ok((names, add))
 }
@@ -92,7 +97,8 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut own = String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))?;
     modules::strip_mark(&mut own);
-    let (names, add) = tests_of(path, &own)?;
+    let finished = finished_code();
+    let (names, add) = tests_of(path, &own, finished)?;
     let wanted: Vec<&String> = names.iter().filter(|n| filter.is_none_or(|f| n.contains(f))).collect();
     if list || wanted.is_empty() {
         if list {
@@ -109,28 +115,44 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
     let mut outcomes = Vec::new();
     match Target::host() {
         Some(target) => {
-            let dir = private_dir("bt-test")?;
-            let file = dir.join(if cfg!(windows) { format!("{run_name}.exe") } else { run_name.clone() });
-            let result = executable(&source, path, target, false).and_then(|program| write_executable(&file, &program)).map(|()| {
-                for name in wanted {
-                    let started = Instant::now();
-                    let failure = match std::process::Command::new(&file).arg(name).output() {
-                        Ok(o) if o.status.code() == Some(FINISHED) => None,
-                        Ok(o) => {
-                            let said = [String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)].concat();
-                            Some(match o.status.code() {
-                                None => format!("{said}the program crashed"),
-                                Some(0) => format!("{said}the program ended with exit! before the test finished"),
-                                Some(_) => said,
-                            })
-                        }
-                        Err(e) => Some(format!("cannot start the program: {e}")),
-                    };
-                    outcomes.push(Outcome { name: name.clone(), failure, millis: started.elapsed().as_millis() });
+            let program = executable(&source, path, target, false)?;
+            let exe = if cfg!(windows) { format!("{run_name}.exe") } else { run_name.clone() };
+            // The folder and the program in it. A long suite can have its folder swept away as an old one,
+            // so it is made again when the program is gone, before the next test starts.
+            let mut home: Option<(PathBuf, PathBuf)> = None;
+            for name in wanted {
+                if !home.as_ref().is_some_and(|h| h.1.exists()) {
+                    if let Some((old, _)) = home.take() {
+                        let _ = std::fs::remove_dir_all(old);
+                    }
+                    let dir = private_dir()?;
+                    let file = dir.join(&exe);
+                    if let Err(e) = write_executable(&file, &program) {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return Err(e);
+                    }
+                    home = Some((dir, file));
                 }
-            });
-            let _ = std::fs::remove_dir_all(&dir);
-            result?;
+                let file = &home.as_ref().expect("made above").1;
+                let started = Instant::now();
+                let failure = match std::process::Command::new(file).arg(name).output() {
+                    Ok(o) if o.status.code() == Some(finished) => None,
+                    Ok(o) => {
+                        let said = [String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)].concat();
+                        Some(match o.status.code() {
+                            None => format!("{said}the program crashed"),
+                            Some(0) => format!("{said}the program ended with exit! before the test finished"),
+                            Some(_) if said.trim().is_empty() => "the program ended with exit! before the test finished".into(),
+                            Some(_) => said,
+                        })
+                    }
+                    Err(e) => Some(format!("cannot start the program: {e}")),
+                };
+                outcomes.push(Outcome { name: name.clone(), failure, millis: started.elapsed().as_millis() });
+            }
+            if let Some((dir, _)) = home {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
         // No code generator for this computer: the interpreter, which reports a stop instead of dying.
         // shortcut: it prints to the screen as it goes, so a passing test's output is not hidden; capture it per test if that machine matters.
@@ -139,7 +161,7 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
             for name in wanted {
                 let started = Instant::now();
                 let failure = match interpret(&module, &[run_name.clone(), name.clone()], Path::new("")) {
-                    Ok(FINISHED) => None,
+                    Ok(code) if code == finished => None,
                     Ok(0) => Some("the program ended with exit! before the test finished".into()),
                     Ok(code) => Some(format!("exit code {code}")),
                     Err(why) => Some(why),
