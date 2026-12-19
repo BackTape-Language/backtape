@@ -45,4 +45,5 @@
         Write-Host "Added $dir to your PATH (new terminals will see it)."
     }
     Write-Host "Installed $(& (Join-Path $dir 'bt.exe') --version) to $dir"
+    Write-Host "For the Rust, C and C++ translators run:  bt setup toolchain"
 }

@@ -219,3 +219,122 @@ fn features_cargo_installed_beside_bt_count() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("came with cargo install"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Runs `bt setup toolchain` with the given answers on its input (`None`: no input at all, so not a terminal).
+fn setup(home: &Path, release: Option<&Path>, args: &[&str], input: Option<&str>, ask: bool) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut command = Command::new(BT);
+    command.arg("setup").arg("toolchain").args(args).env("BT_HOME", home).env_remove("BT_RELEASE_URL").env_remove("BT_SETUP_ASK");
+    if let Some(r) = release {
+        command.env("BT_RELEASE_URL", url(r));
+    }
+    if ask {
+        command.env("BT_SETUP_ASK", "1");
+    }
+    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    if let Some(text) = input {
+        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    }
+    child.wait_with_output().unwrap()
+}
+
+fn has(home: &Path, name: &str) -> bool {
+    home.join("features").join(VERSION).join(name).join(exe(name)).is_file()
+}
+
+/// A release with the rust and cpp features in it. The windows-arm64 download is not made, so asking for it fails.
+fn two(dir: &Path) -> PathBuf {
+    release(dir, "rust");
+    release(dir, "cpp")
+}
+
+const ARM_BUILT_IN: bool = cfg!(all(windows, target_arch = "aarch64"));
+
+#[test]
+fn setup_installs_what_is_named_and_a_second_run_changes_nothing() {
+    let dir = scratch("setup-only");
+    let (release, home) = (two(&dir), dir.join("home"));
+    let first = setup(&home, Some(&release), &["--only", "rust,cpp"], None, false);
+    let (out, err) = text(&first);
+    assert!(first.status.success(), "{out}{err}");
+    assert!(has(&home, "rust") && has(&home, "cpp"), "{out}{err}");
+    assert!(out.contains("rust: installed and checked") && out.contains("done: 2 installed"), "{out}");
+    let again = setup(&home, Some(&release), &["--only", "rust,cpp"], None, false);
+    let (out, _) = text(&again);
+    assert!(again.status.success() && out.contains("nothing to do"), "{out}");
+}
+
+#[test]
+fn setup_without_a_flag_and_without_a_terminal_says_how_and_does_not_wait() {
+    let dir = scratch("setup-script");
+    let refused = setup(&dir.join("home"), None, &[], None, false);
+    let (out, err) = text(&refused);
+    assert_eq!(refused.status.code(), Some(1), "{out}{err}");
+    assert!(err.contains("--default") && err.contains("--only") && err.contains("--list"), "{err}");
+    assert!(!dir.join("home").join("features").exists());
+}
+
+#[test]
+fn setup_asks_a_or_b_and_b_asks_for_each_one() {
+    let dir = scratch("setup-ask");
+    let (release, home) = (two(&dir), dir.join("home"));
+    // b: yes to rust, no to cpp (and no to windows-arm64 where it is asked).
+    let custom = setup(&home, Some(&release), &[], Some("b\ny\nn\nn\n"), true);
+    let (out, err) = text(&custom);
+    assert!(custom.status.success(), "{out}{err}");
+    assert!(out.contains("[a] Default") && out.contains("[b] Custom"), "{out}");
+    assert!(has(&home, "rust") && !has(&home, "cpp"), "{out}{err}");
+    // a: everything that is offered. Windows on arm64 has no download in this release, so it fails there.
+    let all = setup(&home, Some(&release), &[], Some("a\n"), true);
+    let (out, err) = text(&all);
+    assert!(has(&home, "rust") && has(&home, "cpp"), "{out}{err}");
+    assert!(out.contains("rust: already installed"), "{out}");
+    assert_eq!(all.status.success(), ARM_BUILT_IN, "{out}{err}");
+    // An input that ends is an answer, not a reason to hang.
+    let ended = setup(&dir.join("other"), Some(&release), &[], Some(""), true);
+    assert_eq!(ended.status.code(), Some(1));
+    assert!(text(&ended).1.contains("input ended"));
+}
+
+#[test]
+fn setup_lists_states_and_download_sizes() {
+    let dir = scratch("setup-list");
+    let (release, home) = (two(&dir), dir.join("home"));
+    let before = text(&setup(&home, Some(&release), &["--list"], None, false)).0;
+    assert!(before.lines().any(|l| l.starts_with("rust") && l.contains("not installed") && (l.contains(" KB") || l.contains(" MB"))), "{before}");
+    setup(&home, Some(&release), &["--only", "rust"], None, false);
+    let after = text(&setup(&home, Some(&release), &["--list"], None, false)).0;
+    assert!(after.lines().any(|l| l.starts_with("rust") && l.contains("installed") && !l.contains("not installed")), "{after}");
+    assert!(after.lines().any(|l| l.starts_with("cpp") && l.contains("not installed")), "{after}");
+}
+
+#[test]
+fn setup_carries_over_the_features_of_the_version_before() {
+    let dir = scratch("setup-carry");
+    let (release, home) = (two(&dir), dir.join("home"));
+    let nothing = setup(&home, Some(&release), &["--carry-over"], None, false);
+    assert!(text(&nothing).0.contains("nothing to carry over") && !has(&home, "rust"));
+    let old = home.join("features").join("1.0.0").join("rust");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join(exe("rust")), "an old one").unwrap();
+    let carried = setup(&home, Some(&release), &["--carry-over"], None, false);
+    let (out, err) = text(&carried);
+    assert!(carried.status.success() && has(&home, "rust") && !has(&home, "cpp"), "{out}{err}");
+}
+
+#[test]
+fn setup_refuses_an_unknown_feature_and_reports_one_that_fails_but_goes_on() {
+    let dir = scratch("setup-bad");
+    let (release, home) = (two(&dir), dir.join("home"));
+    let unknown = setup(&home, Some(&release), &["--only", "rust,nonsense"], None, false);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(text(&unknown).1.contains("there is no feature 'nonsense'") && !has(&home, "rust"));
+    if !ARM_BUILT_IN {
+        let mixed = setup(&home, Some(&release), &["--only", "windows-arm64,rust"], None, false);
+        let (out, err) = text(&mixed);
+        assert_eq!(mixed.status.code(), Some(1), "{out}{err}");
+        assert!(err.contains("windows-arm64:") && err.contains("1 failed, 1 installed") && has(&home, "rust"), "{out}{err}");
+    }
+}

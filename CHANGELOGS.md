@@ -18,6 +18,18 @@ The newest section is the notes of the next release.
   keystroke, and `bt fmt` formatting on request. It checks the text in the editor, so nothing has to be
   saved. *Why:* mistakes should show while you type, not after you run `bt check`.
 
+- **`bt setup toolchain`** installs the optional features (rust, cpp, windows-arm64) in one go. By hand
+  it asks `[a]` everything or `[b]` one by one, showing each download's size; it skips what is already
+  installed and says so when there is nothing to do. With no terminal it never waits: `--default`,
+  `--only rust,cpp`, `--list` and `--carry-over` (install what the version before had, since features
+  belong to one version) say what you want. Every download is still checked against `SHA256SUMS`.
+  *Why:* a new version lost its features, and adding them one command at a time was easy to forget.
+
+- **A measured decision, not a feature:** `bt` is 2.06 MB (2.0.1 was 1.88 MB). `bt fmt`, `bt test` and `bt lsp`
+  are 62 KB of that, and WebAssembly, Python modules and C library output together about 118 KB, so
+  moving all of them out would save at most 9%. They stay in the base: a missing formatter or language
+  server would break an editor to save a few kilobytes.
+
 #### Known limits of `bt test`
 
 - A test that writes to the file path it is given as its second argument, on purpose, passes without

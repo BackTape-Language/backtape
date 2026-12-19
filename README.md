@@ -424,7 +424,13 @@ bt feature add cpp       # C and C++; needs clang on your machine
 bt feature list
 ```
 
-A feature belongs to one version of `bt`; after upgrading, add it again.
+`bt setup toolchain` does it in one go. By hand it asks once: `[a]` installs every feature (it shows
+each download's size first), `[b]` asks about each one. It skips what is already installed. In a
+script, or anywhere nobody can answer, it never waits: give it `--default`, `--only rust,cpp` or
+`--list`, or it says so and stops with an error.
+
+A feature belongs to one version of `bt`; after upgrading, run `bt setup toolchain --carry-over` to
+install the ones the version before had.
 
 ```sh
 bt translate main.rs                 # or lib.rs, a crate folder, .c, .cpp, .h, .hpp
@@ -553,6 +559,8 @@ bt shader FILE             print the WGSL for each 'gpu each' loop, or why it st
 bt add NAME[@VERSION]      add a crates.io crate, translated (also: bt remove NAME, bt update)
 bt translate PATH...       Rust, C or C++ into BackTape (-o DIR; -I, -D for C; --exe)
 bt feature add NAME        install rust, cpp or windows-arm64 (also: remove, list, path)
+bt setup toolchain         install them in one go: asks a or b by hand; --default, --only NAME,NAME,
+                           --list (with download sizes), --carry-over (what the version before had)
 ```
 
 ## Decompiling, honestly
