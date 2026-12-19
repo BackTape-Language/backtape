@@ -422,16 +422,16 @@ fn broken_pipe(_: std::process::ExitStatus) -> bool {
 
 /// Ctrl+C stops `bt` along with the program, before it can clean up, so a later run does. Not at
 /// once: the hour keeps clear of folders whose program is running or starting (macOS kills one whose
-/// file goes while it starts). The name carries the time it was made; a folder that was changed in the last
-/// hour stays too, which is how `bt test` keeps the folder of a long suite (it touches it before each test).
+/// file goes while it starts). The name carries the time it was made. A folder with a `lock` file that
+/// another process holds (see `held_dir`) is in use whatever its age, and stays.
 fn sweep(temp: &Path, now: u128) {
     const HOUR: u128 = 3_600_000_000_000;
     let number = |s: &str| s.parse::<u128>().ok();
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let made = name.to_str().and_then(|n| n.strip_prefix("bt-")?.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
-        let idle = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|e| e.as_nanos() > HOUR);
-        if made.is_some_and(|at| now.saturating_sub(at) > HOUR) && idle && entry.file_type().is_ok_and(|t| t.is_dir()) {
+        let in_use = || std::fs::File::open(entry.path().join("lock")).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        if made.is_some_and(|at| now.saturating_sub(at) > HOUR) && entry.file_type().is_ok_and(|t| t.is_dir()) && !in_use() {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -452,6 +452,18 @@ fn private_dir() -> Result<PathBuf, String> {
     }
     builder.create(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/// A private folder that the sweep leaves alone for as long as the returned file is kept: the file `lock`
+/// inside it is locked by this process, and the sweep skips a folder whose lock it cannot take. The lock
+/// is the owner: it goes when the process ends, so a crashed run does not keep its folder for ever.
+fn held_dir() -> Result<(PathBuf, std::fs::File), String> {
+    let dir = private_dir()?;
+    let held = std::fs::File::create(dir.join("lock")).map_err(|e| e.to_string()).and_then(|f| f.try_lock().map(|()| f).map_err(|e| e.to_string()));
+    held.map(|f| (dir.clone(), f)).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&dir);
+        format!("cannot lock a folder in the temp folder: {e}")
+    })
 }
 
 /// Builds into a private directory, runs, and cleans up.
@@ -850,19 +862,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sweep_keeps_a_folder_that_was_changed_in_the_last_hour() {
+    fn the_sweep_leaves_a_folder_whose_lock_is_held_and_takes_it_when_the_lock_goes() {
         let temp = std::env::temp_dir().join(format!("bt-sweep-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
-        let (busy, idle) = (temp.join("bt-1-1"), temp.join("bt-2-1"));
-        std::fs::create_dir_all(&busy).unwrap();
-        std::fs::create_dir_all(&idle).unwrap();
-        // The names say they are very old; only the idle folder's own time agrees.
-        #[cfg(unix)]
-        std::fs::File::open(&idle).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
+        let (mine, free) = (temp.join("bt-1-1"), temp.join("bt-2-1"));
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(&free).unwrap();
+        let lock = std::fs::File::create(mine.join("lock")).unwrap();
+        lock.try_lock().unwrap();
+        std::fs::File::create(free.join("lock")).unwrap(); // a lock file nobody holds: its run is gone
+        sweep(&temp, 10_000_000_000_000_000); // both names are very old
+        assert!(mine.exists(), "a folder whose lock is held must stay");
+        assert!(!free.exists(), "a folder nobody holds must go");
+        drop(lock);
         sweep(&temp, 10_000_000_000_000_000);
-        assert!(busy.exists(), "a folder touched a moment ago must stay");
-        #[cfg(unix)]
-        assert!(!idle.exists(), "an old, idle folder must go");
+        assert!(!mine.exists(), "once the lock is released the folder goes");
         std::fs::remove_dir_all(&temp).unwrap();
     }
 

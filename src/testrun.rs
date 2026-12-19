@@ -7,7 +7,7 @@
 
 use crate::compile::{self, Target};
 use crate::lex::{self, Tok};
-use crate::{build_module, executable, interpret, modules, private_dir, write_executable};
+use crate::{build_module, executable, held_dir, interpret, modules, write_executable};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -89,29 +89,25 @@ fn tests_of(path: &Path, own: &str) -> Result<(Vec<String>, String), String> {
     Ok((names, add))
 }
 
-/// Changes the folder's own time, which is what the sweep reads. Making a file does it; writing over one that
-/// is there does not, so the file goes again at once.
-fn touch(folder: &Path) -> bool {
-    let mark = folder.join("alive");
-    let made = std::fs::write(&mark, b"").is_ok();
-    let _ = std::fs::remove_file(&mark);
-    made
-}
+/// The program's folder and file, and the file that holds the folder's lock while the suite runs.
+type Home = (PathBuf, PathBuf, std::fs::File);
 
-/// Starts the test program with `args`, in a folder of its own. The folder is touched before each start,
-/// which keeps the sweep of old temp folders off it for another hour, and made again if it is gone anyway.
-fn spawn_test(home: &mut Option<(PathBuf, PathBuf)>, exe: &str, program: &[u8], args: &[&str]) -> Result<std::process::Output, String> {
-    if !home.as_ref().is_some_and(|h| h.1.exists() && touch(&h.0)) {
-        if let Some((old, _)) = home.take() {
+/// Starts the test program with `args`, in a folder of its own. The folder is locked for the whole suite, so
+/// the sweep of old temp folders cannot take it; it is made again only if somebody removed it anyway.
+fn spawn_test(home: &mut Option<Home>, exe: &str, program: &[u8], args: &[&str]) -> Result<std::process::Output, String> {
+    if !home.as_ref().is_some_and(|h| h.1.exists()) {
+        if let Some((old, _, held)) = home.take() {
+            drop(held);
             let _ = std::fs::remove_dir_all(old);
         }
-        let dir = private_dir()?;
+        let (dir, held) = held_dir()?;
         let file = dir.join(exe);
         if let Err(e) = write_executable(&file, program) {
+            drop(held);
             let _ = std::fs::remove_dir_all(&dir);
             return Err(e);
         }
-        *home = Some((dir, file));
+        *home = Some((dir, file, held));
     }
     let file = &home.as_ref().expect("made above").1;
     std::process::Command::new(file).args(args).output().map_err(|e| format!("cannot start the program: {e}"))
@@ -141,15 +137,14 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
         Some(target) => {
             let program = executable(&source, path, target, false)?;
             let exe = if cfg!(windows) { format!("{run_name}.exe") } else { run_name.clone() };
-            let mut home: Option<(PathBuf, PathBuf)> = None;
+            let mut home: Option<Home> = None;
             let result = wanted.into_iter().try_for_each(|name| {
                 let started = Instant::now();
-                // shortcut: a single test that runs for over an hour can lose this folder to the sweep and then
-                // fails; give the folder a touch from the runner if tests that long matter.
-                let marks = private_dir()?;
+                let (marks, held) = held_dir()?;
                 let mark = marks.join("done");
                 let run = spawn_test(&mut home, &exe, &program, &[name, &mark.to_string_lossy()]);
                 let finished = mark.exists();
+                drop(held);
                 let _ = std::fs::remove_dir_all(&marks);
                 let failure = match run {
                     Ok(_) if finished => None,
@@ -166,7 +161,8 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
                 outcomes.push(Outcome { name: name.clone(), failure, millis: started.elapsed().as_millis() });
                 Ok::<(), String>(())
             });
-            if let Some((dir, _)) = home {
+            if let Some((dir, _, held)) = home {
+                drop(held);
                 let _ = std::fs::remove_dir_all(dir);
             }
             result?;
@@ -177,10 +173,11 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
             let module = build_module(&source, path, Target::Vm)?;
             for name in wanted {
                 let started = Instant::now();
-                let marks = private_dir()?;
+                let (marks, held) = held_dir()?;
                 let mark = marks.join("done");
                 let ran = interpret(&module, &[run_name.clone(), name.clone(), mark.to_string_lossy().into_owned()], Path::new(""));
                 let finished = mark.exists();
+                drop(held);
                 let _ = std::fs::remove_dir_all(&marks);
                 let failure = match ran {
                     Ok(_) if finished => None,
@@ -267,17 +264,8 @@ mod tests {
         let first = home.as_ref().unwrap().0.clone();
         std::fs::remove_dir_all(&first).unwrap();
         assert_eq!(said(spawn_test(&mut home, "t", &program, &[]).unwrap()), "hi\n");
-        // Every start renews the folder's time, or a long suite of short tests would look idle to the sweep.
-        #[cfg(unix)]
-        {
-            spawn_test(&mut home, "t", &program, &[]).unwrap(); // the file the touch makes is there from now on
-            let dir = home.as_ref().unwrap().0.clone();
-            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
-            std::fs::File::open(&dir).unwrap().set_modified(old).unwrap();
-            spawn_test(&mut home, "t", &program, &[]).unwrap();
-            let age = std::fs::metadata(&dir).unwrap().modified().unwrap().elapsed().unwrap();
-            assert!(age < std::time::Duration::from_secs(600), "the folder still looks idle: {age:?}");
-        }
-        std::fs::remove_dir_all(&home.as_ref().unwrap().0).unwrap();
+        let (dir, _, held) = home.take().unwrap();
+        drop(held);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
