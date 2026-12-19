@@ -124,6 +124,20 @@ Found by the 2.1 playtest and a CodeRabbit review of everything since 2.0.1.
 - The Rust translator keeps a module under a nested `cfg_attr(..., cfg(...))` that Rust would leave out, and
   loads a child of an inline `mod` whose `#[path]` leaves the folder instead of refusing it.
 
+Found by an audit of the whole repository after EZwrap:
+
+- The smallest `int` divided by `-1` gave the smallest `int` again. It now stops with `integer overflow`, like
+  `+`, `-`, `*`, a minus in front and `abs`. `%` is still 0, and a file that starts with `// bt: wrapping`
+  still wraps.
+- Two `bt` commands in one folder that pinned different GitHub imports at the same moment could each save a
+  `bt.lock` without the other's line, and a third could read the file half written. The pin is now recorded
+  under the same project lock `bt add` uses, and the file is replaced in one step. A first run that pins an
+  import leaves a `.bt-lock` file in the folder, as `bt add` already did.
+- `import "lib"` in a program where only `lib.ez` exists said to put `lib.bt` beside it. It now says an EZwrap
+  file cannot be imported yet and gives the `bt ezwrap lib.ez -o lib.bt` command that makes it.
+- Checking took the square of the length of the top level: 120,000 variables took 7 seconds. It is now in
+  proportion, 0.3 seconds. This only mattered to generated programs, such as translations and decompiled files.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out

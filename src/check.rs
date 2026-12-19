@@ -52,6 +52,43 @@ struct Var {
     at: (u32, u32),
 }
 
+/// The variables of one block. `last` finds the newest one of a name without walking the block, which matters when a
+/// generated program has tens of thousands of variables at its top level.
+#[derive(Default)]
+struct Scope {
+    vars: Vec<Var>,
+    last: HashMap<String, usize>,
+}
+
+impl Scope {
+    fn one(var: Var) -> Scope {
+        [var].into_iter().collect()
+    }
+
+    fn push(&mut self, var: Var) {
+        self.last.insert(var.name.clone(), self.vars.len());
+        self.vars.push(var);
+    }
+
+    fn get(&self, name: &str) -> Option<&Var> {
+        self.last.get(name).map(|&i| &self.vars[i])
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, Var> {
+        self.vars.iter()
+    }
+}
+
+impl FromIterator<Var> for Scope {
+    fn from_iter<I: IntoIterator<Item = Var>>(vars: I) -> Scope {
+        let mut scope = Scope::default();
+        for var in vars {
+            scope.push(var);
+        }
+        scope
+    }
+}
+
 /// The first name given twice. `_` is a name nobody reads, so it may repeat.
 fn twice<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let mut seen = HashSet::new();
@@ -68,7 +105,7 @@ struct Checker<'a> {
     /// The type parameters of the function being checked.
     bindings: HashMap<String, Ty>,
     externs: &'a [Extern],
-    scopes: Vec<Vec<Var>>,
+    scopes: Vec<Scope>,
     globals: Vec<Var>,
     ret: Ty,
     /// May call `!` functions.
@@ -539,7 +576,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
 
     // Top-level `$` constants are visible inside every function.
     let mut consts = Vec::new();
-    ck.scopes.push(Vec::new());
+    ck.scopes.push(Scope::default());
     for s in &mut prog.main {
         if let Stmt::Let { name, ann, value, .. } = s
             && is_const_expr(value)
@@ -570,7 +607,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     ck.runtime = false;
     ck.effects = true;
     ck.globals.clear();
-    ck.scopes = vec![Vec::new()];
+    ck.scopes = vec![Scope::default()];
     for s in &mut prog.main {
         if let Stmt::Return(_, line) = s {
             return err_at(*line, "'return' only works inside a function; use exit! to stop");
@@ -585,7 +622,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     // The copies of generic functions, which may ask for more copies.
     ck.globals = consts
         .iter()
-        .filter_map(|(n, _)| ck.scopes[0].iter().find(|v| v.name == *n).cloned())
+        .filter_map(|(n, _)| ck.scopes[0].get(n).cloned())
         .collect();
     let mut made = Vec::new();
     while let Some((mut f, bindings)) = ck.pending.pop() {
@@ -682,7 +719,7 @@ impl Checker<'_> {
         self.note(e);
         match s {
             Stmt::Let { name, ann, .. } => {
-                if self.scopes.last().is_some_and(|sc| sc.iter().any(|v| v.name == *name)) {
+                if self.scopes.last().is_some_and(|sc| sc.get(name).is_some()) {
                     return;
                 }
                 // A written type is still good to know, whatever the value was.
@@ -713,7 +750,7 @@ impl Checker<'_> {
         self.runtime = f.runtime();
         self.module = f.module.clone();
         self.effects = f.prelude || f.name.split('<').next().unwrap_or_default().ends_with('!');
-        self.scopes = vec![Vec::new()];
+        self.scopes = vec![Scope::default()];
         for ((name, _), ty) in f.params.iter().zip(&params) {
             self.scopes[0].push(Var { name: name.clone(), ty: ty.clone(), constant: false, shared: false, at: (0, 0) });
         }
@@ -813,7 +850,7 @@ impl Checker<'_> {
 
     fn lookup(&self, name: &str) -> Option<(usize, &Var)> {
         for (i, scope) in self.scopes.iter().enumerate().rev() {
-            if let Some(v) = scope.iter().rev().find(|v| v.name == name) {
+            if let Some(v) = scope.get(name) {
                 return Some((i, v));
             }
         }
@@ -843,7 +880,7 @@ impl Checker<'_> {
 
     /// Checks a block and returns the type of its value.
     fn block(&mut self, body: &mut [Stmt], want: Option<&Ty>) -> R<Ty> {
-        self.scopes.push(Vec::new());
+        self.scopes.push(Scope::default());
         let n = body.len();
         let mut result = Ty::Unit;
         for (i, s) in body.iter_mut().enumerate() {
@@ -900,8 +937,8 @@ impl Checker<'_> {
                 {
                     return err(value, format!("'{name}' is {}, found {}", self.name_of(w), self.name_of(&ty)));
                 }
-                if self.scopes.last().unwrap().iter().any(|v| v.name == *name) {
-                    let first = self.scopes.last().unwrap().iter().find(|v| v.name == *name).map(|v| v.at).filter(|at| *at != (0, 0));
+                if let Some(old) = self.scopes.last().unwrap().get(name) {
+                    let first = Some(old.at).filter(|at| *at != (0, 0));
                     let e = Error::new(*line, *col, format!("'{name}' already exists here")).len(name.chars().count()).help(format!("to change it write '{name} = ...'"));
                     return Err(match first {
                         Some((l, c)) => e.also(l, c, "first made here"),
@@ -940,7 +977,7 @@ impl Checker<'_> {
             }
             Stmt::For { var, iter, body, .. } => {
                 let ty = self.iter(iter)?;
-                self.scopes.push(vec![Var { name: var.clone(), ty, constant: false, shared: false, at: (0, 0) }]);
+                self.scopes.push(Scope::one(Var { name: var.clone(), ty, constant: false, shared: false, at: (0, 0) }));
                 self.loops += 1;
                 self.block(body, None)?;
                 self.loops -= 1;
@@ -956,7 +993,7 @@ impl Checker<'_> {
                 if let Some(fail) = fail {
                     self.block(fail, None)?;
                 }
-                self.scopes.push(vec![Var { name: var.clone(), ty: Ty::File, constant: false, shared: false, at: (0, 0) }]);
+                self.scopes.push(Scope::one(Var { name: var.clone(), ty: Ty::File, constant: false, shared: false, at: (0, 0) }));
                 let result = self.block(body, None);
                 self.scopes.pop();
                 self.dead_files.insert(var.clone());
@@ -1058,8 +1095,8 @@ impl Checker<'_> {
             for (t, ty) in targets.iter_mut().zip(parts) {
                 let ExprKind::Var(name) = &t.kind else { return err(t, "cannot declare this") };
                 // `_` throws a value away, so it may come back.
-                if name != "_" && self.scopes.last().unwrap().iter().any(|v| v.name == *name) {
-                    let first = self.scopes.last().unwrap().iter().find(|v| v.name == *name).map(|v| v.at).filter(|at| *at != (0, 0));
+                if let Some(old) = self.scopes.last().unwrap().get(name).filter(|_| name != "_") {
+                    let first = Some(old.at).filter(|at| *at != (0, 0));
                     let e = Error::new(t.line, t.col, format!("'{name}' already exists here")).len(name.chars().count()).help(format!("to change it write '{name} = ...'"));
                     return Err(match first {
                         Some((l, c)) => e.also(l, c, "first made here"),
@@ -1395,7 +1432,7 @@ impl Checker<'_> {
                     }
                     None if self.poisoned.contains(name) => return Err(Error::new(0, 0, String::new())),
                     None => {
-                        let names = self.scopes.iter().flatten().map(|v| v.name.as_str()).chain(self.sigs.keys().map(String::as_str));
+                        let names = self.scopes.iter().flat_map(Scope::iter).map(|v| v.name.as_str()).chain(self.sigs.keys().map(String::as_str));
                         let help = closest(name, names).map_or_else(|| format!("make it first with '{name} := ...'"), |n| format!("did you mean '{n}'?"));
                         return Err(Error::new(line, col, format!("'{name}' does not exist")).len(name.chars().count()).help(help));
                     }
@@ -1620,7 +1657,7 @@ impl Checker<'_> {
             }
             ExprKind::Each { var, source, filter, body, .. } => {
                 let elem = self.iter(source)?;
-                self.scopes.push(vec![Var { name: var.clone(), ty: elem, constant: false, shared: false, at: (0, 0) }]);
+                self.scopes.push(Scope::one(Var { name: var.clone(), ty: elem, constant: false, shared: false, at: (0, 0) }));
                 let saved = (self.effects, self.each_floor, self.loops);
                 self.effects = false;
                 self.each_floor = self.scopes.len() - 1;
