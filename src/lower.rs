@@ -688,11 +688,16 @@ impl<'a> Lowerer<'a> {
         }
         let ok = cx.bin(BinK::Ne, b, Op::C(0));
         self.require(cx, ok, line, "division by zero")?;
-        // The smallest int divided by -1 overflows, which traps on x86. Wrap instead, everywhere.
+        // The smallest int divided by -1 does not fit, and traps on x86: stop like `+` does, or wrap
+        // where the code wraps on purpose. Never run the divide itself with -1.
         let d = cx.reg();
         let (minus, normal, done) = (cx.block(), cx.block(), cx.block());
         let is_minus = cx.bin(BinK::Eq, b, Op::C(-1));
         cx.end(Term::Br(is_minus, minus, normal), minus);
+        if !rem && !cx.wrap {
+            let fits = cx.bin(BinK::Ne, a, Op::C(i64::MIN));
+            self.require(cx, fits, line, "integer overflow")?;
+        }
         let neg = if rem { Op::C(0) } else { cx.un(UnK::Neg, a) };
         cx.emit(Inst::Mov(d, neg));
         cx.end(Term::Jmp(done), normal);

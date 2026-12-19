@@ -219,6 +219,18 @@ fn new_mistakes_are_explained() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The smallest int divided by -1 stops the program, except in a file that wraps on purpose.
+#[test]
+fn dividing_the_smallest_int_by_minus_one_wraps_only_when_asked() {
+    let dir = scratch("mindiv");
+    std::fs::write(dir.join("w.bt"), "// bt: wrapping\nx := -9223372036854775807 - 1\ny := -1\nprint! x / y\nprint! x % y\n").unwrap();
+    for args in [&["run", "w.bt"][..], &["run", "--interpret", "w.bt"]] {
+        let out = run(&dir, BT, args);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "-9223372036854775808\n0\n", "{args:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn crashes_say_what_and_where() {
     let dir = scratch("crashes");
@@ -231,6 +243,9 @@ fn crashes_say_what_and_where() {
         ("neg.bt", "x := -9223372036854775807 - 1\nprint! -x\n".into(), "neg.bt:2: integer overflow"),
         ("abs.bt", "x := -9223372036854775807 - 1\nprint! abs(x)\n".into(), "abs.bt:2: integer overflow"),
         ("sum.bt", "print! sum([9223372036854775807, 1])\n".into(), "sum.bt:1: integer overflow"),
+        ("div.bt", "x := -9223372036854775807 - 1\ny := -1\nprint! x / y\n".into(), "div.bt:3: integer overflow"),
+        ("divc.bt", "x := -9223372036854775807 - 1\nprint! x / -1\n".into(), "divc.bt:2: integer overflow"),
+        ("divass.bt", "x := -9223372036854775807 - 1\nx /= -1\nprint! x\n".into(), "divass.bt:2: integer overflow"),
         ("big.bt", "print! 9223372036854775808\n".into(), "number too large"),
         ("plus.bt", "x := 9223372036854775807\nx += 1\nprint! x\n".into(), "plus.bt:2: integer overflow"),
         ("both.bt", "fn f(a: int, b: int) -> int { a * b + 1 }\nprint! f(3037000500, 3037000500)\n".into(), "both.bt:1: integer overflow"),
