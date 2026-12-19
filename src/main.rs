@@ -430,10 +430,17 @@ fn sweep(temp: &Path, now: u128) {
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let made = name.to_str().and_then(|n| n.strip_prefix("bt-")?.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
-        let in_use = || std::fs::File::open(entry.path().join("lock")).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
-        if made.is_some_and(|at| now.saturating_sub(at) > HOUR) && entry.file_type().is_ok_and(|t| t.is_dir()) && !in_use() {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if !(made.is_some_and(|at| now.saturating_sub(at) > HOUR) && entry.file_type().is_ok_and(|t| t.is_dir())) {
+            continue;
         }
+        // The sweep takes the lock itself and keeps it until the folder is gone, so a run that starts late
+        // finds the folder locked (and makes a new one) instead of losing its program half way.
+        let lock = std::fs::File::open(entry.path().join("lock")).ok();
+        if lock.as_ref().is_some_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(entry.path());
+        drop(lock);
     }
 }
 
@@ -454,16 +461,30 @@ fn private_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Locks the file `lock` in `dir`, making it; fails when somebody else holds it.
+fn lock_in(dir: &Path) -> Result<std::fs::File, String> {
+    let file = std::fs::File::create(dir.join("lock")).map_err(|e| e.to_string())?;
+    file.try_lock().map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 /// A private folder that the sweep leaves alone for as long as the returned file is kept: the file `lock`
 /// inside it is locked by this process, and the sweep skips a folder whose lock it cannot take. The lock
-/// is the owner: it goes when the process ends, so a crashed run does not keep its folder for ever.
+/// is the owner: it goes when the process ends, so a crashed run does not keep its folder for ever. If the
+/// sweep got to the folder first (this process stood still for an hour), a new folder is made.
 fn held_dir() -> Result<(PathBuf, std::fs::File), String> {
-    let dir = private_dir()?;
-    let held = std::fs::File::create(dir.join("lock")).map_err(|e| e.to_string()).and_then(|f| f.try_lock().map(|()| f).map_err(|e| e.to_string()));
-    held.map(|f| (dir.clone(), f)).map_err(|e| {
-        let _ = std::fs::remove_dir_all(&dir);
-        format!("cannot lock a folder in the temp folder: {e}")
-    })
+    let mut last = String::new();
+    for _ in 0..3 {
+        let dir = private_dir()?;
+        match lock_in(&dir) {
+            Ok(file) => return Ok((dir, file)),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                last = e;
+            }
+        }
+    }
+    Err(format!("cannot lock a folder in the temp folder: {last}"))
 }
 
 /// Builds into a private directory, runs, and cleans up.
@@ -874,6 +895,13 @@ mod tests {
         sweep(&temp, 10_000_000_000_000_000); // both names are very old
         assert!(mine.exists(), "a folder whose lock is held must stay");
         assert!(!free.exists(), "a folder nobody holds must go");
+        std::fs::create_dir_all(&free).unwrap();
+        std::fs::File::create(free.join("lock")).unwrap();
+        // A run that comes late, while the sweep holds the lock, is refused: it makes a new folder.
+        let sweeper = std::fs::File::open(free.join("lock")).unwrap();
+        sweeper.try_lock().unwrap();
+        assert!(lock_in(&free).is_err(), "the owner of the lock is the only one in");
+        drop(sweeper);
         drop(lock);
         sweep(&temp, 10_000_000_000_000_000);
         assert!(!mine.exists(), "once the lock is released the folder goes");
