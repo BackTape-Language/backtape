@@ -431,21 +431,21 @@ fn lock_path(dir: &Path) -> PathBuf {
 /// once: the hour keeps clear of folders whose program is running or starting (macOS kills one whose
 /// file goes while it starts). The name carries the time it was made. A folder whose lock file
 /// (`lock_path`) another process holds is in use whatever its age, and stays; the sweep takes that lock
-/// itself and keeps it until the folder is gone. A lock file with no folder is left over and goes too.
+/// itself and keeps it until the folder is gone. A lock file with no folder is left alone: the run that
+/// made it may be between making the file and making the folder, and taking the file from under it would
+/// leave its folder without a lock. shortcut: a crash in that moment leaves one empty file in the temp folder.
 fn sweep(temp: &Path, now: u128) {
     const HOUR: u128 = 3_600_000_000_000;
     let number = |s: &str| s.parse::<u128>().ok();
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let (base, is_lock) = name.strip_suffix(".lock").map_or((name, false), |b| (b, true));
-        let made = base.strip_prefix("bt-").and_then(|n| n.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
+        let made = name.strip_prefix("bt-").and_then(|n| n.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
         if !made.is_some_and(|at| now.saturating_sub(at) > HOUR) {
             continue;
         }
-        let dir = temp.join(base);
-        let Ok(kind) = entry.file_type() else { continue };
-        if is_lock && (!kind.is_file() || dir.exists()) || !is_lock && !kind.is_dir() {
+        let dir = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
         let lock = std::fs::File::open(lock_path(&dir)).ok();
@@ -917,12 +917,12 @@ mod tests {
         let lock = std::fs::File::create(lock_path(&held)).unwrap();
         lock.try_lock().unwrap();
         std::fs::File::create(lock_path(&free)).unwrap(); // a lock nobody holds: its run is gone
-        std::fs::File::create(temp.join("bt-4-1.lock")).unwrap(); // a lock whose folder is gone
+        std::fs::File::create(temp.join("bt-4-1.lock")).unwrap(); // a lock with no folder: its run may be starting
         sweep(&temp, 10_000_000_000_000_000); // every name is very old
         assert!(held.exists() && lock_path(&held).exists(), "a folder whose lock is held must stay");
         assert!(!free.exists() && !lock_path(&free).exists(), "a folder nobody holds must go with its lock");
         assert!(!bare.exists(), "a folder from `bt run` has no lock and goes");
-        assert!(!temp.join("bt-4-1.lock").exists(), "a lock without a folder must go");
+        assert!(temp.join("bt-4-1.lock").exists(), "a lock without a folder is left alone, its run may be about to make the folder");
         // The sweep holds the lock while it deletes, so a run cannot take it then.
         let sweeper = std::fs::File::open(lock_path(&held)).unwrap();
         assert!(sweeper.try_lock().is_err(), "the owner holds it");
