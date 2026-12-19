@@ -23,23 +23,30 @@ fn declares_a_test(text: &str) -> bool {
 }
 
 /// The `.bt` files of a folder that declare a test, in name order. `bt_modules`, `target` and folders that
-/// start with a dot are packages and build output, not the program's own tests. A link to a folder is not
-/// followed, so a link back to its own folder cannot make the search go round.
-fn tests_below(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
-    let mut entries: Vec<(PathBuf, bool)> = std::fs::read_dir(folder)
-        .map_err(|e| format!("cannot read {}: {e}", folder.display()))?
-        .flatten()
-        .map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir())))
-        .collect();
-    entries.sort();
-    for (path, is_dir) in entries {
+/// start with a dot are packages and build output, not the program's own tests. Links are not followed, to
+/// a folder or to a file: a link back to its own folder cannot make the search go round, and a test outside
+/// the folder is not run by asking for the folder. What could not be read goes to `problems`.
+fn tests_below(folder: &Path, found: &mut Vec<PathBuf>, problems: &mut Vec<String>) -> Result<(), String> {
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(folder).map_err(|e| format!("cannot read {}: {e}", folder.display()))? {
+        match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
+            Ok(found) => entries.push(found),
+            Err(e) => problems.push(format!("cannot read an entry of {}: {e}", folder.display())),
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, kind) in entries {
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        if is_dir {
+        if kind.is_dir() {
             if !(name.starts_with('.') || name == "bt_modules" || name == "target") {
-                tests_below(&path, found)?;
+                tests_below(&path, found, problems)?;
             }
-        } else if name.ends_with(".bt") && std::fs::read_to_string(&path).is_ok_and(|t| declares_a_test(&t)) {
-            found.push(path);
+        } else if kind.is_file() && name.ends_with(".bt") {
+            match std::fs::read_to_string(&path) {
+                Ok(text) if declares_a_test(&text) => found.push(path),
+                Ok(_) => {}
+                Err(e) => problems.push(format!("cannot read {}: {e}", path.display())),
+            }
         }
     }
     Ok(())
@@ -126,6 +133,7 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
             result?;
         }
         // No code generator for this computer: the interpreter, which reports a stop instead of dying.
+        // shortcut: it prints to the screen as it goes, so a passing test's output is not hidden; capture it per test if that machine matters.
         None => {
             let module = build_module(&source, path, Target::Vm)?;
             for name in wanted {
@@ -158,12 +166,13 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
     if paths.is_empty() {
         paths.push(PathBuf::from("."));
     }
-    let mut files = Vec::new();
+    let (mut files, mut problems) = (Vec::new(), Vec::new());
     for path in paths {
-        if path.is_dir() { tests_below(&path, &mut files)? } else { files.push(path) }
+        if path.is_dir() { tests_below(&path, &mut files, &mut problems)? } else { files.push(path) }
     }
     let started = Instant::now();
-    let (mut passed, mut failed, mut broken) = (0, 0, 0);
+    let (mut passed, mut failed, mut broken) = (0, 0, problems.len());
+    problems.iter().for_each(|p| eprintln!("{p}"));
     for file in &files {
         match run_file(file, filter, list) {
             Ok(outcomes) if outcomes.is_empty() => {}

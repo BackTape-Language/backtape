@@ -128,3 +128,21 @@ fn listing_a_file_that_cannot_be_read_is_a_failure() {
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("cannot read"));
 }
+
+#[test]
+fn a_folder_runs_what_is_in_it_and_says_what_it_could_not_read() {
+    let (dir, outside) = (scratch("inside"), scratch("outside"));
+    std::fs::write(dir.join("fine.bt"), "fn test_fine() {\n    assert(true)\n}\n").unwrap();
+    // A test that is somewhere else and only linked to, and a file that is not text.
+    std::fs::write(outside.join("elsewhere.bt"), "fn test_elsewhere() {\n    assert(true)\n}\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.join("elsewhere.bt"), dir.join("linked.bt")).unwrap();
+    std::fs::write(dir.join("binary.bt"), [0xff, 0xfe, 0x00]).unwrap();
+    let o = bt(&[dir.to_str().unwrap()]);
+    let said = plain(&o.stdout);
+    assert_eq!(o.status.code(), Some(1), "{said}");
+    assert!(said.contains("ok      test_fine") && !said.contains("test_elsewhere"), "{said}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("binary.bt"), "{}", String::from_utf8_lossy(&o.stderr));
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&outside).unwrap();
+}
