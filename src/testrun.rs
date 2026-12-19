@@ -7,7 +7,7 @@
 
 use crate::compile::{self, Target};
 use crate::lex::{self, Tok};
-use crate::{build_module, executable, held_dir, interpret, modules, write_executable};
+use crate::{build_module, executable, held_dir, interpret, modules, release_dir, write_executable};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -97,14 +97,12 @@ type Home = (PathBuf, PathBuf, std::fs::File);
 fn spawn_test(home: &mut Option<Home>, exe: &str, program: &[u8], args: &[&str]) -> Result<std::process::Output, String> {
     if !home.as_ref().is_some_and(|h| h.1.exists()) {
         if let Some((old, _, held)) = home.take() {
-            drop(held);
-            let _ = std::fs::remove_dir_all(old);
+            release_dir(&old, held);
         }
         let (dir, held) = held_dir()?;
         let file = dir.join(exe);
         if let Err(e) = write_executable(&file, program) {
-            drop(held);
-            let _ = std::fs::remove_dir_all(&dir);
+            release_dir(&dir, held);
             return Err(e);
         }
         *home = Some((dir, file, held));
@@ -144,8 +142,7 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
                 let mark = marks.join("done");
                 let run = spawn_test(&mut home, &exe, &program, &[name, &mark.to_string_lossy()]);
                 let finished = mark.exists();
-                drop(held);
-                let _ = std::fs::remove_dir_all(&marks);
+                release_dir(&marks, held);
                 let failure = match run {
                     Ok(_) if finished => None,
                     Ok(o) => {
@@ -162,8 +159,7 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
                 Ok::<(), String>(())
             });
             if let Some((dir, _, held)) = home {
-                drop(held);
-                let _ = std::fs::remove_dir_all(dir);
+                release_dir(&dir, held);
             }
             result?;
         }
@@ -177,8 +173,7 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
                 let mark = marks.join("done");
                 let ran = interpret(&module, &[run_name.clone(), name.clone(), mark.to_string_lossy().into_owned()], Path::new(""));
                 let finished = mark.exists();
-                drop(held);
-                let _ = std::fs::remove_dir_all(&marks);
+                release_dir(&marks, held);
                 let failure = match ran {
                     Ok(_) if finished => None,
                     Ok(_) => Some("the program ended with exit! before the test finished".into()),
@@ -265,7 +260,6 @@ mod tests {
         std::fs::remove_dir_all(&first).unwrap();
         assert_eq!(said(spawn_test(&mut home, "t", &program, &[]).unwrap()), "hi\n");
         let (dir, _, held) = home.take().unwrap();
-        drop(held);
-        std::fs::remove_dir_all(dir).unwrap();
+        release_dir(&dir, held);
     }
 }
