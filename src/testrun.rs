@@ -89,10 +89,19 @@ fn tests_of(path: &Path, own: &str) -> Result<(Vec<String>, String), String> {
     Ok((names, add))
 }
 
+/// Changes the folder's own time, which is what the sweep reads. Making a file does it; writing over one that
+/// is there does not, so the file goes again at once.
+fn touch(folder: &Path) -> bool {
+    let mark = folder.join("alive");
+    let made = std::fs::write(&mark, b"").is_ok();
+    let _ = std::fs::remove_file(&mark);
+    made
+}
+
 /// Starts the test program with `args`, in a folder of its own. The folder is touched before each start,
 /// which keeps the sweep of old temp folders off it for another hour, and made again if it is gone anyway.
 fn spawn_test(home: &mut Option<(PathBuf, PathBuf)>, exe: &str, program: &[u8], args: &[&str]) -> Result<std::process::Output, String> {
-    if !home.as_ref().is_some_and(|h| h.1.exists() && std::fs::write(h.0.join("alive"), b"").is_ok()) {
+    if !home.as_ref().is_some_and(|h| h.1.exists() && touch(&h.0)) {
         if let Some((old, _)) = home.take() {
             let _ = std::fs::remove_dir_all(old);
         }
@@ -258,6 +267,17 @@ mod tests {
         let first = home.as_ref().unwrap().0.clone();
         std::fs::remove_dir_all(&first).unwrap();
         assert_eq!(said(spawn_test(&mut home, "t", &program, &[]).unwrap()), "hi\n");
+        // Every start renews the folder's time, or a long suite of short tests would look idle to the sweep.
+        #[cfg(unix)]
+        {
+            spawn_test(&mut home, "t", &program, &[]).unwrap(); // the file the touch makes is there from now on
+            let dir = home.as_ref().unwrap().0.clone();
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+            std::fs::File::open(&dir).unwrap().set_modified(old).unwrap();
+            spawn_test(&mut home, "t", &program, &[]).unwrap();
+            let age = std::fs::metadata(&dir).unwrap().modified().unwrap().elapsed().unwrap();
+            assert!(age < std::time::Duration::from_secs(600), "the folder still looks idle: {age:?}");
+        }
         std::fs::remove_dir_all(&home.as_ref().unwrap().0).unwrap();
     }
 }
