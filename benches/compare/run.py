@@ -36,7 +36,9 @@ def run(cmd, cwd):
         t = time.time()
         r = subprocess.run(timer + cmd, cwd=cwd, capture_output=True, text=True)
         best = min(best, time.time() - t)
-        m = re.search(r"(\d+)\s+maximum resident", r.stderr) or re.search(r"Maximum resident set size \(kbytes\): (\d+)", r.stderr)
+        # macOS: the footprint, which is what Activity Monitor shows and which counts pages given back to the
+        # system as given back; its "maximum resident" only ever grows. Linux: the peak resident set.
+        m = re.search(r"(\d+)\s+peak memory footprint", r.stderr) or re.search(r"(\d+)\s+maximum resident", r.stderr) or re.search(r"Maximum resident set size \(kbytes\): (\d+)", r.stderr)
         if m:
             mem = int(m.group(1)) / (1048576 if sys.platform == "darwin" else 1024)
         c = re.search(r"(\d+)\s+cycles elapsed", r.stderr)

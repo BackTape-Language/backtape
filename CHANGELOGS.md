@@ -61,6 +61,25 @@ The newest section is the notes of the next release.
 - An import from an address is not fetched while you type; the file gets a note, and `bt check` fetches it.
   While that note shows, the mistakes of the file itself are not shown.
 
+### Changed
+
+- **A list that grows gives its old block back.** Pushing onto a list copies it into a bigger block each time
+  it is full, and the old block stayed in memory until the enclosing rewind block ended. Now the old block's
+  whole pages go back to the system (`madvise` on macOS and Linux, `DiscardVirtualMemory` on Windows), and a
+  big copy goes a megabyte at a time, giving each megabyte back once it is across, so the old and new blocks
+  are never both full. The same applies to reading a whole file. Peak memory of the 20-million-item sieve
+  fell from 52 MB to 21 MB (C: 20 MB), a 30 MB file read from 95 MB to 62 MB. The cost is time: the sieve
+  runs about 4% slower, because the system has to unmap the pages. WebAssembly cannot give memory back and
+  is unchanged. `benches/compare/run.py` now reports the peak footprint on macOS, which counts memory given
+  back, instead of the peak resident size, which never goes down.
+
+#### Known limits of the memory work
+
+- Temporary strings made inside a loop (`"item {i}"` makes two, the number and the joined text) are still
+  only freed when the enclosing rewind block ends, so the `strings` and `words` benchmarks still use 41 MB and
+  26 MB against 4 MB and 1 MB in C. Closing that gap needs the compiler to rewind each trip of a loop
+  when nothing from it escapes, which changes the memory rules, so it is not part of this change.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out
