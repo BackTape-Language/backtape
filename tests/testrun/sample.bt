@@ -1,0 +1,30 @@
+// Tests for `bt test`: three pass, two fail, and one more needs the `!` because it prints.
+
+fn add(a: int, b: int) -> int {
+    a + b
+}
+
+fn test_add() {
+    assert(add(2, 3) == 5, "2 + 3")
+}
+
+fn test_text() {
+    assert(upper("abc") == "ABC")
+}
+
+fn test_prints!() {
+    print! "this line is hidden while the test passes"
+    assert(len([1, 2, 3]) == 3, "three items")
+}
+
+fn test_wrong_sum() {
+    assert(add(2, 2) == 5, "two plus two")
+}
+
+fn divide(a: int, b: int) -> int {
+    a / b
+}
+
+fn test_crash() {
+    assert(divide(1, 0) == 0, "never reached")
+}

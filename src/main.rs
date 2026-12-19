@@ -34,6 +34,7 @@ mod polyglot;
 mod python;
 mod same;
 mod sha256;
+mod testrun;
 mod unwasm;
 mod verify;
 mod vm;
@@ -198,6 +199,7 @@ const HELP: &str = "BackTape
       --lib [--mirror]       a C library of them, with its header; --mirror puts the source inside
   bt check FILE              report mistakes without building
   bt fmt [--check] FILE...   put files in the standard layout (--check: list those that would change, exit 1); bt fmt - reads stdin
+  bt test [PATH...]          run the test_ functions of files or folders, each in its own process (--filter NAME, --list)
   -O0 -O1 -O2 -O3            optimisation level for run, build and check (default -O2); none changes any result
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
@@ -433,8 +435,8 @@ fn sweep(temp: &Path, now: u128) {
     }
 }
 
-/// Builds into a private directory, runs, and cleans up.
-fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
+/// A new folder in the temp folder that only this user can enter.
+fn private_dir() -> Result<PathBuf, String> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let temp = std::env::temp_dir();
     sweep(&temp, stamp);
@@ -447,6 +449,12 @@ fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String
         builder.mode(0o700);
     }
     builder.create(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Builds into a private directory, runs, and cleans up.
+fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
+    let dir = private_dir()?;
     let file = dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
     let result = write_executable(&file, program).and_then(|()| {
         std::process::Command::new(&file)
@@ -779,6 +787,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
             }
         }
         "fmt" => fmt::cli(rest),
+        "test" => testrun::cli(rest),
         "feature" => feature::cli(rest),
         "add" => package::add(rest),
         "remove" => package::remove(rest),

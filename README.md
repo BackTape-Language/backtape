@@ -350,6 +350,18 @@ the order of the file, each with its line and a caret. A name whose declaration 
 blamed again where it is used. A mistake in a type declaration or a function's header, or one the
 text itself makes (an unclosed string), still stops at the first.
 
+A test is a function named `test_...` that takes nothing and returns nothing; it fails when it stops
+the program (a failed `assert`, a division by zero, an index out of range). `bt test FILE` runs every
+test of the file, `bt test FOLDER` every `.bt` file below it that has one (not `bt_modules`), and with
+no path it looks at the current folder. Each test runs in its own program, so one failure does not hide
+the others. A passing test prints nothing but `ok` and its time; a failing one shows what it printed
+and the line it stopped at, such as `sample.bt:21: two plus two`. `--filter NAME` runs the tests whose
+name contains NAME, and `--list` only prints them. The exit code is 0 when every test passed and 1
+when one failed, a file did not compile, or no test was found. A test that prints or reads must have
+a `!` in its name, like any function (`fn test_greeting!()`). A file with tests builds and runs as it
+always did; the test functions are simply not called. Top-level statements of the file run before
+each test, and there is no time limit, so a test that never ends stops `bt test` too.
+
 `bt fmt` rewrites only the white space of a file: 4-space indentation by brackets, a space around
 operators and after commas, no trailing spaces, one blank line at most, one line break at the end. It
 works on the words of the file, not on the parsed program, so comments stay (a comment set apart by two
@@ -508,6 +520,7 @@ bt build FILE [options]    compile (-O0 to -O3 sets the optimisation; see below)
 bt check FILE              report mistakes without building
 bt fmt [--check] FILE...   put files in the standard layout; --check only lists the files that would
                            change (exit 1); `bt fmt -` reads the standard input
+bt test [PATH...]          run the test_ functions of files or folders (--filter NAME, --list)
 bt inspect FILE            what a built file says about itself: kind, target, bt version, -O level,
                            whether its source is inside (exit 0; 2 if not a file bt can read)
 bt verify FILE [SOURCE]    rebuild FILE from its source (inside it, or SOURCE) the way its marker says,
