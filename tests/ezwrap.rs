@@ -125,3 +125,15 @@ fn the_example_runs() {
     let said = stdout(&bt(&[Path::new("run"), &root().join("examples/easy.ez")]));
     assert!(said.contains("hello, EZwrap!") && said.contains("best score: 9"), "{said}");
 }
+
+/// A new name that is spelled like an I/O name is a variable (`read = 5`), and a function written with its
+/// `!` can be called without it.
+#[test]
+fn a_new_variable_named_like_io_stays_and_a_declared_bang_covers_bare_calls() {
+    let dir = scratch("review");
+    let file = dir.join("r.ez");
+    std::fs::write(&file, "read = 5\nprint read\ndef emit!() { print! \"hello\" }\ndef again() { emit() }\nagain()\n").unwrap();
+    let plain = stdout(&bt(&[Path::new("ezwrap"), &file]));
+    assert_eq!(plain, "read := 5\nprint! read\nfn emit!() { print! \"hello\" }\nfn again!() { emit!() }\nagain!()\n");
+    assert_eq!(stdout(&bt(&[Path::new("run"), &file])), "5\nhello\n");
+}

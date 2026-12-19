@@ -145,8 +145,7 @@ fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
                     edits.push(at(t, word.chars().count(), 0, "!"));
                 }
                 let binds = matches!(prev, Some(Tok::Ident(k)) if k == "for" || k == "each" || k == "with");
-                let starts_a_statement = binds || matches!(prev, None | Some(Tok::Newline | Tok::Punct("{" | ";" | "[<")));
-                if starts_a_statement && !inner {
+                if starts_a_statement(&items, i) && !inner {
                     // `_` throws a value away: it is never a name that exists.
                     let new = |names: &[&str]| names.iter().all(|n| *n == "_" || !scopes.iter().skip(floor).any(|s| s.contains(n)));
                     if let Some((_, eq)) = assigned(&items, i).filter(|(names, _)| new(names)) {
@@ -286,7 +285,11 @@ fn imported_effects(items: &[Item], folder: &Path) -> HashSet<(String, String)> 
 fn effect_names(items: &[Item], funcs: &[Func], modular: &HashSet<(String, String)>) -> HashSet<String> {
     // A name made as a variable, a parameter or a field is not the I/O name.
     let mut taken: HashSet<&str> = funcs.iter().map(|f| f.name.as_str()).collect();
-    for (i, (t, _)) in items.iter().enumerate() {
+    for (i, (t, inner)) in items.iter().enumerate() {
+        // `read = 5` makes a variable too.
+        if !inner && starts_a_statement(items, i) && let Some((names, _)) = assigned(items, i) {
+            taken.extend(names);
+        }
         if let Tok::Ident(n) = &t.tok {
             let made = matches!(items.get(i + 1).map(|x| &x.0.tok), Some(Tok::Punct(":" | ":=")));
             let looped = i > 0 && matches!(&items[i - 1].0.tok, Tok::Ident(k) if k == "for" || k == "each" || k == "with");
@@ -296,6 +299,8 @@ fn effect_names(items: &[Item], funcs: &[Func], modular: &HashSet<(String, Strin
         }
     }
     let mut bang: HashSet<String> = EFFECTS.iter().filter(|n| !taken.contains(**n)).map(|n| n.to_string()).collect();
+    // A function written with its `!` can be called without it.
+    bang.extend(funcs.iter().filter_map(|f| f.name.strip_suffix('!')).map(String::from));
     loop {
         // Found first and added after, because `bang` cannot change while the search is reading it.
         let found: Vec<String> = funcs
@@ -315,6 +320,16 @@ fn effect_names(items: &[Item], funcs: &[Func], modular: &HashSet<(String, Strin
             return bang;
         }
         bang.extend(found);
+    }
+}
+
+/// Does a statement start at token `i`: after a line end, a `{`, a `;`, a `[<`, or the `for`, `each` or
+/// `with` of a name being made?
+fn starts_a_statement(items: &[Item], i: usize) -> bool {
+    match i.checked_sub(1).map(|p| &items[p].0.tok) {
+        None | Some(Tok::Newline | Tok::Punct("{" | ";" | "[<")) => true,
+        Some(Tok::Ident(k)) => k == "for" || k == "each" || k == "with",
+        _ => false,
     }
 }
 
