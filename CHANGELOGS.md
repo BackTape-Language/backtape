@@ -108,6 +108,8 @@ Found by the 2.1 playtest and a CodeRabbit review of everything since 2.0.1.
   for a moment another user of the machine could read a private source file.
 - A sort comparison that pushes onto the list being sorted is a mistake in the program. Before 2.1 it lost
   data; now it may also read pages that were given back.
+- A `c!` header that is changed and changed back while the translator runs can leave a translation in the
+  cache under the key of the original header. `bt clean` removes the cache.
 - The Rust translator keeps a module under a nested `cfg_attr(..., cfg(...))` that Rust would leave out, and
   loads a child of an inline `mod` whose `#[path]` leaves the folder instead of refusing it.
 

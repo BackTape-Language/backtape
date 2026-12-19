@@ -47,7 +47,7 @@ fn valid_name(name: &str) -> bool {
     // Windows will not make a file called CON, NUL, COM1 ... even with an extension (`con.demo`).
     let device = name.split('.').next().unwrap_or("").to_ascii_lowercase();
     let reserved = matches!(device.as_str(), "con" | "prn" | "aux" | "nul")
-        || (device.len() == 4 && (device.starts_with("com") || device.starts_with("lpt")) && device.ends_with(|c: char| c.is_ascii_digit() && c != '0'));
+        || (device.chars().count() == 4 && (device.starts_with("com") || device.starts_with("lpt")) && device.ends_with(|c: char| matches!(c, '1'..='9' | '¹' | '²' | '³')));
     !name.is_empty() && !name.starts_with(['-', '.']) && !name.ends_with('.') && !reserved && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
@@ -225,7 +225,7 @@ mod tests {
     fn project_names_are_checked() {
         assert!(valid_name("my-app_2") && valid_name("a.b"));
         assert!(!valid_name("") && !valid_name("-x") && !valid_name(".hidden") && !valid_name("a/b") && !valid_name("a b"));
-        assert!(!valid_name("CON") && !valid_name("con.demo") && !valid_name("Com1") && !valid_name("nul") && !valid_name("app."));
+        assert!(!valid_name("CON") && !valid_name("con.demo") && !valid_name("Com1") && !valid_name("nul") && !valid_name("app.") && !valid_name("COM¹") && !valid_name("lpt².demo"));
         assert!(valid_name("console") && valid_name("com10") && valid_name("com0") && valid_name("a.con"));
     }
 
