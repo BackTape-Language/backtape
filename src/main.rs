@@ -21,6 +21,7 @@ mod json;
 mod lex;
 mod lift;
 mod lower;
+mod lsp;
 mod macho;
 mod modules;
 mod msl;
@@ -200,6 +201,7 @@ const HELP: &str = "BackTape
   bt check FILE              report mistakes without building
   bt fmt [--check] FILE...   put files in the standard layout (--check: list those that would change, exit 1); bt fmt - reads stdin
   bt test [PATH...]          run the test_ functions of files or folders, each in its own process (--filter NAME, --list)
+  bt lsp                     language server for editors: shows mistakes while you type, formats on request (stdin and stdout)
   -O0 -O1 -O2 -O3            optimisation level for run, build and check (default -O2); none changes any result
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
@@ -846,6 +848,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         }
         "fmt" => fmt::cli(rest),
         "test" => testrun::cli(rest),
+        "lsp" => lsp::cli(rest),
         "feature" => feature::cli(rest),
         "add" => package::add(rest),
         "remove" => package::remove(rest),
