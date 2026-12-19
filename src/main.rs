@@ -34,6 +34,7 @@ mod polyglot;
 mod python;
 mod same;
 mod sha256;
+mod testrun;
 mod unwasm;
 mod verify;
 mod vm;
@@ -198,6 +199,7 @@ const HELP: &str = "BackTape
       --lib [--mirror]       a C library of them, with its header; --mirror puts the source inside
   bt check FILE              report mistakes without building
   bt fmt [--check] FILE...   put files in the standard layout (--check: list those that would change, exit 1); bt fmt - reads stdin
+  bt test [PATH...]          run the test_ functions of files or folders, each in its own process (--filter NAME, --list)
   -O0 -O1 -O2 -O3            optimisation level for run, build and check (default -O2); none changes any result
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
@@ -418,26 +420,46 @@ fn broken_pipe(_: std::process::ExitStatus) -> bool {
     false
 }
 
+/// The lock file that goes with a folder made by `held_dir`: the folder's name and `.lock`, beside it.
+fn lock_path(dir: &Path) -> PathBuf {
+    let mut name = dir.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
 /// Ctrl+C stops `bt` along with the program, before it can clean up, so a later run does. Not at
 /// once: the hour keeps clear of folders whose program is running or starting (macOS kills one whose
-/// file goes while it starts). The name carries the time it was made.
+/// file goes while it starts). The name carries the time it was made. A folder whose lock file
+/// (`lock_path`) another process holds is in use whatever its age, and stays; the sweep takes that lock
+/// itself and keeps it until the folder is gone. A lock file with no folder is left alone: the run that
+/// made it may be between making the file and making the folder, and taking the file from under it would
+/// leave its folder without a lock. shortcut: a crash in that moment leaves one empty file in the temp folder.
 fn sweep(temp: &Path, now: u128) {
     const HOUR: u128 = 3_600_000_000_000;
     let number = |s: &str| s.parse::<u128>().ok();
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let made = name.to_str().and_then(|n| n.strip_prefix("bt-")?.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
-        if made.is_some_and(|at| now.saturating_sub(at) > HOUR) && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+        let Some(name) = name.to_str() else { continue };
+        let made = name.strip_prefix("bt-").and_then(|n| n.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
+        if !made.is_some_and(|at| now.saturating_sub(at) > HOUR) {
+            continue;
         }
+        let dir = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let lock = std::fs::File::open(lock_path(&dir)).ok();
+        if lock.as_ref().is_some_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(lock);
+        let _ = std::fs::remove_file(lock_path(&dir));
     }
 }
 
-/// Builds into a private directory, runs, and cleans up.
-fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let temp = std::env::temp_dir();
-    sweep(&temp, stamp);
+/// A new folder `bt-PID-TIME` in the temp folder, that only this user can enter.
+fn make_dir(temp: &Path, stamp: u128) -> Result<PathBuf, String> {
     let dir = temp.join(format!("bt-{}-{stamp}", std::process::id()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
@@ -447,6 +469,50 @@ fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String
         builder.mode(0o700);
     }
     builder.create(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+fn now_nanos() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+/// A new folder in the temp folder that only this user can enter.
+fn private_dir() -> Result<PathBuf, String> {
+    let (stamp, temp) = (now_nanos(), std::env::temp_dir());
+    sweep(&temp, stamp);
+    make_dir(&temp, stamp)
+}
+
+/// A private folder that the sweep leaves alone for as long as the returned file is kept. Its lock file
+/// (`lock_path`) is made and locked first and the folder after it, so a folder that can be seen is already
+/// held and there is no moment in which the sweep could take it. The lock is the owner: it goes when the
+/// process ends, so a crashed run does not keep its folder for ever. Give both back with `release_dir`.
+fn held_dir() -> Result<(PathBuf, std::fs::File), String> {
+    let (stamp, temp) = (now_nanos(), std::env::temp_dir());
+    sweep(&temp, stamp);
+    let lock = temp.join(format!("bt-{}-{stamp}.lock", std::process::id()));
+    let file = std::fs::File::create(&lock).map_err(|e| format!("cannot create {}: {e}", lock.display()))?;
+    file.try_lock().map_err(|e| format!("cannot lock {}: {e}", lock.display()))?;
+    match make_dir(&temp, stamp) {
+        Ok(dir) => Ok((dir, file)),
+        Err(e) => {
+            drop(file);
+            let _ = std::fs::remove_file(&lock);
+            Err(e)
+        }
+    }
+}
+
+/// Ends a `held_dir`: the folder goes, then the lock.
+fn release_dir(dir: &Path, held: std::fs::File) {
+    let _ = std::fs::remove_dir_all(dir);
+    drop(held);
+    let _ = std::fs::remove_file(lock_path(dir));
+}
+
+/// Builds into a private directory, runs, and cleans up.
+fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
+    let dir = private_dir()?;
     let file = dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
     let result = write_executable(&file, program).and_then(|()| {
         std::process::Command::new(&file)
@@ -779,6 +845,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
             }
         }
         "fmt" => fmt::cli(rest),
+        "test" => testrun::cli(rest),
         "feature" => feature::cli(rest),
         "add" => package::add(rest),
         "remove" => package::remove(rest),
@@ -837,6 +904,43 @@ fn write_new(name: &str, text: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sweep_leaves_a_held_folder_and_clears_the_rest() {
+        let temp = std::env::temp_dir().join(format!("bt-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let (held, free, bare) = (temp.join("bt-1-1"), temp.join("bt-2-1"), temp.join("bt-3-1"));
+        for dir in [&held, &free, &bare] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let lock = std::fs::File::create(lock_path(&held)).unwrap();
+        lock.try_lock().unwrap();
+        std::fs::File::create(lock_path(&free)).unwrap(); // a lock nobody holds: its run is gone
+        std::fs::File::create(temp.join("bt-4-1.lock")).unwrap(); // a lock with no folder: its run may be starting
+        sweep(&temp, 10_000_000_000_000_000); // every name is very old
+        assert!(held.exists() && lock_path(&held).exists(), "a folder whose lock is held must stay");
+        assert!(!free.exists() && !lock_path(&free).exists(), "a folder nobody holds must go with its lock");
+        assert!(!bare.exists(), "a folder from `bt run` has no lock and goes");
+        assert!(temp.join("bt-4-1.lock").exists(), "a lock without a folder is left alone, its run may be about to make the folder");
+        // The sweep holds the lock while it deletes, so a run cannot take it then.
+        let sweeper = std::fs::File::open(lock_path(&held)).unwrap();
+        assert!(sweeper.try_lock().is_err(), "the owner holds it");
+        drop(lock);
+        sweep(&temp, 10_000_000_000_000_000);
+        assert!(!held.exists(), "once the lock is released the folder goes");
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
+
+    #[test]
+    fn a_held_folder_is_locked_before_it_can_be_seen() {
+        let (dir, held) = held_dir().unwrap();
+        let other = std::fs::File::open(lock_path(&dir)).unwrap();
+        assert!(other.try_lock().is_err(), "the folder exists, so its lock must already be held");
+        drop(other);
+        release_dir(&dir, held);
+        assert!(!dir.exists() && !lock_path(&dir).exists());
+    }
 
     #[test]
     fn an_error_shows_its_word_underlined_with_help_and_the_first_place() {

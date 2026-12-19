@@ -2,6 +2,31 @@
 
 The newest section is the notes of the next release.
 
+## 2.1.0 (not released yet)
+
+### Added
+
+- **`bt test`** runs the `test_` functions of files and folders (`bt test [PATH...]`, `--filter NAME`,
+  `--list`). A test is a plain function named `test_...` that takes nothing and returns nothing, and it
+  fails when it stops the program: a failed `assert`, a division by zero, an index out of range. Each
+  test runs in its own process, because a stop ends the whole program, so one failure does not hide
+  the others. *Why:* a language meant to close the holes in the others should not need another tool to
+  check its own programs.
+
+#### Known limits of `bt test`
+
+- A test that writes to the file path it is given as its second argument, on purpose, passes without
+  running. Nothing in a normal program does this. A test that calls `exit!` with any number, before or
+  inside the test, fails as it should.
+- There is no time limit for a test: one that never ends keeps the run waiting.
+- A crash of `bt test` in the instant between making its lock file and making its folder in the temp
+  folder leaves one empty `bt-...lock` file there. Folders and their lock files are removed by the next
+  run once they are over an hour old, but this one file is not.
+- On a computer with no code generator `bt test` uses the interpreter, which prints what a test prints
+  as it goes, even for a test that passes. This path is written but has no test of its own yet.
+- `bt test --list` reads a file the way `bt check` does, so a versioned import in it is fetched and
+  pinned in `bt.lock` even when the listing finds nothing.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out

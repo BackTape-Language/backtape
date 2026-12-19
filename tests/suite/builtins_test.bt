@@ -1,0 +1,23 @@
+// A real test file: run by CI through `cargo test --test testrun` (or by hand: `bt test tests/suite`).
+
+fn test_sort_orders_numbers() {
+    xs := [3, 1, 2]
+    sort(xs)
+    assert(xs[0] == 1 and xs[1] == 2 and xs[2] == 3, "sorted")
+}
+
+fn test_split_and_join_undo_each_other() {
+    parts := split("a,b,c", ",")
+    assert(len(parts) == 3, "three parts")
+    assert(join(parts, ",") == "a,b,c", "joined again")
+}
+
+fn test_case_and_trim() {
+    assert(upper("bt") == "BT", "upper")
+    assert(trim("  x ") == "x", "trim")
+}
+
+fn test_integer_division_rounds_toward_zero() {
+    assert(7 / 2 == 3, "7 / 2")
+    assert(-7 / 2 == -3, "-7 / 2")
+}

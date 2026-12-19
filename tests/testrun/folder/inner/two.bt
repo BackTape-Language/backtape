@@ -1,0 +1,11 @@
+fn helper(x: int) -> int {
+    x * 2
+}
+
+fn test_two() {
+    assert(helper(4) == 8, "double")
+}
+
+fn test_three() {
+    assert(helper(1) == 2, "double again")
+}
