@@ -77,6 +77,7 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("run", &["-O0", "-O1", "-O2", "-O3", "--interpret", "--allow-edited"]),
     ("build", &["-o", "--target", "--btb", "--polyglot", "--strip", "--python", "--lib", "--mirror", "-O0", "-O1", "-O2", "-O3", "--allow-edited"]),
     ("check", &["-O0", "-O1", "-O2", "-O3", "--allow-edited"]),
+    ("ezwrap", &["-o"]),
     ("fmt", &["--check"]),
     ("test", &["--filter", "--list"]),
     ("lsp", &[]),

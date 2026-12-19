@@ -6,6 +6,15 @@ The newest section is the notes of the next release.
 
 ### Added
 
+- **EZwrap**, a first small version: write `.ez` files, a layer of easier spelling that `bt` rewrites into
+  plain BackTape before compiling (`bt run`, `bt build`, `bt check`, `bt test`; `bt ezwrap FILE.ez` shows
+  the result). Three rules: no `!` on names (I/O names and every function that calls one get it, also
+  across imported files), `x = 5` makes the variable when it is new and changes it when it exists, and
+  `def` for `fn`. No line is added or removed, so a mistake is shown at the line and column of your `.ez`
+  text, and a file that is already plain BackTape comes out unchanged. *Why:* forgetting the `!` was the
+  commonest first mistake, and `:=` against `=` the next. *Known limits:* imports must be `.bt` files in
+  your own folder, `bt fmt` refuses `.ez` for now, and `lines!` keeps its `!` (`lines(text)` is pure).
+
 - **`bt test`** runs the `test_` functions of files and folders (`bt test [PATH...]`, `--filter NAME`,
   `--list`). A test is a plain function named `test_...` that takes nothing and returns nothing, and it
   fails when it stops the program: a failed `assert`, a division by zero, an index out of range. Each

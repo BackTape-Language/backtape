@@ -1,0 +1,139 @@
+//! EZwrap: `.ez` files become plain BackTape, and plain BackTape is left as it is.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BT: &str = env!("CARGO_BIN_EXE_bt");
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+
+fn bt(args: &[&Path]) -> Output {
+    Command::new(BT).args(args).output().unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bt-ezwrap-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn stdout(o: &Output) -> String {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout.clone()).unwrap()
+}
+
+/// Each rule has a pair: the `.ez` file and the plain BackTape it must become. Both must also do the same.
+#[test]
+fn each_rule_gives_the_expected_plain_backtape_and_the_same_output() {
+    for name in ["effects", "variables", "words"] {
+        let (ez, plain) = (root().join(format!("tests/ezwrap/{name}.ez")), root().join(format!("tests/ezwrap/{name}.bt")));
+        let wrapped = stdout(&bt(&[Path::new("ezwrap"), &ez]));
+        assert_eq!(wrapped, std::fs::read_to_string(&plain).unwrap(), "{name}");
+        // Rewriting the result again changes nothing.
+        let again = scratch(name).join("again.bt");
+        std::fs::write(&again, &wrapped).unwrap();
+        assert_eq!(stdout(&bt(&[Path::new("ezwrap"), &again])), wrapped, "{name} twice");
+        assert_eq!(stdout(&bt(&[Path::new("run"), &ez])), stdout(&bt(&[Path::new("run"), &plain])), "{name} output");
+    }
+}
+
+/// A program that is already plain BackTape comes out as it went in, so the rules are safe to leave on.
+#[test]
+fn plain_backtape_is_left_alone() {
+    let mut checked = 0;
+    for folder in ["tests/programs", "examples", "benches"] {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(root().join(folder)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "bt")).collect();
+        files.sort();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(stdout(&bt(&[Path::new("ezwrap"), &file])), text, "{}", file.display());
+            checked += 1;
+        }
+    }
+    assert!(checked > 20, "only {checked} programs were found");
+}
+
+/// A mistake is shown against the `.ez` text, in the `.ez` columns, though the compiler read other text.
+#[test]
+fn a_mistake_points_at_the_ez_line_and_column() {
+    let file = scratch("error").join("bad.ez");
+    std::fs::write(&file, "def hi(n: int) { print nope + n }\ntotal = 0\nx = 1 + \"a\"\n").unwrap();
+    let o = bt(&[Path::new("check"), &file]);
+    assert_eq!(o.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&o.stderr).replace('\\', "/");
+    let said = said.lines().map(|l| l.split_once("bad.ez").map_or(l.to_string(), |(_, rest)| format!("bad.ez{rest}"))).collect::<Vec<_>>().join("\n");
+    assert!(said.contains("bad.ez:1:24: error: 'nope' does not exist\n  def hi(n: int) { print nope + n }\n                         ^^^^\n"), "{said}");
+    assert!(said.contains("bad.ez:3:7: error: both sides must have the same type"), "{said}");
+    assert!(said.contains("  x = 1 + \"a\"\n        ^\n"), "{said}");
+}
+
+/// A name the program makes itself is not taken for the I/O name; the compiler then says how to write it.
+#[test]
+fn a_function_the_file_defines_beats_the_io_name_of_the_same_spelling() {
+    let file = scratch("own").join("own.ez");
+    std::fs::write(&file, "fn read(n: int) -> int { n + 1 }\nprint read(1)\n").unwrap();
+    let plain = stdout(&bt(&[Path::new("ezwrap"), &file]));
+    assert_eq!(plain, "fn read(n: int) -> int { n + 1 }\nprint! read(1)\n");
+    assert_eq!(stdout(&bt(&[Path::new("run"), &file])), "2\n");
+}
+
+/// `-o` writes a file, and never over the file it reads.
+#[test]
+fn the_output_goes_to_a_file_when_asked_and_never_over_the_input() {
+    let dir = scratch("out");
+    let (ez, out) = (dir.join("a.ez"), dir.join("a.bt"));
+    std::fs::write(&ez, "print \"hi\"\n").unwrap();
+    assert!(bt(&[Path::new("ezwrap"), &ez, Path::new("-o"), &out]).status.success());
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "print! \"hi\"\n");
+    let o = bt(&[Path::new("ezwrap"), &ez, Path::new("-o"), &ez]);
+    assert!(!o.status.success());
+    assert_eq!(std::fs::read_to_string(&ez).unwrap(), "print \"hi\"\n");
+}
+
+/// A function of a file this one imports, written without its `!`, gets it, and so do the functions that call it.
+#[test]
+fn a_call_into_an_imported_file_gets_its_bang() {
+    let dir = scratch("modules");
+    std::fs::write(dir.join("tally.bt"), "fn say!(w: str) { print! w }\nfn twice(n: int) -> int { n * 2 }\n").unwrap();
+    let main = dir.join("main.ez");
+    std::fs::write(&main, "import \"tally\"\ndef hello() {\n    tally.say(\"hi\")\n}\nprint tally.twice(4)\nhello()\n").unwrap();
+    let plain = stdout(&bt(&[Path::new("ezwrap"), &main]));
+    assert_eq!(plain, "import \"tally\"\nfn hello!() {\n    tally.say!(\"hi\")\n}\nprint! tally.twice(4)\nhello!()\n");
+    assert_eq!(stdout(&bt(&[Path::new("run"), &main])), "8\nhi\n");
+}
+
+/// `bt test` reads `.ez` files; `bt fmt` does not format them yet, and leaves them as they are.
+#[test]
+fn bt_test_reads_ez_files_and_bt_fmt_leaves_them_alone() {
+    let file = scratch("tools").join("sums.ez");
+    let text = "def test_adds() { assert(1 + 1 == 2, \"sum\") }\n\ndef test_prints() {\n    print \"x\"\n}\n";
+    std::fs::write(&file, text).unwrap();
+    let o = bt(&[Path::new("test"), &file]);
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && said.contains("ok      test_adds") && said.contains("ok      test_prints"), "{said}{}", String::from_utf8_lossy(&o.stderr));
+    let o = bt(&[Path::new("fmt"), &file]);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+/// The example in `examples/` builds and runs.
+#[test]
+fn the_example_runs() {
+    let said = stdout(&bt(&[Path::new("run"), &root().join("examples/easy.ez")]));
+    assert!(said.contains("hello, EZwrap!") && said.contains("best score: 9"), "{said}");
+}
+
+/// A new name that is spelled like an I/O name is a variable (`read = 5`), and a function written with its
+/// `!` can be called without it.
+#[test]
+fn a_new_variable_named_like_io_stays_and_a_declared_bang_covers_bare_calls() {
+    let dir = scratch("review");
+    let file = dir.join("r.ez");
+    std::fs::write(&file, "read = 5\nprint read\ndef emit!() { print! \"hello\" }\ndef again() { emit() }\nagain()\n").unwrap();
+    let plain = stdout(&bt(&[Path::new("ezwrap"), &file]));
+    assert_eq!(plain, "read := 5\nprint! read\nfn emit!() { print! \"hello\" }\nfn again!() { emit!() }\nagain!()\n");
+    assert_eq!(stdout(&bt(&[Path::new("run"), &file])), "5\nhello\n");
+}

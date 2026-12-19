@@ -506,6 +506,11 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
     }
     for file in &named {
         let path = Path::new(file);
+        if path.extension().is_some_and(|e| e == "ez") {
+            eprintln!("bt: {file}: bt fmt does not format .ez files yet");
+            failed += 1;
+            continue;
+        }
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) => {

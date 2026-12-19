@@ -1,0 +1,24 @@
+// EZwrap: BackTape with fewer symbols. Run it with: bt run examples/easy.ez
+// No ! on names, `def` for `fn`, and `=` makes a variable the first time you use a name.
+
+def greet(name: str) {
+    print "hello, {name}!"
+}
+
+def average(numbers: [int]) -> float {
+    total = 0
+    for n in numbers {
+        total = total + n
+    }
+    float(total) / float(len(numbers))
+}
+
+scores = [8, 6, 9, 7]
+greet("EZwrap")
+print "average score: {average(scores)}"
+
+best = 0
+for s in scores {
+    if s > best { best = s }
+}
+print "best score: {best}"
