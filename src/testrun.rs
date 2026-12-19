@@ -22,11 +22,11 @@ fn declares_a_test(text: &str) -> bool {
     }
 }
 
-/// The `.bt` files of a folder that declare a test, in name order. `bt_modules`, `target` and folders that
-/// start with a dot are packages and build output, not the program's own tests. Links are not followed, to
-/// a folder or to a file: a link back to its own folder cannot make the search go round, and a test outside
-/// the folder is not run by asking for the folder. What could not be read goes to `problems`.
-fn tests_below(folder: &Path, found: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
+/// Every `.bt` file below a folder, in name order. `bt_modules`, `target` and folders that start with a dot
+/// are packages and build output, not the program's own files. Links are not followed, to a folder or to a
+/// file: a link back to its own folder cannot make the search go round, and a file outside the folder is not
+/// touched by asking for the folder. What could not be read goes to `problems`. `bt fmt` uses this too.
+pub fn bt_files_below(folder: &Path, found: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
     let mut entries = Vec::new();
     let listing = match std::fs::read_dir(folder) {
         Ok(listing) => listing,
@@ -43,14 +43,23 @@ fn tests_below(folder: &Path, found: &mut Vec<PathBuf>, problems: &mut Vec<Strin
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         if kind.is_dir() {
             if !(name.starts_with('.') || name == "bt_modules" || name == "target") {
-                tests_below(&path, found, problems);
+                bt_files_below(&path, found, problems);
             }
         } else if kind.is_file() && name.ends_with(".bt") {
-            match std::fs::read_to_string(&path) {
-                Ok(text) if declares_a_test(&text) => found.push(path),
-                Ok(_) => {}
-                Err(e) => problems.push(format!("cannot read {}: {e}", path.display())),
-            }
+            found.push(path);
+        }
+    }
+}
+
+/// The `.bt` files of a folder that declare a test, in name order.
+fn tests_below(folder: &Path, found: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
+    let mut all = Vec::new();
+    bt_files_below(folder, &mut all, problems);
+    for path in all {
+        match std::fs::read_to_string(&path) {
+            Ok(text) if declares_a_test(&text) => found.push(path),
+            Ok(_) => {}
+            Err(e) => problems.push(format!("cannot read {}: {e}", path.display())),
         }
     }
 }
@@ -236,7 +245,7 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
     if list {
         return Ok(i32::from(broken > 0));
     }
-    let note = if broken > 0 { format!(", {broken} file(s) did not compile") } else { String::new() };
+    let note = if broken > 0 { format!(", {broken} file(s) did not compile or could not be read") } else { String::new() };
     let total = passed + failed;
     println!("{total} test{}: {passed} passed, {failed} failed{note} ({:.2} s)", if total == 1 { "" } else { "s" }, started.elapsed().as_secs_f64());
     if passed + failed + broken == 0 {

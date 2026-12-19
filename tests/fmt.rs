@@ -143,3 +143,21 @@ fn a_rewrite_keeps_the_mode_and_the_link_and_leaves_no_other_file() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_folder_means_the_bt_files_below_it_and_not_packages_or_build_output() {
+    let dir = scratch("folder");
+    for (file, text) in [("a.bt", "x   :=   1\n"), ("sub/b.bt", "y := 2\n"), ("bt_modules/c.bt", "z   := 3\n"), ("target/d.bt", "w   := 4\n"), (".hidden/e.bt", "v   := 5\n")] {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    // Only a.bt would change: sub/b.bt is already tidy and the others are not looked at.
+    let o = Command::new(BT).args(["fmt", "--check"]).arg(&dir).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).replace('\\', "/");
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert!(said.contains("a.bt") && !said.contains("sub/b.bt") && !said.contains("c.bt") && !said.contains("d.bt") && !said.contains("e.bt"), "{said}");
+    let o = Command::new(BT).arg("fmt").arg(&dir).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("a.bt")).unwrap(), "x := 1\n");
+    assert_eq!(std::fs::read_to_string(dir.join("bt_modules/c.bt")).unwrap(), "z   := 3\n");
+}

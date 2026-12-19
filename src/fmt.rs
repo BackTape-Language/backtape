@@ -472,7 +472,7 @@ fn replace(path: &Path, old: &str, text: &str) -> Result<(), String> {
     done
 }
 
-const USAGE: &str = "usage: bt fmt [--check] FILE...   (bt fmt - reads the standard input and writes the standard output)";
+const USAGE: &str = "usage: bt fmt [--check] FILE|FOLDER...   (a folder means every .bt file below it; bt fmt - reads the standard input and writes the standard output)";
 
 /// `bt fmt`: rewrites the files, or with `--check` only says which would change.
 pub fn cli(args: &[String]) -> Result<i32, String> {
@@ -491,7 +491,20 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
         return Ok(i32::from(check_only && done != text));
     }
     let (mut changed, mut failed) = (0, 0);
+    // A folder stands for the `.bt` files below it, as for `bt test`.
+    let mut named: Vec<String> = Vec::new();
     for file in files {
+        if Path::new(file).is_dir() {
+            let (mut found, mut problems) = (Vec::new(), Vec::new());
+            crate::testrun::bt_files_below(Path::new(file), &mut found, &mut problems);
+            problems.iter().for_each(|p| eprintln!("bt: {p}"));
+            failed += problems.len();
+            named.extend(found.iter().map(|p| p.display().to_string()));
+        } else {
+            named.push(file.clone());
+        }
+    }
+    for file in &named {
         let path = Path::new(file);
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
