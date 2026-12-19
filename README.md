@@ -543,7 +543,7 @@ bt build FILE [options]    compile (-O0 to -O3 sets the optimisation; see below)
     --python               a Python module of the 'export fn' functions
     --lib [--mirror]       a C library of them, with its header
 bt check FILE              report mistakes without building
-bt fmt [--check] FILE...   put files in the standard layout; --check only lists the files that would
+bt fmt [--check] FILE|FOLDER...   put files in the standard layout; --check only lists the files that would
                            change (exit 1); `bt fmt -` reads the standard input
 bt test [PATH...]          run the test_ functions of files or folders (--filter NAME, --list)
 bt lsp                     language server for editors: mistakes while you type, formatting (see Editors)

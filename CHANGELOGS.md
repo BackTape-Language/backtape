@@ -91,6 +91,8 @@ Found by the 2.1 playtest and a CodeRabbit review of everything since 2.0.1.
   It now checks every open file again after a change or a save (an unsaved edit of the imported file still
   shows only after a save, because an importing file reads the imported one from disk). It also never fetches
   an import from an address, however deep in the imports it sits; it says so, and `bt check` fetches it.
+- `bt fmt` takes a folder (the `.bt` files below it, as `bt test` does) and `bt test` says when a path could not
+  be read, not only that a file did not compile.
 - `read! "file", n` named the data file where the call site belongs when a word was not a number
   (`numbers.txtnot a number`); it now says `prog.bt:3: not a number: 'abc'`.
 - An error under a word with a letter such as `é` underlined one mark too many.

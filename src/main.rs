@@ -201,7 +201,7 @@ const HELP: &str = "BackTape
       --python               a Python module of the functions marked 'export fn'
       --lib [--mirror]       a C library of them, with its header; --mirror puts the source inside
   bt check FILE              report mistakes without building
-  bt fmt [--check] FILE...   put files in the standard layout (--check: list those that would change, exit 1); bt fmt - reads stdin
+  bt fmt [--check] FILE|FOLDER...   put files in the standard layout (--check: list those that would change, exit 1); bt fmt - reads stdin
   bt test [PATH...]          run the test_ functions of files or folders, each in its own process (--filter NAME, --list)
   bt lsp                     language server for editors: shows mistakes while you type, formats on request (stdin and stdout)
   -O0 -O1 -O2 -O3            optimisation level for run, build and check (default -O2); none changes any result
