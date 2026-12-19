@@ -124,9 +124,56 @@ pub fn checkout(lock: &Path, repo: &str, version: &str) -> Result<PathBuf, Strin
         }
     }
     if commit.is_none() {
-        let mut lines: Vec<String> = recorded.lines().filter(|l| l.split_once(' ').is_none_or(|(n, _)| n != wanted)).map(String::from).collect();
-        lines.push(format!("{wanted} {got}"));
-        std::fs::write(lock, lines.join("\n") + "\n").map_err(|e| fail(format!("cannot write {}: {e}", lock.display())))?;
+        record(lock, &wanted, &got).map_err(fail)?;
     }
     Ok(dir)
+}
+
+/// Adds `wanted commit` to `bt.lock`. Held under the project lock `bt add` uses, and read again inside it, so a
+/// second `bt` that pinned another import meanwhile keeps its line; written through a new file and a rename, so
+/// a reader never sees a half-written lock.
+fn record(lock: &Path, wanted: &str, commit: &str) -> Result<(), String> {
+    let folder = lock.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let _held = crate::package::lock(folder)?;
+    let recorded = std::fs::read_to_string(lock).unwrap_or_default();
+    let mut lines: Vec<String> = recorded.lines().filter(|l| l.split_once(' ').is_none_or(|(n, _)| n != wanted)).map(String::from).collect();
+    lines.push(format!("{wanted} {commit}"));
+    let tmp = lock.with_extension(format!("lock-{}.tmp", std::process::id()));
+    let cannot = |e: std::io::Error| format!("cannot write {}: {e}", lock.display());
+    std::fs::write(&tmp, lines.join("\n") + "\n").map_err(cannot)?;
+    std::fs::rename(&tmp, lock).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        cannot(e)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pins_recorded_at_the_same_time_all_stay() {
+        let dir = std::env::temp_dir().join(format!("bt-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("bt.lock");
+        let workers: Vec<_> = (0..8)
+            .map(|i| {
+                let lock = lock.clone();
+                std::thread::spawn(move || record(&lock, &format!("{HOST}user/repo{i}@v1"), &format!("{i:040x}")).unwrap())
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        let text = std::fs::read_to_string(&lock).unwrap();
+        assert_eq!(text.lines().count(), 8, "{text}");
+        // Recording an import again replaces its line.
+        record(&lock, &format!("{HOST}user/repo3@v1"), &format!("{:040x}", 99)).unwrap();
+        let text = std::fs::read_to_string(&lock).unwrap();
+        assert_eq!(text.lines().count(), 8);
+        assert!(text.contains(&format!("repo3@v1 {:040x}", 99)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

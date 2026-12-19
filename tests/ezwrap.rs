@@ -137,3 +137,14 @@ fn a_new_variable_named_like_io_stays_and_a_declared_bang_covers_bare_calls() {
     assert_eq!(plain, "read := 5\nprint! read\nfn emit!() { print! \"hello\" }\nfn again!() { emit!() }\nagain!()\n");
     assert_eq!(stdout(&bt(&[Path::new("run"), &file])), "5\nhello\n");
 }
+
+/// An import of a name that only exists as `.ez` says what to do, not just that `.bt` is missing.
+#[test]
+fn importing_an_ez_file_says_how_to_make_it_plain_backtape() {
+    let dir = scratch("import");
+    std::fs::write(dir.join("lib.ez"), "def say(x) { print x }\n").unwrap();
+    std::fs::write(dir.join("main.ez"), "import \"lib\"\nlib.say(\"hi\")\n").unwrap();
+    let o = Command::new(BT).current_dir(&dir).args(["run", "main.ez"]).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stderr).replace('\\', "/");
+    assert!(!o.status.success() && said.contains("lib.ez") && said.contains("bt ezwrap lib.ez -o lib.bt"), "{said}");
+}

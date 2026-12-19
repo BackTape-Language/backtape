@@ -204,6 +204,15 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
                     // A module from a repository has no folder of the user's to point at.
                     return fail(if fence.is_some() {
                         format!("cannot find the module '{spec}': that repository has no file {name}.bt there")
+                    } else if file.with_extension("ez").is_file() {
+                        let ez = file.with_extension("ez");
+                        format!(
+                            "cannot find the module '{spec}': there is {} but no {}\n  help: an EZwrap file cannot be imported yet; run 'bt ezwrap {} -o {}'",
+                            ez.display(),
+                            file.display(),
+                            ez.display(),
+                            file.display()
+                        )
                     } else {
                         format!("cannot find the module '{spec}': there is no file {}\n  help: put {spec}.bt beside this file, or add it with 'bt add'", file.display())
                     });
