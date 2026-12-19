@@ -166,7 +166,9 @@ fn a_mistake_in_an_imported_file_is_shown_at_the_top_of_this_one() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("helper.bt"), "fn broken() -> int {\n    return nope\n}\n").unwrap();
     let main = dir.join("main.bt");
-    let uri = format!("file://{}", main.display());
+    // What an editor sends: forward slashes, and `/C:/...` for a Windows drive.
+    let path = main.display().to_string().replace('\\', "/");
+    let uri = format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" });
     let mut s = Server::start();
     s.initialize();
     s.open(&uri, "import \"helper\"\nprint!(1)\n");
