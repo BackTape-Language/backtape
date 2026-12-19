@@ -89,31 +89,23 @@ fn tests_of(path: &Path, own: &str) -> Result<(Vec<String>, String), String> {
     Ok((names, add))
 }
 
-/// Starts the test program with `args`, in a folder of its own. The folder is made again when it is gone,
-/// before the start or between the check and the start, because the sweep of old temp folders can take it
-/// from a suite that runs for hours.
+/// Starts the test program with `args`, in a folder of its own. The folder is touched before each start,
+/// which keeps the sweep of old temp folders off it for another hour, and made again if it is gone anyway.
 fn spawn_test(home: &mut Option<(PathBuf, PathBuf)>, exe: &str, program: &[u8], args: &[&str]) -> Result<std::process::Output, String> {
-    for attempt in 0..2 {
-        if !home.as_ref().is_some_and(|h| h.1.exists()) {
-            if let Some((old, _)) = home.take() {
-                let _ = std::fs::remove_dir_all(old);
-            }
-            let dir = private_dir()?;
-            let file = dir.join(exe);
-            if let Err(e) = write_executable(&file, program) {
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(e);
-            }
-            *home = Some((dir, file));
+    if !home.as_ref().is_some_and(|h| h.1.exists() && std::fs::write(h.0.join("alive"), b"").is_ok()) {
+        if let Some((old, _)) = home.take() {
+            let _ = std::fs::remove_dir_all(old);
         }
-        let file = &home.as_ref().expect("made above").1;
-        match std::process::Command::new(file).args(args).output() {
-            Ok(o) => return Ok(o),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && attempt == 0 => home.take().into_iter().for_each(|(d, _)| drop(std::fs::remove_dir_all(d))),
-            Err(e) => return Err(format!("cannot start the program: {e}")),
+        let dir = private_dir()?;
+        let file = dir.join(exe);
+        if let Err(e) = write_executable(&file, program) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
         }
+        *home = Some((dir, file));
     }
-    Err("cannot start the program".into())
+    let file = &home.as_ref().expect("made above").1;
+    std::process::Command::new(file).args(args).output().map_err(|e| format!("cannot start the program: {e}"))
 }
 
 /// Compiles `path` and runs each test of `wanted` in its own process.
@@ -143,6 +135,8 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
             let mut home: Option<(PathBuf, PathBuf)> = None;
             let result = wanted.into_iter().try_for_each(|name| {
                 let started = Instant::now();
+                // shortcut: a single test that runs for over an hour can lose this folder to the sweep and then
+                // fails; give the folder a touch from the runner if tests that long matter.
                 let marks = private_dir()?;
                 let mark = marks.join("done");
                 let run = spawn_test(&mut home, &exe, &program, &[name, &mark.to_string_lossy()]);

@@ -347,6 +347,13 @@ fn run_clears_away_old_folders_and_nothing_else() {
         std::fs::create_dir_all(folder).unwrap();
         std::fs::write(folder.join("p"), "x").unwrap();
     }
+    // A folder is only old when its name and its own time both say so: one changed in the last hour is in use.
+    let mut open = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(open.write(true), 0x0200_0000); // opens a folder
+    #[cfg(not(windows))]
+    open.read(true);
+    open.open(&old).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
     let mut command = Command::new(BT);
     command.args(["run", &source("hello.bt")]).current_dir(&dir).env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
     assert_eq!(ok(command.output().unwrap()), "hello from one file\n");

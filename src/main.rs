@@ -422,14 +422,16 @@ fn broken_pipe(_: std::process::ExitStatus) -> bool {
 
 /// Ctrl+C stops `bt` along with the program, before it can clean up, so a later run does. Not at
 /// once: the hour keeps clear of folders whose program is running or starting (macOS kills one whose
-/// file goes while it starts). The name carries the time it was made.
+/// file goes while it starts). The name carries the time it was made; a folder that was changed in the last
+/// hour stays too, which is how `bt test` keeps the folder of a long suite (it touches it before each test).
 fn sweep(temp: &Path, now: u128) {
     const HOUR: u128 = 3_600_000_000_000;
     let number = |s: &str| s.parse::<u128>().ok();
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let made = name.to_str().and_then(|n| n.strip_prefix("bt-")?.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
-        if made.is_some_and(|at| now.saturating_sub(at) > HOUR) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+        let idle = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|e| e.as_nanos() > HOUR);
+        if made.is_some_and(|at| now.saturating_sub(at) > HOUR) && idle && entry.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -846,6 +848,23 @@ fn write_new(name: &str, text: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sweep_keeps_a_folder_that_was_changed_in_the_last_hour() {
+        let temp = std::env::temp_dir().join(format!("bt-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let (busy, idle) = (temp.join("bt-1-1"), temp.join("bt-2-1"));
+        std::fs::create_dir_all(&busy).unwrap();
+        std::fs::create_dir_all(&idle).unwrap();
+        // The names say they are very old; only the idle folder's own time agrees.
+        #[cfg(unix)]
+        std::fs::File::open(&idle).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
+        sweep(&temp, 10_000_000_000_000_000);
+        assert!(busy.exists(), "a folder touched a moment ago must stay");
+        #[cfg(unix)]
+        assert!(!idle.exists(), "an old, idle folder must go");
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
 
     #[test]
     fn an_error_shows_its_word_underlined_with_help_and_the_first_place() {
