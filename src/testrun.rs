@@ -6,24 +6,39 @@
 //! test named by the first argument, and the program is started once per test.
 
 use crate::compile::{self, Target};
+use crate::lex::{self, Tok};
 use crate::{build_module, executable, interpret, modules, private_dir, write_executable};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const USAGE: &str = "usage: bt test [--filter NAME] [--list] [FILE or FOLDER]...";
 
-/// The `.bt` files of a folder that mention a test, in name order. `bt_modules`, `target` and
-/// folders that start with a dot are packages and build output, not the program's own tests.
+/// Does the text declare a test? Read as words, so `fn  test_a` counts and a comment does not. A text that
+/// does not lex is let through, for the compiler to report.
+fn declares_a_test(text: &str) -> bool {
+    match lex::lex(text, 1, 1) {
+        Ok(tokens) => tokens.windows(2).any(|w| w[0].tok == Tok::Ident("fn".into()) && matches!(&w[1].tok, Tok::Ident(n) if n.starts_with("test_"))),
+        Err(_) => text.contains("test_"),
+    }
+}
+
+/// The `.bt` files of a folder that declare a test, in name order. `bt_modules`, `target` and folders that
+/// start with a dot are packages and build output, not the program's own tests. A link to a folder is not
+/// followed, so a link back to its own folder cannot make the search go round.
 fn tests_below(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(folder).map_err(|e| format!("cannot read {}: {e}", folder.display()))?.flatten().map(|e| e.path()).collect();
+    let mut entries: Vec<(PathBuf, bool)> = std::fs::read_dir(folder)
+        .map_err(|e| format!("cannot read {}: {e}", folder.display()))?
+        .flatten()
+        .map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir())))
+        .collect();
     entries.sort();
-    for path in entries {
+    for (path, is_dir) in entries {
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        if path.is_dir() {
+        if is_dir {
             if !(name.starts_with('.') || name == "bt_modules" || name == "target") {
                 tests_below(&path, found)?;
             }
-        } else if name.ends_with(".bt") && std::fs::read_to_string(&path).is_ok_and(|t| t.contains("fn test_")) {
+        } else if name.ends_with(".bt") && std::fs::read_to_string(&path).is_ok_and(|t| declares_a_test(&t)) {
             found.push(path);
         }
     }
@@ -37,6 +52,10 @@ struct Outcome {
     millis: u128,
 }
 
+/// The program ends with this code when a test ran to its end. Any other end, even code 0 from an `exit!`
+/// inside the test or before it, means the test did not finish.
+const FINISHED: i32 = 42;
+
 /// The names of the file's own tests, and the lines to add to run one by name.
 fn tests_of(path: &Path, own: &str) -> Result<(Vec<String>, String), String> {
     let shown = path.display().to_string();
@@ -49,9 +68,14 @@ fn tests_of(path: &Path, own: &str) -> Result<(Vec<String>, String), String> {
         }
         names.push(f.name.clone());
     }
-    let mut add = String::from("\n// added by bt test: run the test named by the first argument\nbt_test_name := args!()[0]\n");
+    // A name the file does not use, so its own variables cannot clash with it.
+    let mut var = String::from("bt_test_name");
+    while own.contains(&var) {
+        var.push('_');
+    }
+    let mut add = format!("\n// added by bt test: run the test named by the first argument\n{var} := args!()[0]\n");
     for n in &names {
-        add.push_str(&format!("if bt_test_name == \"{n}\" {{ {n}() }}\n"));
+        add.push_str(&format!("if {var} == \"{n}\" {{ {n}(); exit!({FINISHED}) }}\n"));
     }
     Ok((names, add))
 }
@@ -78,16 +102,20 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
     let mut outcomes = Vec::new();
     match Target::host() {
         Some(target) => {
-            let dir = private_dir()?;
+            let dir = private_dir("bt-test")?;
             let file = dir.join(if cfg!(windows) { format!("{run_name}.exe") } else { run_name.clone() });
             let result = executable(&source, path, target, false).and_then(|program| write_executable(&file, &program)).map(|()| {
                 for name in wanted {
                     let started = Instant::now();
                     let failure = match std::process::Command::new(&file).arg(name).output() {
-                        Ok(o) if o.status.success() => None,
+                        Ok(o) if o.status.code() == Some(FINISHED) => None,
                         Ok(o) => {
                             let said = [String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)].concat();
-                            Some(if o.status.code().is_none() { format!("{said}the program crashed") } else { said })
+                            Some(match o.status.code() {
+                                None => format!("{said}the program crashed"),
+                                Some(0) => format!("{said}the program ended with exit! before the test finished"),
+                                Some(_) => said,
+                            })
                         }
                         Err(e) => Some(format!("cannot start the program: {e}")),
                     };
@@ -103,7 +131,8 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
             for name in wanted {
                 let started = Instant::now();
                 let failure = match interpret(&module, &[run_name.clone(), name.clone()], Path::new("")) {
-                    Ok(0) => None,
+                    Ok(FINISHED) => None,
+                    Ok(0) => Some("the program ended with exit! before the test finished".into()),
                     Ok(code) => Some(format!("exit code {code}")),
                     Err(why) => Some(why),
                 };
@@ -161,7 +190,7 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
         }
     }
     if list {
-        return Ok(0);
+        return Ok(i32::from(broken > 0));
     }
     let note = if broken > 0 { format!(", {broken} file(s) did not compile") } else { String::new() };
     let total = passed + failed;

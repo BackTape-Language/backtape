@@ -428,19 +428,24 @@ fn sweep(temp: &Path, now: u128) {
     let number = |s: &str| s.parse::<u128>().ok();
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let made = name.to_str().and_then(|n| n.strip_prefix("bt-")?.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
-        if made.is_some_and(|at| now.saturating_sub(at) > HOUR) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+        // A folder of `bt test` (`bt-test-PID-TIME`) holds the program for a whole suite, which can run for hours.
+        let (rest, limit) = match name.to_str().and_then(|n| n.strip_prefix("bt-test-")) {
+            Some(rest) => (Some(rest), 24 * HOUR),
+            None => (name.to_str().and_then(|n| n.strip_prefix("bt-")), HOUR),
+        };
+        let made = rest.and_then(|n| n.split_once('-')).and_then(|(pid, at)| number(pid).and(number(at)));
+        if made.is_some_and(|at| now.saturating_sub(at) > limit) && entry.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
 
-/// A new folder in the temp folder that only this user can enter.
-fn private_dir() -> Result<PathBuf, String> {
+/// A new folder in the temp folder that only this user can enter; `prefix` is `bt` or `bt-test`.
+fn private_dir(prefix: &str) -> Result<PathBuf, String> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let temp = std::env::temp_dir();
     sweep(&temp, stamp);
-    let dir = temp.join(format!("bt-{}-{stamp}", std::process::id()));
+    let dir = temp.join(format!("{prefix}-{}-{stamp}", std::process::id()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -454,7 +459,7 @@ fn private_dir() -> Result<PathBuf, String> {
 
 /// Builds into a private directory, runs, and cleans up.
 fn run_native(program: &[u8], name: &str, args: &[String]) -> Result<i32, String> {
-    let dir = private_dir()?;
+    let dir = private_dir("bt")?;
     let file = dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
     let result = write_executable(&file, program).and_then(|()| {
         std::process::Command::new(&file)
@@ -862,6 +867,26 @@ mod tests {
         assert!(wide.ends_with("       ^"), "{wide:?}");
         let long = Error::new(1, 1, "m".into()).len(3).show_one("a.bt", "abcdef\n");
         assert!(long.ends_with("  ^^^"), "{long:?}");
+    }
+
+    #[test]
+    fn old_temp_folders_go_but_a_test_run_is_kept_for_a_day() {
+        const HOUR: u128 = 3_600_000_000_000;
+        let temp = std::env::temp_dir().join(format!("bt-sweep-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        for name in ["bt-1-0", "bt-test-1-0", "other-1-0"] {
+            std::fs::create_dir_all(temp.join(name)).unwrap();
+        }
+        let left = |temp: &Path| {
+            let mut names: Vec<String> = std::fs::read_dir(temp).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        sweep(&temp, 2 * HOUR);
+        assert_eq!(left(&temp), ["bt-test-1-0", "other-1-0"]);
+        sweep(&temp, 25 * HOUR);
+        assert_eq!(left(&temp), ["other-1-0"]);
+        std::fs::remove_dir_all(&temp).unwrap();
     }
 
     #[test]

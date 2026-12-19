@@ -79,3 +79,52 @@ fn the_repository_suite_passes() {
     assert_eq!(o.status.code(), Some(0), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(plain(&o.stdout).ends_with("4 tests: 4 passed, 0 failed"));
 }
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bt-testrun-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_test_counts_only_when_it_ran_to_its_end() {
+    let dir = scratch("end");
+    let (top, inside, user) = (dir.join("top.bt"), dir.join("inside.bt"), dir.join("user.bt"));
+    // `exit! 0` before the tests, and inside one: both stop the program with code 0, which is not a pass.
+    std::fs::write(&top, "fn test_a() {\n    assert(true)\n}\nexit! 0\n").unwrap();
+    std::fs::write(&inside, "fn test_a!() {\n    exit! 0\n}\n").unwrap();
+    // The file's own variable may have the name bt test would pick.
+    std::fs::write(&user, "bt_test_name := \"mine\"\nfn test_a() {\n    assert(true)\n}\n").unwrap();
+    for file in [&top, &inside] {
+        let o = bt(&[file.to_str().unwrap()]);
+        assert_eq!(o.status.code(), Some(1), "{}", plain(&o.stdout));
+        assert!(plain(&o.stdout).contains("the program ended with exit! before the test finished"), "{}", plain(&o.stdout));
+    }
+    let o = bt(&[user.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "{}{}", plain(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_folder_finds_every_way_to_write_a_test_and_does_not_go_round() {
+    let dir = scratch("find");
+    // Two spaces after `fn`, which the language allows; and a word in a comment, which is not a test.
+    std::fs::write(dir.join("wide.bt"), "fn  test_wide() {\n    assert(false, \"wide\")\n}\n").unwrap();
+    std::fs::write(dir.join("comment.bt"), "// fn test_nothing is only a comment\nx := 1\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dir, dir.join("again")).unwrap();
+    let o = bt(&[dir.to_str().unwrap()]);
+    let said = plain(&o.stdout);
+    assert_eq!(o.status.code(), Some(1), "{said}");
+    assert_eq!(said.matches("FAILED  test_wide").count(), 1, "{said}");
+    assert!(!said.contains("comment.bt"), "{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn listing_a_file_that_cannot_be_read_is_a_failure() {
+    let o = bt(&["--list", "tests/testrun/missing.bt"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cannot read"));
+}
