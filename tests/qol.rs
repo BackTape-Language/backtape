@@ -61,6 +61,9 @@ fn completions_name_every_command_and_the_scripts_parse() {
         let script = text(&o.stdout);
         assert!(o.status.success() && script.contains("build") && script.contains("completions") && script.contains("target"), "{shell}: {o:?}");
     }
+    // fish takes one letter after -s, so -O0 must be an old-style option.
+    let fish = String::from_utf8_lossy(&bt(&dir, &["completions", "fish"]).stdout).into_owned();
+    assert!(fish.contains("-o O0") && !fish.contains("-s O0"), "{fish}");
     assert_eq!(bt(&dir, &["completions", "powershell"]).status.code(), Some(1));
     assert_eq!(bt(&dir, &["completions"]).status.code(), Some(1));
     // Where the shell is installed, it must at least read what we print.

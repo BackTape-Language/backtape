@@ -80,6 +80,39 @@ The newest section is the notes of the next release.
   26 MB against 4 MB and 1 MB in C. Closing that gap needs the compiler to rewind each trip of a loop
   when nothing from it escapes, which changes the memory rules, so it is not part of this change.
 
+### Fixed
+
+Found by the 2.1 playtest and a CodeRabbit review of everything since 2.0.1.
+
+- A `c!` or `cpp!` block that includes a header from beside the program with angle brackets
+  (`#include <config.h>`) was served from the translation cache after the header changed. The cache key now
+  covers such headers too, and a translation is not kept if a header changed while it ran.
+- `bt lsp` did not look at a file again when a file it imports was saved or edited, so its marks went stale.
+  It now checks every open file again after a change or a save (an unsaved edit of the imported file still
+  shows only after a save, because an importing file reads the imported one from disk). It also never fetches
+  an import from an address, however deep in the imports it sits; it says so, and `bt check` fetches it.
+- `read! "file", n` named the data file where the call site belongs when a word was not a number
+  (`numbers.txtnot a number`); it now says `prog.bt:3: not a number: 'abc'`.
+- An error under a word with a letter such as `é` underlined one mark too many.
+- `bt completions fish` wrote `-s O0`, which fish rejects (`-s` takes one letter); it now writes `-o O0`.
+- `bt new` refuses names Windows cannot make (`con`, `nul`, `com1` ..., also with an extension) and names that end in a dot.
+- The cleaner of old temporary folders no longer deletes a folder whose lock it cannot test (some network
+  file systems), and a failed start no longer leaves its lock file behind.
+
+#### Known limits found, not fixed
+
+- `bt lsp` takes the path of a Windows network file address (`file://server/share/...`) as a relative one, does
+  not number its answers by the version of the text it checked, and a very slow check can answer for text the
+  editor has already replaced.
+- `bt fmt` makes its temporary copy with the default permissions before it restores those of the original, so
+  for a moment another user of the machine could read a private source file.
+- A sort comparison that pushes onto the list being sorted is a mistake in the program. Before 2.1 it lost
+  data; now it may also read pages that were given back.
+- A `c!` header that is changed and changed back while the translator runs can leave a translation in the
+  cache under the key of the original header. `bt clean` removes the cache.
+- The Rust translator keeps a module under a nested `cfg_attr(..., cfg(...))` that Rust would leave out, and
+  loads a child of an inline `mod` whose `#[path]` leaves the folder instead of refusing it.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out

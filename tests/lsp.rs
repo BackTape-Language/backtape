@@ -93,9 +93,14 @@ fn quick_typing_is_looked_at_once() {
     s.open("file:///tmp/lsp_quick.bt", "x := \n");
     let _ = s.next();
     // Three changes in a row: only the last text is checked, and only one answer comes back.
+    // Sent in one write, so a slow machine cannot spread them over more than the quiet time.
+    let mut frames = String::new();
     for text in ["a := nope1\\n", "a := nope2\\n", "a := 1\\n"] {
-        s.send(&format!("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"file:///tmp/lsp_quick.bt\"}},\"contentChanges\":[{{\"text\":\"{text}\"}}]}}}}"));
+        let body = format!("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"file:///tmp/lsp_quick.bt\"}},\"contentChanges\":[{{\"text\":\"{text}\"}}]}}}}");
+        frames.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
     }
+    s.to.write_all(frames.as_bytes()).unwrap();
+    s.to.flush().unwrap();
     assert!(s.next().contains("\"diagnostics\":[]"));
     assert_eq!(s.finish(), Some(0));
 }
@@ -174,6 +179,45 @@ fn a_mistake_in_an_imported_file_is_shown_at_the_top_of_this_one() {
     s.open(&uri, "import \"helper\"\nprint!(1)\n");
     let marks = s.next();
     assert!(marks.contains("in an imported file, helper.bt:2: ") && marks.contains("'nope' does not exist"), "{marks}");
+    assert_eq!(s.finish(), Some(0));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn uri_of(path: &std::path::Path) -> String {
+    let path = path.display().to_string().replace('\\', "/");
+    format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" })
+}
+
+#[test]
+fn saving_an_imported_file_checks_the_files_that_import_it_again() {
+    let dir = std::env::temp_dir().join(format!("bt-lsp-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("helper.bt"), "fn one() -> int { 1 }\n").unwrap();
+    let (main, helper) = (uri_of(&dir.join("main.bt")), uri_of(&dir.join("helper.bt")));
+    let mut s = Server::start();
+    s.initialize();
+    s.open(&main, "import \"helper\"\nprint!(helper.one())\n");
+    assert!(s.next().contains("\"diagnostics\":[]"));
+    // The function goes away on disk and the editor says it saved: main.bt is wrong now.
+    std::fs::write(dir.join("helper.bt"), "fn two() -> int { 2 }\n").unwrap();
+    s.send(&format!("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didSave\",\"params\":{{\"textDocument\":{{\"uri\":\"{helper}\"}}}}}}"));
+    let marks = s.next();
+    assert!(marks.contains(&format!("\"uri\":\"{main}\"")) && marks.contains("unknown function"), "{marks}");
+    assert_eq!(s.finish(), Some(0));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_address_import_inside_an_imported_file_is_not_fetched_while_typing() {
+    let dir = std::env::temp_dir().join(format!("bt-lsp-offline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("helper.bt"), "import \"github.com/no-such-user-bt/no-such-repo/lib@v1\"\nfn one() -> int { 1 }\n").unwrap();
+    let main = uri_of(&dir.join("main.bt"));
+    let mut s = Server::start();
+    s.initialize();
+    s.open(&main, "import \"helper\"\nprint!(helper.one())\n");
+    let marks = s.next();
+    assert!(marks.contains("not fetched while you type"), "{marks}");
     assert_eq!(s.finish(), Some(0));
     std::fs::remove_dir_all(&dir).unwrap();
 }

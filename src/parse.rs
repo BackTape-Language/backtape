@@ -315,7 +315,7 @@ impl Parser {
             Tok::Newline | Tok::Eof | Tok::Punct(";" | "}" | ">]") => Ok(()),
             _ => {
                 let (line, col) = self.here();
-                let len = if let Tok::Ident(n) = self.peek() { n.len() } else { 1 };
+                let len = if let Tok::Ident(n) = self.peek() { n.chars().count() } else { 1 };
                 Err(Error::new(line, col, format!("expected end of line, found {}", self.found())).len(len).help("write one statement on each line, or separate them with ';'"))
             }
         }

@@ -44,7 +44,11 @@ bt add NAME        # use a crates.io crate; needs `bt setup toolchain`
 
 /// What may name a project folder: it is also a folder name on every system.
 fn valid_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with(['-', '.']) && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    // Windows will not make a file called CON, NUL, COM1 ... even with an extension (`con.demo`).
+    let device = name.split('.').next().unwrap_or("").to_ascii_lowercase();
+    let reserved = matches!(device.as_str(), "con" | "prn" | "aux" | "nul")
+        || (device.chars().count() == 4 && (device.starts_with("com") || device.starts_with("lpt")) && device.ends_with(|c: char| matches!(c, '1'..='9' | '¹' | '²' | '³')));
+    !name.is_empty() && !name.starts_with(['-', '.']) && !name.ends_with('.') && !reserved && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 fn new(args: &[String]) -> Result<i32, String> {
@@ -125,7 +129,9 @@ fn completions(args: &[String]) -> Result<i32, String> {
                 for flag in *flags {
                     let option = match flag.strip_prefix("--") {
                         Some(long) => format!("-l {long}"),
-                        None if flag.starts_with('-') => format!("-s {}", &flag[1..]),
+                        // fish takes one letter after -s; an option such as -O0 is an old-style one.
+                        None if flag.len() == 2 => format!("-s {}", &flag[1..]),
+                        None if flag.starts_with('-') => format!("-o {}", &flag[1..]),
                         None => format!("-a {flag}"),
                     };
                     out.push_str(&format!("complete -c bt -n '__fish_seen_subcommand_from {name}' {option}\n"));
@@ -219,6 +225,8 @@ mod tests {
     fn project_names_are_checked() {
         assert!(valid_name("my-app_2") && valid_name("a.b"));
         assert!(!valid_name("") && !valid_name("-x") && !valid_name(".hidden") && !valid_name("a/b") && !valid_name("a b"));
+        assert!(!valid_name("CON") && !valid_name("con.demo") && !valid_name("Com1") && !valid_name("nul") && !valid_name("app.") && !valid_name("COM¹") && !valid_name("lpt².demo"));
+        assert!(valid_name("console") && valid_name("com10") && valid_name("com0") && valid_name("a.con"));
     }
 
     #[test]

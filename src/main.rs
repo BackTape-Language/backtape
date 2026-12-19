@@ -458,7 +458,8 @@ fn sweep(temp: &Path, now: u128) -> (usize, u64) {
             continue;
         }
         let lock = std::fs::File::open(lock_path(&dir)).ok();
-        if lock.as_ref().is_some_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
+        // Held, or a lock that cannot be tried at all (some network file systems): either way the run may be alive.
+        if lock.as_ref().is_some_and(|f| f.try_lock().is_err()) {
             continue;
         }
         let size = qol::dir_size(&dir);
@@ -506,7 +507,11 @@ fn held_dir() -> Result<(PathBuf, std::fs::File), String> {
     sweep(&temp, stamp);
     let lock = temp.join(format!("bt-{}-{stamp}.lock", std::process::id()));
     let file = std::fs::File::create(&lock).map_err(|e| format!("cannot create {}: {e}", lock.display()))?;
-    file.try_lock().map_err(|e| format!("cannot lock {}: {e}", lock.display()))?;
+    if let Err(e) = file.try_lock() {
+        drop(file);
+        let _ = std::fs::remove_file(&lock);
+        return Err(format!("cannot lock {}: {e}", lock.display()));
+    }
     match make_dir(&temp, stamp) {
         Ok(dir) => Ok((dir, file)),
         Err(e) => {

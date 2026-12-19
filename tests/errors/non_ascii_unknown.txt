@@ -1,0 +1,4 @@
+non_ascii_unknown.bt:1:6: error: 'nopé' does not exist
+  y := nopé
+       ^^^^
+  help: make it first with 'nopé := ...'

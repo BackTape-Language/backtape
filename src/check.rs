@@ -902,7 +902,7 @@ impl Checker<'_> {
                 }
                 if self.scopes.last().unwrap().iter().any(|v| v.name == *name) {
                     let first = self.scopes.last().unwrap().iter().find(|v| v.name == *name).map(|v| v.at).filter(|at| *at != (0, 0));
-                    let e = Error::new(*line, *col, format!("'{name}' already exists here")).len(name.len()).help(format!("to change it write '{name} = ...'"));
+                    let e = Error::new(*line, *col, format!("'{name}' already exists here")).len(name.chars().count()).help(format!("to change it write '{name} = ...'"));
                     return Err(match first {
                         Some((l, c)) => e.also(l, c, "first made here"),
                         None => e,
@@ -1060,7 +1060,7 @@ impl Checker<'_> {
                 // `_` throws a value away, so it may come back.
                 if name != "_" && self.scopes.last().unwrap().iter().any(|v| v.name == *name) {
                     let first = self.scopes.last().unwrap().iter().find(|v| v.name == *name).map(|v| v.at).filter(|at| *at != (0, 0));
-                    let e = Error::new(t.line, t.col, format!("'{name}' already exists here")).len(name.len()).help(format!("to change it write '{name} = ...'"));
+                    let e = Error::new(t.line, t.col, format!("'{name}' already exists here")).len(name.chars().count()).help(format!("to change it write '{name} = ...'"));
                     return Err(match first {
                         Some((l, c)) => e.also(l, c, "first made here"),
                         None => e,
@@ -1207,7 +1207,7 @@ impl Checker<'_> {
         let Some(tag) = declared.iter().position(|v| v.0 == variant) else {
             let names: Vec<&str> = declared.iter().map(|v| v.0.as_str()).collect();
             let help = closest(&variant, names.iter().copied()).map_or_else(|| format!("'{name}' has the variants {}", names.join(", ")), |n| format!("did you mean '{n}'?"));
-            return Err(Error::new(line, col, format!("'{name}' has no variant '{variant}'")).len(variant.len()).help(help));
+            return Err(Error::new(line, col, format!("'{name}' has no variant '{variant}'")).len(variant.chars().count()).help(help));
         };
         let n = declared[tag].1;
         if n != args.len() {
@@ -1397,7 +1397,7 @@ impl Checker<'_> {
                     None => {
                         let names = self.scopes.iter().flatten().map(|v| v.name.as_str()).chain(self.sigs.keys().map(String::as_str));
                         let help = closest(name, names).map_or_else(|| format!("make it first with '{name} := ...'"), |n| format!("did you mean '{n}'?"));
-                        return Err(Error::new(line, col, format!("'{name}' does not exist")).len(name.len()).help(help));
+                        return Err(Error::new(line, col, format!("'{name}' does not exist")).len(name.chars().count()).help(help));
                     }
                 }
             }
@@ -1487,7 +1487,7 @@ impl Checker<'_> {
                         let record = &self.types.records[i];
                         let names: Vec<&str> = record.fields.iter().map(|f| f.0.as_str()).collect();
                         let help = closest(field, names.iter().copied()).map(|n| format!("did you mean '{n}'?")).or_else(|| (!names.is_empty()).then(|| format!("'{}' has the fields {}", record.name, names.join(", "))));
-                        let e = Error::new(line, col, format!("'{}' has no field '{field}'", record.name)).len(field.len());
+                        let e = Error::new(line, col, format!("'{}' has no field '{field}'", record.name)).len(field.chars().count());
                         return Err(match help {
                             Some(h) => e.help(h),
                             None => e,
@@ -1896,7 +1896,7 @@ impl Checker<'_> {
         if let Some((params, ret)) = user {
             if params.len() != args.len() {
                 let shape = params.iter().map(|t| self.name_of(t)).collect::<Vec<_>>().join(", ");
-                return Err(Error::new(line, col, format!("'{name}' takes {}, given {}", values(params.len()), args.len())).len(name.len()).help(format!("it is written {name}({shape})")));
+                return Err(Error::new(line, col, format!("'{name}' takes {}, given {}", values(params.len()), args.len())).len(name.chars().count()).help(format!("it is written {name}({shape})")));
             }
             for (n, (a, t)) in args.iter_mut().zip(&params).enumerate() {
                 if self.file_arg(a) {
@@ -2031,7 +2031,7 @@ impl Checker<'_> {
                 }
                 let known = ["print!", "show!", "read!", "write!", "open!", "create!", "append!", "lines!", "chunks!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
                 if known.contains(&name) {
-                    let e = Error::new(line, col, format!("'{name}' does not work with ({})", given.join(", "))).len(name.len());
+                    let e = Error::new(line, col, format!("'{name}' does not work with ({})", given.join(", "))).len(name.chars().count());
                     return Err(match (name, types.first()) {
                         ("push", Some(Ty::List(t))) => e.help(format!("the list holds {}, so push {}", self.name_of(t), self.name_of(t))),
                         _ => e,
@@ -2042,7 +2042,7 @@ impl Checker<'_> {
                     return fail(format!("'{name}' touches the outside world; write it as '{bang}'"));
                 }
                 let near = closest(name, known.iter().copied().chain(self.sigs.keys().map(String::as_str)).chain(self.templates.keys().map(String::as_str)));
-                let e = Error::new(line, col, format!("unknown function '{name}'")).len(name.len());
+                let e = Error::new(line, col, format!("unknown function '{name}'")).len(name.chars().count());
                 return Err(match near {
                     Some(n) => e.help(format!("did you mean '{n}'?")),
                     None => e,
