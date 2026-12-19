@@ -8,6 +8,7 @@ mod clib;
 mod compile;
 mod decompile;
 mod elf;
+mod ezwrap;
 mod feature;
 mod fmt;
 mod git;
@@ -124,15 +125,26 @@ impl Error {
     fn show_one(&self, path: &str, source: &str) -> String {
         let paint = Paint::new();
         let (file, line) = Self::place(path, source, self.line);
-        let mut out = format!("{file}:{line}:{}: {}: {}", self.col, paint.bold_red("error"), self.msg);
-        out.push_str(&Self::snippet(&paint, source, self.line, self.col, self.len));
+        // A mistake in an EZwrap file is shown against the text as it was written.
+        let written = if file == path && line == self.line { ezwrap::as_written(path, line, self.col, self.len) } else { None };
+        let (text, col, len) = match &written {
+            Some((text, col, len)) => (text.as_str(), *col, *len),
+            None => (source, self.col, self.len),
+        };
+        let mut out = format!("{file}:{line}:{col}: {}: {}", paint.bold_red("error"), self.msg);
+        out.push_str(&Self::snippet(&paint, text, self.line, col, len));
         if let Some(help) = &self.help {
             out.push_str(&format!("\n  {}: {help}", paint.green("help")));
         }
         if let Some((line, col, what)) = &self.also {
             let (file, shown) = Self::place(path, source, *line);
+            let written = if file == path && shown == *line { ezwrap::as_written(path, shown, *col, 1) } else { None };
+            let (text, col, _) = match &written {
+                Some((text, col, len)) => (text.as_str(), *col, *len),
+                None => (source, *col, 1),
+            };
             out.push_str(&format!("\n{file}:{shown}:{col}: {}: {what}", paint.cyan("note")));
-            out.push_str(&Self::snippet(&paint, source, *line, *col, 1));
+            out.push_str(&Self::snippet(&paint, text, *line, col, 1));
         }
         out
     }
@@ -201,6 +213,7 @@ const HELP: &str = "BackTape
       --python               a Python module of the functions marked 'export fn'
       --lib [--mirror]       a C library of them, with its header; --mirror puts the source inside
   bt check FILE              report mistakes without building
+  bt ezwrap FILE.ez [-o FILE.bt]   show the plain BackTape for an EZwrap file (bt run and bt build take .ez files too)
   bt fmt [--check] FILE|FOLDER...   put files in the standard layout (--check: list those that would change, exit 1); bt fmt - reads stdin
   bt test [PATH...]          run the test_ functions of files or folders, each in its own process (--filter NAME, --list)
   bt lsp                     language server for editors: shows mistakes while you type, formats on request (stdin and stdout)
@@ -261,7 +274,7 @@ fn program_in(bytes: Vec<u8>) -> (Vec<Target>, Vec<u8>) {
 fn text(path: &Path, bytes: Vec<u8>) -> Result<String, String> {
     let mut source = String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))?;
     modules::strip_mark(&mut source);
-    modules::bundle(path, source)
+    modules::bundle(path, ezwrap::read(path, source))
 }
 
 /// The program at `path` with everything it imports.
@@ -863,6 +876,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 }
             }
         }
+        "ezwrap" => ezwrap::cli(rest),
         "fmt" => fmt::cli(rest),
         "test" => testrun::cli(rest),
         "lsp" => lsp::cli(rest),

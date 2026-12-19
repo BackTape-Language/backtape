@@ -1,0 +1,9 @@
+// Rule 3: def is another word for fn.
+def add(a: int, b: int) -> int { a + b }
+
+export def twice(n: int) -> int { add(n, n) }
+
+def main_part() {
+    print add(2, 3), twice(4)
+}
+main_part()

@@ -125,6 +125,7 @@ fn run_file(path: &Path, filter: Option<&str>, list: bool) -> Result<Vec<Outcome
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut own = String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))?;
     modules::strip_mark(&mut own);
+    let mut own = crate::ezwrap::read(path, own);
     let (names, add) = tests_of(path, &own)?;
     let wanted: Vec<&String> = names.iter().filter(|n| filter.is_none_or(|f| n.contains(f))).collect();
     if list || wanted.is_empty() {

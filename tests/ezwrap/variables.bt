@@ -1,0 +1,30 @@
+// Rule 2: x = 5 makes a variable when it is new and changes it when it exists.
+total := 0
+for i in 0..4 {
+    total = total + i
+    square := i * i
+    print! "{i} squared is {square}"
+}
+for i in 0..2 {
+    square := i + 100
+    print! square
+}
+a, b := 3, 4
+a, b = b, a
+names: [str] := []
+names.push("ann")
+names[0] = "bob"
+total += 1
+if total > 3 {
+    total = total * 2
+    inside := "then"
+    print! inside
+} else {
+    inside := "else"
+    print! inside
+}
+fn bump(n: int) -> int {
+    total := n + 1
+    total
+}
+print! "{total} {bump(total)} {a} {b} {names[0]}"

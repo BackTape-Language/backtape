@@ -1,0 +1,22 @@
+// Rule 1: no ! on names. I/O names and the functions that call them get it.
+fn greet!(who: str) {
+    print! "hello, {who}"
+}
+
+fn twice!(who: str) {
+    greet!(who)
+    greet!(who)
+}
+
+fn square(n: int) -> int { n * n }
+
+fn explicit!() { print! "already has one" }
+
+fn count_lines(text: str) -> int { len(lines(text)) }
+
+// A name made as a variable is not the I/O name.
+read := 5
+print! "read is {read}"
+twice!("you")
+explicit!()
+print! square(4), count_lines("a\nb")

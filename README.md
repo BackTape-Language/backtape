@@ -374,6 +374,38 @@ mistake in its words (an unclosed string) is refused and left as it was.
 The logical operators are `and`, `or`, `not`. Raw memory (`peek64`, `poke8`, `bytes`), unsigned
 arithmetic, `syscall!` and `extern` exist for low-level work, and are what decompiled code is made of.
 
+## EZwrap: easier to write
+
+BackTape spends symbols on things a beginner forgets. EZwrap is an optional layer for that: write a `.ez`
+file, and `bt` rewrites it into plain BackTape before it compiles it. `bt run`, `bt build`, `bt check` and
+`bt test` take `.ez` files, and `bt ezwrap FILE.ez` shows the plain BackTape (`-o FILE.bt` writes it).
+
+```
+def greet(name: str) {            // def is fn
+    print "hello, {name}!"        // print! and greet! get their ! by themselves
+}
+total = 0                         // first use of a name makes it, like Python: total := 0
+for n in 0..5 { total = total + n }       // later uses change it
+greet("EZwrap")
+```
+
+The three rules of this first version:
+
+1. **No `!` on names.** I/O names (`print`, `show`, `read`, `write`, `open`, `create`, `append`, `chunks`, `input`,
+   `eof`, `args`, `exit`, `clock`, `sleep`, `random`) get one, and so does every function that calls one,
+   directly or through other functions, and a function of an imported file that has a `!` there
+   (`tally.say(...)`). `lines` keeps its `!` when it reads a file: `lines(text)` is pure, and one spelling
+   cannot be both. A name you make yourself (`read := 5`, a field, your own `fn read`) is left alone.
+2. **`x = 5` makes `x` when `x` is new, and changes it when it exists.** This follows BackTape's blocks, not
+   Python's: a name made inside `{ }` or `[< >]` is gone after it, a function does not see the names
+   outside it, and `a, b = 1, 2` and `xs: [int] = []` work too.
+3. **`def` is another word for `fn`.**
+
+Only the spelling changes: no line is added or removed, and a mistake is shown against your `.ez` text, at
+your line and column. A file that is already plain BackTape comes out as it went in. This is a first
+version: an imported file must be a `.bt` file from your own folder (not a `.ez`, not an address), `bt fmt`
+does not format `.ez` files yet, and the messages of the compiler still speak BackTape (`':=' ...`).
+
 ## Modules
 
 ```
@@ -543,6 +575,7 @@ bt build FILE [options]    compile (-O0 to -O3 sets the optimisation; see below)
     --python               a Python module of the 'export fn' functions
     --lib [--mirror]       a C library of them, with its header
 bt check FILE              report mistakes without building
+bt ezwrap FILE.ez [-o FILE.bt]   the plain BackTape for an EZwrap file (see EZwrap)
 bt fmt [--check] FILE|FOLDER...   put files in the standard layout; --check only lists the files that would
                            change (exit 1); `bt fmt -` reads the standard input
 bt test [PATH...]          run the test_ functions of files or folders (--filter NAME, --list)
