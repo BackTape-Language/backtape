@@ -150,3 +150,24 @@ fn a_folder_runs_what_is_in_it_and_says_what_it_could_not_read() {
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&outside).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_reported_and_the_rest_still_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("locked");
+    std::fs::write(dir.join("fine.bt"), "fn test_fine() {\n    assert(true)\n}\n").unwrap();
+    let locked = dir.join("sub");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let o = bt(&[dir.to_str().unwrap()]);
+    let listable = std::fs::read_dir(&locked).is_ok(); // true when the tests run as root
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let said = plain(&o.stdout);
+    assert!(said.contains("ok      test_fine"), "{said}");
+    if !listable {
+        assert_eq!(o.status.code(), Some(1), "{said}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("sub"), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+}
