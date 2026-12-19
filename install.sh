@@ -47,6 +47,7 @@ main() {
     mv "$tmp/bt" "$dir/bt"
     chmod +x "$dir/bt"
     echo "Installed $("$dir/bt" --version) to $dir/bt"
+    echo "For the Rust, C and C++ translators run:  bt setup toolchain"
     case ":$PATH:" in
         *":$dir:"*) ;;
         *) echo "Add it to your PATH:  export PATH=\"$dir:\$PATH\"" ;;

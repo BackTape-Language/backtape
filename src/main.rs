@@ -34,6 +34,7 @@ mod pe;
 mod polyglot;
 mod python;
 mod same;
+mod setup;
 mod sha256;
 mod testrun;
 mod unwasm;
@@ -219,6 +220,7 @@ const HELP: &str = "BackTape
   (rust!, c! and cpp! blocks in a .bt file are translated as it is built)
   bt feature add|remove NAME | list | path NAME
                              optional helpers (rust, cpp, windows-arm64), downloaded for this version and checked
+  bt setup toolchain         install the optional helpers in one go (--default, --only NAME,NAME, --list, --carry-over); asks when run by hand
   bt --version
 ";
 
@@ -850,6 +852,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         "test" => testrun::cli(rest),
         "lsp" => lsp::cli(rest),
         "feature" => feature::cli(rest),
+        "setup" => setup::cli(rest),
         "add" => package::add(rest),
         "remove" => package::remove(rest),
         "update" => package::update(rest),

@@ -13,7 +13,7 @@ pub const WINDOWS_ARM: &str = "windows-arm64";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/BackTape-Language/backtape/releases/download";
 
-fn check_name(name: &str) -> Result<(), String> {
+pub fn check_name(name: &str) -> Result<(), String> {
     if NAMES.contains(&name) { Ok(()) } else { Err(format!("there is no feature '{name}'; the features are {}", NAMES.join(", "))) }
 }
 
@@ -46,7 +46,7 @@ fn exe(name: &str) -> String {
 }
 
 fn install_hint(name: &str) -> String {
-    format!("run `bt feature add {name}` to install it")
+    format!("run `bt feature add {name}` to install it, or `bt setup toolchain` to choose several")
 }
 
 /// The feature's program for this version, if it is installed.
@@ -69,7 +69,7 @@ fn from_cargo(name: &str) -> Option<PathBuf> {
 }
 
 /// The versions other than this one that have the feature.
-fn elsewhere(name: &str) -> Vec<String> {
+pub fn elsewhere(name: &str) -> Vec<String> {
     let Ok(root) = home().map(|h| h.join("features")) else { return Vec::new() };
     let mut found: Vec<String> = std::fs::read_dir(root)
         .into_iter()
@@ -127,11 +127,28 @@ fn hex(bytes: [u8; 32]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Where this version's downloads are: the release, or `BT_RELEASE_URL` (a folder with `file://` works too).
+fn release_base() -> String {
+    let base = std::env::var("BT_RELEASE_URL").unwrap_or_else(|_| format!("{RELEASES}/v{VERSION}"));
+    base.trim_end_matches('/').to_string()
+}
+
+/// How many bytes the download of a feature is, from the release's own headers; `None` when it
+/// cannot be told (offline, or no such file).
+pub fn size(name: &str) -> Option<u64> {
+    let url = format!("{}/{}", release_base(), asset(name, Target::host()?.name()));
+    let said = Command::new("curl").args(["-fsIL", &url]).output().ok().filter(|o| o.status.success())?;
+    // After a redirect the last block of headers is the file's.
+    String::from_utf8_lossy(&said.stdout).lines().rev().find_map(|l| {
+        let (key, value) = l.split_once(':')?;
+        key.trim().eq_ignore_ascii_case("content-length").then(|| value.trim().parse().ok()).flatten()
+    })
+}
+
 pub fn add(name: &str) -> Result<(), String> {
     check_name(name)?;
     let target = Target::host().ok_or("features are built for macOS, Linux and Windows on x86-64 and arm64")?.name();
-    let base = std::env::var("BT_RELEASE_URL").unwrap_or_else(|_| format!("{RELEASES}/v{VERSION}"));
-    let base = base.trim_end_matches('/');
+    let base = release_base();
     let file = asset(name, target);
     let sums = String::from_utf8_lossy(&fetch(&format!("{base}/SHA256SUMS"))?).into_owned();
     let want = sums
