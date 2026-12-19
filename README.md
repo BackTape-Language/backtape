@@ -350,6 +350,15 @@ the order of the file, each with its line and a caret. A name whose declaration 
 blamed again where it is used. A mistake in a type declaration or a function's header, or one the
 text itself makes (an unclosed string), still stops at the first.
 
+`bt fmt` rewrites only the white space of a file: 4-space indentation by brackets, a space around
+operators and after commas, no trailing spaces, one blank line at most, one line break at the end. It
+works on the words of the file, not on the parsed program, so comments stay (a comment set apart by two
+spaces or more keeps its column when the code before it allows), the code of `rust!`, `c!` and `cpp!`
+blocks is left as written, and before it writes, the real lexer must read the old and the new text as
+the same words. It does not wrap long lines, and it leaves alone any spacing the language reads:
+`f(x)` and `f (x)`, `xs[0]`, `print! -x`, and `<` and `>`, which can also close a type. A file with a
+mistake in its words (an unclosed string) is refused and left as it was.
+
 The logical operators are `and`, `or`, `not`. Raw memory (`peek64`, `poke8`, `bytes`), unsigned
 arithmetic, `syscall!` and `extern` exist for low-level work, and are what decompiled code is made of.
 
@@ -497,6 +506,8 @@ bt build FILE [options]    compile (-O0 to -O3 sets the optimisation; see below)
     --python               a Python module of the 'export fn' functions
     --lib [--mirror]       a C library of them, with its header
 bt check FILE              report mistakes without building
+bt fmt [--check] FILE...   put files in the standard layout; --check only lists the files that would
+                           change (exit 1); `bt fmt -` reads the standard input
 bt inspect FILE            what a built file says about itself: kind, target, bt version, -O level,
                            whether its source is inside (exit 0; 2 if not a file bt can read)
 bt verify FILE [SOURCE]    rebuild FILE from its source (inside it, or SOURCE) the way its marker says,
