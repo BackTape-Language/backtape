@@ -19,16 +19,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `os` is what the steps below ask about, `runner` is the machine. Blacksmith has no Intel
-        # Mac or arm64 Windows, and its Macs cost 20 times the free minutes, so those are GitHub's.
+        # GitHub's own runners: free for a public repository. Blacksmith's free minutes ran low, and its
+        # Macs cost 20 times as many.
         include:
-          - { os: ubuntu-latest, runner: blacksmith-4vcpu-ubuntu-2404 }
-          - { os: ubuntu-24.04-arm, runner: blacksmith-4vcpu-ubuntu-2404-arm }
-          - { os: windows-latest, runner: blacksmith-4vcpu-windows-2025 }
-          - { os: macos-latest, runner: blacksmith-6vcpu-macos-latest }
-          - { os: macos-15-intel, runner: macos-15-intel }
-          - { os: windows-11-arm, runner: windows-11-arm }
-    runs-on: ${{ matrix.runner }}
+          - { os: ubuntu-latest }
+          - { os: ubuntu-24.04-arm }
+          - { os: windows-latest }
+          - { os: macos-latest }
+          - { os: macos-15-intel }
+          - { os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
