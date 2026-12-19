@@ -57,6 +57,17 @@ fn __grow(e: int, size: int) -> int {
 
 fn __alloc(size: int) -> int { __alloc_at(__depth(), size) }
 
+// A list that grew left its old block behind, and the arena keeps it until the block is rewound. A big one
+// is 16 KB-aligned inward and its whole pages are given back to the system, so a list built by pushing
+// holds about its own size and not twice that. The block is dead: only the list's header points at it.
+fn __release(at: int, size: int) {
+    if size >= 65536 {
+        from := (at + 16383) & ~16383
+        to := (at + size) & ~16383
+        if to > from { __os_release(from, to - from) }
+    }
+}
+
 fn __enter() {
     d := __depth() + 1
     if d >= 4000 { __die("too many rewind blocks inside each other") }
@@ -96,6 +107,32 @@ fn __copy1(dst: int, src: int, n: int) {
         poke8(dst + i, peek8(src + i))
         i += 1
     }
+}
+
+// Copy a list's items into its new, bigger block, then hand the old block back (see __release). The copy
+// and the giving-back are one call so that a push stays small enough to be inlined into a loop. A big copy
+// goes a megabyte at a time and gives each megabyte back as soon as it is across, so that the old block and
+// the new one are never both fully in memory.
+fn __move8(dst: int, src: int, words: int, old_size: int) {
+    done := 0
+    while words - done > 131072 {
+        __copy8(dst + done * 8, src + done * 8, 131072)
+        __release(src + done * 8, 1048576)
+        done += 131072
+    }
+    __copy8(dst + done * 8, src + done * 8, words - done)
+    __release(src, old_size)
+}
+
+fn __move1(dst: int, src: int, n: int, old_size: int) {
+    done := 0
+    while n - done > 1048576 {
+        __copy1(dst + done, src + done, 1048576)
+        __release(src + done, 1048576)
+        done += 1048576
+    }
+    __copy1(dst + done, src + done, n - done)
+    __release(src, old_size)
 }
 
 fn __record(size: int) -> int {
@@ -142,7 +179,7 @@ fn __list_bpush(list: int, value: int) {
     cap := peek64(list + 16)
     if n == cap {
         data := __alloc_at(peek64(list), cap * 2)
-        __copy1(data, peek64(list + 24), n)
+        __move1(data, peek64(list + 24), n, cap)
         poke64(list + 16, cap * 2)
         poke64(list + 24, data)
     }
@@ -226,7 +263,7 @@ fn __list_push(list: int, value: int) {
     cap := peek64(list + 16)
     if n == cap {
         data := __alloc_at(peek64(list), cap * 16)
-        __copy8(data, peek64(list + 24), n)
+        __move8(data, peek64(list + 24), n, cap * 8)
         poke64(list + 16, cap * 2)
         poke64(list + 24, data)
     }
@@ -1443,7 +1480,7 @@ fn __try_read(path: int) -> int {
     while true {
         if n == cap {
             bigger := __alloc(cap * 2)
-            __copy1(bigger, buf, n)
+            __move1(bigger, buf, n, cap)
             buf = bigger
             cap *= 2
         }
@@ -1814,6 +1851,8 @@ os "vm" {
     extern "vm" "ncpu" fn __os_ncpu() -> int
     extern "vm" "spawn" fn __os_spawn(f: int, arg: int, slot: int) -> int
     extern "vm" "join" fn __os_join(handle: int)
+    // The interpreter's memory is its own.
+    fn __os_release(at: int, n: int) {}
 }
 
 os "vm" "macos" "linux-x64" "linux-arm64" {
@@ -1887,6 +1926,8 @@ os "wasm" {
         peek32(out)
     }
     fn __os_close(fd: int) { __wasi_close(fd) }
+    // Memory that WebAssembly has grown cannot be given back.
+    fn __os_release(at: int, n: int) {}
     fn __os_alloc(n: int) -> int {
         old := __wasm_grow((n + 65535) / 65536)
         if old < 0 { return 0 }
@@ -1950,6 +1991,7 @@ os "macos" {
     extern "libSystem" "_creat" fn __c_creat(path: int, mode: int) -> int
     extern "libSystem" "_close" fn __c_close(fd: int) -> int
     extern "libSystem" "_mmap" fn __c_mmap(at: int, n: int, prot: int, flags: int, fd: int, off: int) -> int
+    extern "libSystem" "_madvise" fn __c_madvise(at: int, n: int, advice: int) -> int
     extern "libSystem" "_isatty" fn __c_isatty(fd: int) -> int
     extern "libSystem" "_sysconf" fn __c_sysconf(name: int) -> int
     extern "libSystem" "_usleep" fn __c_usleep(us: int) -> int
@@ -1982,6 +2024,8 @@ os "macos" {
         if p == -1 { return 0 }
         p
     }
+    // MADV_FREE_REUSABLE: the pages leave this process's footprint now, and are zero or old data when touched again.
+    fn __os_release(at: int, n: int) { __c_madvise(at, n, 7) }
     fn __os_isatty(fd: int) -> int { __int(__c_isatty(fd)) }
     fn __os_ncpu() -> int { __c_sysconf(58) }
     fn __os_clock() -> int { __c_nsec(8) / 1000000 }
@@ -2090,6 +2134,7 @@ os "linux-x64" {
     fn __nr_write() -> int { 1 }
     fn __nr_close() -> int { 3 }
     fn __nr_mmap() -> int { 9 }
+    fn __nr_madvise() -> int { 28 }
     fn __nr_ioctl() -> int { 16 }
     fn __nr_nanosleep() -> int { 35 }
     fn __nr_exit_group() -> int { 231 }
@@ -2104,6 +2149,7 @@ os "linux-arm64" {
     fn __nr_write() -> int { 64 }
     fn __nr_close() -> int { 57 }
     fn __nr_mmap() -> int { 222 }
+    fn __nr_madvise() -> int { 233 }
     fn __nr_ioctl() -> int { 29 }
     fn __nr_nanosleep() -> int { 101 }
     fn __nr_exit_group() -> int { 94 }
@@ -2129,6 +2175,8 @@ os "linux-x64" "linux-arm64" {
         if p < 0 and p > -4096 { return 0 }
         p
     }
+    // MADV_DONTNEED: the pages go now and read as zero if touched again.
+    fn __os_release(at: int, n: int) { syscall!(__nr_madvise(), at, n, 4) }
     fn __os_isatty(fd: int) -> int {
         termios := __global(0) + 70656 + 256
         if syscall!(__nr_ioctl(), fd, 21505, termios) == 0 { return 1 }
@@ -2215,6 +2263,7 @@ os "windows" {
     extern "kernel32" "CreateFileA" fn __w_create(path: int, access: int, share: int, security: int, disposition: int, flags: int, template: int) -> int
     extern "kernel32" "CloseHandle" fn __w_close(h: int) -> int
     extern "kernel32" "VirtualAlloc" fn __w_alloc(at: int, n: int, kind: int, protect: int) -> int
+    extern "kernel32" "DiscardVirtualMemory" fn __w_discard(at: int, n: int) -> int
     extern "kernel32" "CreateThread" fn __w_thread(security: int, stack: int, f: int, arg: int, flags: int, id: int) -> int
     extern "kernel32" "WaitForSingleObject" fn __w_wait(h: int, ms: int) -> int
     extern "kernel32" "GetSystemInfo" fn __w_info(out: int)
@@ -2250,6 +2299,8 @@ os "windows" {
     }
     fn __os_close(fd: int) { __w_close(fd) }
     fn __os_alloc(n: int) -> int { __w_alloc(0, n, 12288, 4) }
+    // The pages go from the working set now; they read as zero if touched again.
+    fn __os_release(at: int, n: int) { __w_discard(at, n) }
     fn __os_isatty(fd: int) -> int {
         mode := __global(0) + 70656 + 272
         if __w_mode(__handle(fd), mode) & 4294967295 == 0 { return 0 }

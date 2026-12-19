@@ -1,0 +1,25 @@
+// Lists that grow big inside rewind blocks, over and over. If a grown list's old block were handed back
+// wrongly, a sum below would be wrong; if memory were not given back, the program would grow without end.
+fn build(n: int) -> int {
+    xs: [int] := []
+    flags: [bool] := []
+    for i in 0..n {
+        xs.push(i)
+        flags.push(i % 3 == 0)
+    }
+    total := 0
+    for i in 0..n {
+        total += xs[i]
+        if flags[i] { total += 1 }
+    }
+    total
+}
+
+sum := 0
+for round in 0..8 {
+    part := [<
+        build(100000)
+    >]
+    sum += part
+}
+print! sum
