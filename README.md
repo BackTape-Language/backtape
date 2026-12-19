@@ -505,6 +505,25 @@ the file.
 - **Vim and Neovim:** copy the folders in [`editors/vim`](editors/vim) into `~/.vim` (Neovim:
   `~/.config/nvim`).
 
+### Mistakes while you type: `bt lsp`
+
+`bt lsp` is a language server (the Language Server Protocol, which most editors speak). The editor
+starts it and sends it the text of each open `.bt` file; it answers with every mistake `bt check`
+would find, each with its place, 150 ms after you stop typing. It also formats a file the way
+`bt fmt` does when the editor asks. It reads the file the editor holds, not the one on disk, so
+nothing has to be saved. A mistake in a file you import is shown on the first line, because the
+editor has no place for it in the other file. An import from an address (`github.com/...`) is not
+fetched while you type: the file shows a note, and `bt check` does the fetch.
+
+- **Neovim** (0.11 or newer, with the folders of `editors/vim` installed so `.bt` files get the filetype `backtape`), in `init.lua`:
+  `vim.lsp.config('bt', { cmd = { 'bt', 'lsp' }, filetypes = { 'backtape' } })` and `vim.lsp.enable('bt')`.
+- **Helix**, in `languages.toml`: `[language-server.bt]` with `command = "bt"` and `args = ["lsp"]`,
+  then `[[language]]` with `name = "bt"`, `file-types = ["bt"]` and `language-servers = ["bt"]`.
+- **Zed** and **Sublime Text** (with the LSP package): add a server whose command is `bt lsp` for `.bt` files.
+- **Visual Studio Code:** the extension does not start it yet.
+
+Not done yet: names of functions and types, hover, go to definition and completion.
+
 ## Commands
 
 ```
@@ -521,6 +540,7 @@ bt check FILE              report mistakes without building
 bt fmt [--check] FILE...   put files in the standard layout; --check only lists the files that would
                            change (exit 1); `bt fmt -` reads the standard input
 bt test [PATH...]          run the test_ functions of files or folders (--filter NAME, --list)
+bt lsp                     language server for editors: mistakes while you type, formatting (see Editors)
 bt inspect FILE            what a built file says about itself: kind, target, bt version, -O level,
                            whether its source is inside (exit 0; 2 if not a file bt can read)
 bt verify FILE [SOURCE]    rebuild FILE from its source (inside it, or SOURCE) the way its marker says,

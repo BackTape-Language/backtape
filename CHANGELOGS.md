@@ -13,6 +13,11 @@ The newest section is the notes of the next release.
   the others. *Why:* a language meant to close the holes in the others should not need another tool to
   check its own programs.
 
+- **`bt lsp`**, a language server. An editor that speaks the Language Server Protocol (Neovim, Helix, Zed,
+  Sublime Text) starts it and gets every mistake of the open file with its place, 150 ms after the last
+  keystroke, and `bt fmt` formatting on request. It checks the text in the editor, so nothing has to be
+  saved. *Why:* mistakes should show while you type, not after you run `bt check`.
+
 #### Known limits of `bt test`
 
 - A test that writes to the file path it is given as its second argument, on purpose, passes without
@@ -26,6 +31,15 @@ The newest section is the notes of the next release.
   as it goes, even for a test that passes. This path is written but has no test of its own yet.
 - `bt test --list` reads a file the way `bt check` does, so a versioned import in it is fetched and
   pinned in `bt.lock` even when the listing finds nothing.
+
+#### Known limits of `bt lsp`
+
+- The Visual Studio Code extension does not start it yet; the other editors need one line of settings
+  (see the README).
+- Only mistakes and formatting: no hover, go to definition, completion or outline.
+- A mistake in an imported file is shown on the first line of the importing file, not in the other file.
+- An import from an address is not fetched while you type; the file gets a note, and `bt check` fetches it.
+  While that note shows, the mistakes of the file itself are not shown.
 
 ## 2.0.1
 
