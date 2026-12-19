@@ -696,7 +696,7 @@ const ADD: &str = "usage: bt add NAME[@VERSION] [--features a,b] [--no-default-f
 
 /// Held while a command reads `bt.toml` and writes it back, so two `bt add` at once cannot
 /// each save a manifest without the other's crate. The OS frees it if `bt` dies.
-fn lock(project: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn lock(project: &Path) -> Result<std::fs::File, String> {
     use std::fs::TryLockError;
     let path = project.join(".bt-lock");
     // Read and write access, not append: Windows refuses to lock a file opened only for appending.
