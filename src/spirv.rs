@@ -343,10 +343,14 @@ mod tests {
     fn the_packed_words_pass_the_validator() {
         let k = Kernel::from_text("item cap:0 mul int:3 gt item item select abs", 1, false).unwrap();
         let s = shader(&k).unwrap();
-        let file = std::env::temp_dir().join(format!("bt-spirv-{}.spv", std::process::id()));
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("bt-spirv-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("k.spv");
         std::fs::write(&file, s.words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
-        let Ok(out) = std::process::Command::new("spirv-val").args(["--target-env", "vulkan1.1"]).arg(&file).output() else { return };
-        let _ = std::fs::remove_file(&file);
+        let out = std::process::Command::new("spirv-val").args(["--target-env", "vulkan1.1"]).arg(&file).output();
+        let _ = std::fs::remove_dir_all(&dir);
+        let Ok(out) = out else { return };
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 

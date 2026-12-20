@@ -7,9 +7,10 @@ use std::process::{Command, Output};
 const BT: &str = env!("CARGO_BIN_EXE_bt");
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bt-vulkan-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    // `create_dir` fails when the path already exists, so the test only ever writes into a folder it made.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("bt-vulkan-{}-{nanos}-{name}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
     dir
 }
 
