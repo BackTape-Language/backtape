@@ -164,6 +164,12 @@ Found by playing EZwrap with beginner programs:
   without brackets takes only one short value, so it read as `assert(x)` and then `> 3`. It now says that
   `assert` takes only one short value there, and to write `assert(x > 3)`, or `assert(x == 4, "message")`.
 
+- The playground (the try-it page) runs EZwrap: pick the language, and a program is run as `main.ez`. It also
+  has a Version picker: Stable is the latest release, Nightly is the newest code, so a new feature can be tried
+  without touching an installed copy. Pages builds both interpreters (Stable from its own release tag) and
+  rebuilds when a stable release is published. Stable cannot run EZwrap until a stable release has it. Still no
+  files, libraries, keyboard input or downloads there.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out

@@ -57,3 +57,37 @@ for word in split("press play then press rewind", " ") {
 print! counts
 `,
 };
+
+// The same kind of programs in EZwrap: no `!` on names, `x = 5` makes a variable, `def` for `fn`.
+export const ez = {
+  Hello: `name = "tape"
+print "hello, {name}!"
+`,
+  "Variables and loops": `total = 0
+for n in 1..11 {
+    if n % 2 == 0 { continue }
+    total = total + n
+}
+print "the odd numbers up to 10 add up to {total}"
+
+words = ["rewind", "play", "stop"]
+for w in words {
+    print "{upper(w)} has {len(w)} letters"
+}
+`,
+  "Functions and maps": `def shout(text: str) {
+    print upper(text) + "!"
+}
+
+def count_words(text: str) -> {str: int} {
+    counts: {str: int} = {}
+    for w in split(text, " ") {
+        counts[w] = get(counts, w, 0) + 1
+    }
+    counts
+}
+
+shout("press play")
+print count_words("press play then press rewind")
+`,
+};

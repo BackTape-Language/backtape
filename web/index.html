@@ -32,6 +32,8 @@
 <div class="bar">
   <button id="run">Run</button>
   <button id="stop" disabled>Stop</button>
+  <label>Language <select id="language"><option value="bt">BackTape</option><option value="ez">EZwrap</option></select></label>
+  <label>Version <select id="channel"><option value="nightly">Nightly</option><option value="stable">Stable</option></select></label>
   <label>Example <select id="example"></select></label>
   <span id="status" role="status"></span>
 </div>
@@ -40,6 +42,9 @@
   <pre id="out" aria-label="Output"></pre>
 </main>
 <p>This page interprets your program in the browser; nothing is sent anywhere. Compiled programs run
-much faster and use all cores. There are no files or keyboard input here.</p>
+much faster and use all cores. There are no files, libraries or keyboard input here, and nothing to download.
+<strong>Stable</strong> is the latest release; <strong>Nightly</strong> is the newest code, which may break:
+use it to try what is coming without touching your own copy. <strong>EZwrap</strong> is the easier spelling
+(no <code>!</code> on names, <code>x = 5</code> makes a variable, <code>def</code>): see the README. <span id="version"></span></p>
 <script type="module" src="app.js"></script>
 </html>
