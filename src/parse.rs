@@ -1101,6 +1101,10 @@ impl Parser {
                             }
                         } else {
                             args.push(self.postfix()?);
+                            // `assert x > 3` would be `assert(x)` and then `> 3`: say so, not "does not work with (int)".
+                            if word == "assert" && matches!(self.peek(), Tok::Punct("==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | ",")) {
+                                return Err(Error::new(line, col, "'assert' takes only one short value after it".to_string()).len(6).help("put the whole test in brackets: assert(x > 3), assert(x == 4, \"message\")"));
+                            }
                         }
                         return at(ExprKind::Call(self.full(word), args));
                     }

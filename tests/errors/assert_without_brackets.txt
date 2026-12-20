@@ -1,0 +1,4 @@
+assert_without_brackets.bt:2:1: error: 'assert' takes only one short value after it
+  assert x > 3
+  ^^^^^^
+  help: put the whole test in brackets: assert(x > 3), assert(x == 4, "message")

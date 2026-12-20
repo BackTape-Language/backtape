@@ -162,6 +162,9 @@ Found by playing EZwrap with beginner programs:
 
 - `bt fmt` formats `.ez` files, and a folder means its `.ez` files too. Before it writes, it turns the old and
   the new text into plain BackTape and checks they have the same words, as it does for `.bt` files.
+- `assert x > 3` (and `assert add(1, 2) == 3`) said "'assert' does not work with (int)", because a call written
+  without brackets takes only one short value, so it read as `assert(x)` and then `> 3`. It now says that
+  `assert` takes only one short value there, and to write `assert(x > 3)`, or `assert(x == 4, "message")`.
 
 ## 2.0.1
 
