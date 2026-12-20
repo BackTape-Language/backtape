@@ -1,9 +1,12 @@
 name: Pages
-# The try-in-browser page: the interpreter built to WebAssembly.
+# The try-in-browser page: the interpreter built to WebAssembly, twice: the newest code (Nightly) and the
+# latest stable release (Stable), so a visitor can pick either.
 on:
   push:
     branches: [main]
     paths: ["web/**", "src/**", "Cargo.toml", ".github/workflows/pages.yml"]
+  release:
+    types: [published] # a new stable release changes what Stable means
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
+    if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -21,6 +25,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add wasm32-wasip1 && web/build.sh
+      # Stable is built from its own tag, with that tag's own build script, outside this checkout.
+      - name: Build the latest stable release too
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=$(gh release list --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')
+          git fetch --depth=1 origin tag "$tag"
+          git worktree add "$RUNNER_TEMP/stable" "$tag"
+          (cd "$RUNNER_TEMP/stable" && web/build.sh)
+          mkdir -p target/site/stable
+          cp "$RUNNER_TEMP/stable/target/site/bt.wasm" target/site/stable/
+          ezwrap=false
+          [ -f "$RUNNER_TEMP/stable/src/ezwrap.rs" ] && ezwrap=true
+          printf '{"stable":{"label":"%s","ezwrap":%s},"nightly":{"label":"%s","ezwrap":true}}\n' "$tag" "$ezwrap" "$(git rev-parse --short HEAD)" > target/site/versions.json
+          cat target/site/versions.json
       - run: node tests/web.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
