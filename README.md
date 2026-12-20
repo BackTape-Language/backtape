@@ -604,6 +604,8 @@ bt new NAME                make the folder NAME with main.bt (it has a test_ fun
                            never writes into a folder that exists
 bt completions SHELL       print the tab-completion script for zsh, bash or fish
 bt clean                   remove the inline-translation cache and temporary folders over an hour old
+bt tryout FILE             run a program that can read and print and change nothing; --beta or --nightly runs it
+                           with that channel's bt (bt setup tryout beta|nightly installs it; list, remove)
 ```
 
 ## Decompiling, honestly

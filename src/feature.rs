@@ -101,18 +101,21 @@ pub fn path(name: &str) -> Result<PathBuf, String> {
 
 /// Runs the feature with arguments and waits for it. The translators call this from `bt translate`.
 pub fn run(name: &str, args: &[String]) -> Result<Output, String> {
+    if crate::tryout::is_on() {
+        return Err("a tryout cannot run foreign code".into());
+    }
     let program = path(name)?;
     Command::new(&program).args(args).output().map_err(|e| format!("cannot run {}: {e}", program.display()))
 }
 
-fn spawn(mut command: Command, program: &str, why: &str) -> Result<Output, String> {
+pub(crate) fn spawn(mut command: Command, program: &str, why: &str) -> Result<Output, String> {
     command.output().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("{program} is needed to {why}, and it is not on PATH"),
         _ => format!("cannot run {program}: {e}"),
     })
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let mut c = Command::new("curl");
     c.args(["-fsSL", url]);
     let o = spawn(c, "curl", "download features")?;
@@ -123,7 +126,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     Ok(o.stdout)
 }
 
-fn hex(bytes: [u8; 32]) -> String {
+pub(crate) fn hex(bytes: [u8; 32]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
