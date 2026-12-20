@@ -155,6 +155,11 @@ Found by playing EZwrap with beginner programs:
   for a moment the text of a private file (mode 600) could be read by others. The new file now has the old
   mode from the start.
 
+- In an `.ez` file, `for line in lines("notes.txt") { ... }` reads the file: it is rewritten to open it with
+  `with` and loop with `lines!`, on the same lines, so a missing file stops at the line of the loop.
+  `lines("notes.txt")` used to be the lines of the text "notes.txt", which nobody wants. `lines(text)` of a
+  variable, and `lines` anywhere but a one-line `for ... in lines("...") {`, are still the lines of a text.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out

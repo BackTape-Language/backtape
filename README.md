@@ -394,9 +394,10 @@ The three rules of this first version:
 1. **No `!` on names.** I/O names (`print`, `show`, `read`, `write`, `open`, `create`, `append`, `chunks`, `input`,
    `eof`, `args`, `exit`, `clock`, `sleep`, `random`) get one, and so does every function that calls one,
    directly or through other functions, and a function of an imported file that has a `!` there
-   (`tally.say(...)`). `lines(f)` of a file opened by `with` gets its `!` too; `lines(text)` is pure and
-   stays as it is, so read a file with `with f = open "notes.txt" { for line in lines(f) { ... } }`, since
-   `lines("notes.txt")` is the lines of that text. A name you make yourself (`read := 5`, a field, your own `fn read`) is left alone.
+   (`tally.say(...)`). `lines(f)` of a file opened by `with` gets its `!` too, and
+   `for line in lines("notes.txt") { ... }` reads that file (a plain quoted path, in a `for` on one line:
+   it becomes `with ez_file_1 := open!("notes.txt") { for line in lines!(ez_file_1) { ... } }`). Anywhere
+   else `lines(text)` is pure and stays as it is, so `lines(path)` with a variable is the lines of that text. A name you make yourself (`read := 5`, a field, your own `fn read`) is left alone.
 2. **`x = 5` makes `x` when `x` is new, and changes it when it exists.** This follows BackTape's blocks, not
    Python's: a name made inside `{ }` or `[< >]` is gone after it, a function does not see the names
    outside it, and `a, b = 1, 2` and `xs: [int] = []` work too.

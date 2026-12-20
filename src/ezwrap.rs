@@ -25,7 +25,7 @@ struct Edit {
     line: u32,
     col: u32,
     old: u32,
-    text: &'static str,
+    text: String,
 }
 
 /// A token, and whether it came from inside a `"{...}"` of a string.
@@ -92,7 +92,10 @@ fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
             _ => None,
         })
         .collect();
-    let at = |t: &Token, chars: usize, old: u32, text: &'static str| Edit { line: t.line, col: t.col + chars as u32, old, text };
+    let at = |t: &Token, chars: usize, old: u32, text: &str| Edit { line: t.line, col: t.col + chars as u32, old, text: text.to_string() };
+    let source: Vec<&str> = text.split('\n').collect();
+    // How many files `for x in lines("path")` has been rewritten to open, for the names of their handles.
+    let mut opened = 0;
     let mut edits = Vec::new();
     // The names made so far, one set for each block. A function sees only its own sets, from `floor` on.
     let mut scopes: Vec<HashSet<&str>> = vec![HashSet::new()];
@@ -149,6 +152,16 @@ fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
                     scopes.push(HashSet::new());
                     floor = scopes.len() - 1;
                 }
+                // `for x in lines("path") { ... }` reads the file: `with f := open!("path") { for x in lines!(f) { ... } }`,
+                // all on the lines it was written on.
+                if let Some((open, close)) = reads_a_file(&items, i) {
+                    opened += 1;
+                    let (name, quoted) = (format!("ez_file_{opened}"), &items[i + 2].0);
+                    let path: String = source[quoted.line as usize - 1].chars().skip(quoted.col as usize - 1).take((items[i + 3].0.col - quoted.col) as usize).collect();
+                    edits.push(Edit { line: items[open].0.line, col: items[open].0.col, old: 0, text: format!("with {name} := open!({path}) {{ ") });
+                    edits.push(at(t, 0, items[i + 3].0.col + 1 - t.col, &format!("lines!({name})")));
+                    edits.push(at(&items[close].0, 1, 0, " }"));
+                }
                 let named_here = !matches!(next, Some(Tok::Punct(":" | ":=")));
                 let of_a_handle = word == "lines"
                     && !after_dot
@@ -182,6 +195,42 @@ fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
         return None;
     }
     Some((apply(text, &edits), edits))
+}
+
+/// `lines` at `i` in `for x in lines("path") {`, with the path written out as one plain string and the loop on
+/// one line: where its `for` is, and its closing `}`.
+fn reads_a_file(items: &[Item], i: usize) -> Option<(usize, usize)> {
+    let tok = |k: usize| items.get(k).map(|x| &x.0);
+    let (word, quoted, shut) = (tok(i)?, tok(i + 2)?, tok(i + 3)?);
+    let plain = matches!(&quoted.tok, Tok::Str(parts) if matches!(parts.as_slice(), [Part::Lit(_)]));
+    let not_a_field = !matches!(tok(i.checked_sub(2)?).map(|t| &t.tok), Some(Tok::Punct(".")));
+    if !matches!(&word.tok, Tok::Ident(w) if w == "lines")
+        || !matches!(&tok(i.checked_sub(1)?)?.tok, Tok::Ident(k) if k == "in")
+        || !is(items.get(i + 1), "(")
+        || !plain
+        || !is(items.get(i + 3), ")")
+        || !is(items.get(i + 4), "{")
+        || !not_a_field
+        || quoted.line != word.line
+        || shut.line != word.line
+    {
+        return None;
+    }
+    let open = (0..i).rev().take_while(|&k| items[k].0.line == word.line && !matches!(items[k].0.tok, Tok::Punct("{" | "}"))).find(|&k| matches!(&items[k].0.tok, Tok::Ident(f) if f == "for"))?;
+    let mut depth = 0;
+    for (k, (t, inner)) in items.iter().enumerate().skip(i + 4) {
+        match t.tok {
+            Tok::Punct("{") if !inner => depth += 1,
+            Tok::Punct("}") if !inner => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((open, k));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A message about plain BackTape, said in EZwrap's spelling: no `!` after a name, `=` where `:=` makes one.
