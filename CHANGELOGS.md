@@ -151,6 +151,9 @@ Found by playing EZwrap with beginner programs:
   "'print!' cannot show a file" at the call, and to use `write!(file, text)`.
 - A test of the temporary-folder sweep could fail once in a while on a busy machine, because a lock is let go
   only when every copy of its file handle is closed. The test now sweeps again, as the next run of `bt` would.
+- `bt fmt` wrote the new text into a file with the default mode and gave it the old file's mode afterwards, so
+  for a moment the text of a private file (mode 600) could be read by others. The new file now has the old
+  mode from the start.
 
 ## 2.0.1
 
