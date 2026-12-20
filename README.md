@@ -594,7 +594,8 @@ bt same A B                compare two programs, sources or built files, after b
                            normal form: exit 0 identical, 1 cannot tell, 2 an error
 bt decompile PROGRAM       turn an executable, .btb or bt library into BackTape (-o NAME.bt);
                            a translation goes to NAME.bt instead of the screen
-bt shader FILE             print the WGSL for each 'gpu each' loop, or why it stays on the CPU
+bt shader [--spirv] FILE   print the WGSL for each 'gpu each' loop, or why it stays on the CPU; --spirv prints
+                           the Vulkan SPIR-V listing instead
 bt add NAME[@VERSION]      add a crates.io crate, translated (also: bt remove NAME, bt update)
 bt translate PATH...       Rust, C or C++ into BackTape (-o DIR; -I, -D for C; --exe)
 bt feature add NAME        install rust, cpp or windows-arm64 (also: remove, list, path)

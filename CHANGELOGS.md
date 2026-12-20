@@ -2,6 +2,18 @@
 
 The newest section is the notes of the next release.
 
+## 2.2.0 (not released yet)
+
+### Added
+
+- **The first half of the Vulkan backend** (the helper that runs it on a GPU is not built yet). A `gpu each`
+  body is now also written as a *kernel*, a postfix list of operations (`src/kernel.rs`), from the same checked
+  expression as the Metal and WGSL text, so the three agree on what is allowed. `src/spirv.rs` turns a kernel
+  into a SPIR-V compute shader for Vulkan 1.1 with 64-bit integers, as words and as a listing.
+  `bt shader --spirv FILE` prints that listing for every `gpu each` loop, or why the loop stays on the CPU.
+  The tests assemble and validate every kind of kernel with `spirv-as` and `spirv-val` when SPIRV-Tools is
+  installed. Nothing has run on a GPU yet: that needs the helper and a Vulkan driver (lavapipe on CI).
+
 ## 2.1.0 (not released yet)
 
 ### Added

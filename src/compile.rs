@@ -518,8 +518,16 @@ fn for_each_in_expr(e: &mut Expr, f: &mut Visit) -> Result<(), Error> {
     Ok(())
 }
 
-/// WGSL for every `gpu each` in the program: line number and shader, or why it is CPU only.
-pub fn shaders(source: &str) -> Result<Vec<(u32, Result<String, String>)>, Error> {
+/// What `shaders` writes for each loop.
+#[derive(Clone, Copy, PartialEq)]
+pub enum ShaderKind {
+    Wgsl,
+    /// A listing of the SPIR-V a Vulkan helper would run.
+    Spirv,
+}
+
+/// WGSL (or a SPIR-V listing) for every `gpu each` in the program: line number and shader, or why it is CPU only.
+pub fn shaders(source: &str, kind: ShaderKind) -> Result<Vec<(u32, Result<String, String>)>, Error> {
     let (mut prog, _) = front(source, Target::Vm)?;
     prog.funcs.retain(|f| !f.prelude);
     let mut out = Vec::new();
@@ -544,8 +552,11 @@ pub fn shaders(source: &str) -> Result<Vec<(u32, Result<String, String>)>, Error
                 },
                 Iter::Range(..) => Some(Ty::Int),
             };
+            let from_list = matches!(source, Iter::List(_));
             let code = if filter.is_some() {
                 Err("it has a 'where' filter, and filters are not done on the GPU".to_string())
+            } else if kind == ShaderKind::Spirv {
+                crate::msl::kernel_ops(body, &name, elem.as_ref(), from_list, &captured).and_then(|k| crate::spirv::shader(&k)).map(|s| s.listing)
             } else {
                 crate::msl::wgsl(body, &name, elem.as_ref(), &captured)
             };

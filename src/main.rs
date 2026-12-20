@@ -20,6 +20,9 @@ mod ir;
 #[path = "../features/common/json.rs"]
 mod json;
 mod lex;
+// The Vulkan helper, built next, reads the kernel and the words; until then only `bt shader --spirv` and the tests do.
+#[allow(dead_code)]
+mod kernel;
 mod lift;
 mod lower;
 mod lsp;
@@ -38,6 +41,8 @@ mod python;
 mod same;
 mod setup;
 mod sha256;
+#[allow(dead_code)]
+mod spirv;
 mod testrun;
 mod unwasm;
 mod verify;
@@ -235,7 +240,7 @@ const HELP: &str = "BackTape
   bt inspect FILE            say what a built file is: kind, target, version, -O level, mirrored or stripped
   bt verify FILE [SOURCE]    rebuild FILE from its source (or SOURCE) and say whether it is exactly what that builds
   bt same A B                say whether two programs are the same after normalising; never says they behave differently
-  bt shader FILE             print the WGSL for each 'gpu each' loop
+  bt shader [--spirv] FILE   print the WGSL (or, with --spirv, the Vulkan SPIR-V listing) for each 'gpu each' loop
   bt add NAME[@VERSION]      translate a crates.io crate and what it uses into bt_modules/, for import \"NAME\"
       --features a,b  --no-default-features  --path DIR
   bt remove NAME, bt update [NAME]
@@ -683,9 +688,9 @@ fn build(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-fn shader(path: &str) -> Result<i32, String> {
+fn shader(path: &str, kind: compile::ShaderKind) -> Result<i32, String> {
     let source = read_source(Path::new(path))?;
-    let shaders = compile::shaders(&source).map_err(|e| e.show(path, &source))?;
+    let shaders = compile::shaders(&source, kind).map_err(|e| e.show(path, &source))?;
     if shaders.is_empty() {
         return Err(format!("{path} has no 'gpu each' loops"));
     }
@@ -899,7 +904,11 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         "remove" => package::remove(rest),
         "update" => package::update(rest),
         "translate" => package::translate(rest),
-        "shader" => shader(rest.first().ok_or("usage: bt shader FILE")?),
+        "shader" => match rest {
+            [flag, file] if flag == "--spirv" => shader(file, compile::ShaderKind::Spirv),
+            [file] if !file.starts_with('-') => shader(file, compile::ShaderKind::Wgsl),
+            _ => Err("usage: bt shader [--spirv] FILE".into()),
+        },
         "help" | "--help" | "-h" => {
             print!("{HELP}");
             Ok(0)
