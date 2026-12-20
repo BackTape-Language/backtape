@@ -18,7 +18,8 @@ The newest section is the notes of the next release.
   installed. A request on its standard input carries the kernel and the numbers; the reply carries the results,
   or a status that says to use the CPU. It needs a GPU with 64-bit integers (`shaderInt64`). The tests run
   every kind of kernel on the GPU and by a plain evaluator and compare the numbers; on Linux CI that is lavapipe,
-  Mesa's software driver.
+  Mesa's software driver. On Linux the release builds this one program against glibc, because a static musl
+  program cannot load the system's Vulkan library.
 - **`gpu each` runs on Vulkan in compiled Linux programs.** A loop of 65536 items or more starts
   `bt-feature-vulkan` (from `~/.bt`, or `BT_HOME`, or the path in `BT_VULKAN_HELPER`) over two pipes. Without the
   program, without a driver with 64-bit integers, or on any error, the loop runs on the CPU and gives the same
