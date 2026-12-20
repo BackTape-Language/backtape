@@ -164,6 +164,10 @@ Found by playing EZwrap with beginner programs:
   without brackets takes only one short value, so it read as `assert(x)` and then `> 3`. It now says that
   `assert` takes only one short value there, and to write `assert(x > 3)`, or `assert(x == 4, "message")`.
 
+- A bare enum value where the enum's name is needed (`Red => Green` instead of `Red => Light.Green`) said
+  "'Green' does not exist" and "make it first with 'Green := ...'", which sends a beginner the wrong way. The
+  help now says `'Green' is a value of 'Light': write Light.Green`.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out

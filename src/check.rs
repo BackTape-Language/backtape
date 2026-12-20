@@ -1438,7 +1438,11 @@ impl Checker<'_> {
                     None if self.poisoned.contains(name) => return Err(Error::new(0, 0, String::new())),
                     None => {
                         let names = self.scopes.iter().flat_map(Scope::iter).map(|v| v.name.as_str()).chain(self.sigs.keys().map(String::as_str));
-                        let help = if self.top_names.contains(name) {
+                        // A bare `Green` where `Light.Green` is needed: say where it lives, not "make it first".
+                        let variant_of = self.types.records.iter().find(|r| !r.name.ends_with('?') && r.variants.iter().any(|(v, _)| v == name)).map(|r| if r.base.is_empty() { r.name.clone() } else { r.base.clone() });
+                        let help = if let Some(owner) = variant_of {
+                            format!("'{name}' is a value of '{owner}': write {owner}.{name}")
+                        } else if self.top_names.contains(name) {
                             "a function cannot see a variable made outside it: pass it in as a parameter, or make it a constant with '$'".to_string()
                         } else {
                             closest(name, names).map_or_else(|| format!("make it first with '{name} := ...'"), |n| format!("did you mean '{n}'?"))
