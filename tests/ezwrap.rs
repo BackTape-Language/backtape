@@ -133,6 +133,35 @@ fn bt_fmt_formats_ez_files() {
     assert_eq!(bt(&[Path::new("fmt"), Path::new("--check"), &file]).status.code(), Some(0));
 }
 
+/// An `.ez` file can import another `.ez` file (and a `.bt` one): the module's I/O functions get their `!` at
+/// the call, two modules that import each other stop, and a mistake inside a module names the `.ez` file.
+#[test]
+fn an_ez_file_can_import_an_ez_module() {
+    let dir = scratch("ezmodules");
+    std::fs::write(dir.join("geom.ez"), "def double(n: int) -> int { n * 2 }\n").unwrap();
+    std::fs::write(dir.join("speak.ez"), "import \"geom\"\ndef say(s: str) { print \"{s} {geom.double(2)}\" }\n").unwrap();
+    std::fs::write(dir.join("shapes.bt"), "fn area(w: int, h: int) -> int { w * h }\n").unwrap();
+    let main = dir.join("main.ez");
+    std::fs::write(&main, "import \"speak\"\nimport \"geom\"\nimport \"shapes\"\nspeak.say(\"hi\")\nprint geom.double(21), shapes.area(2, 3)\n").unwrap();
+    assert_eq!(stdout(&bt(&[Path::new("run"), &main])), "hi 4\n42 6\n");
+    // The plain BackTape of main calls the module's function with its `!`.
+    assert!(stdout(&bt(&[Path::new("ezwrap"), &main])).contains("speak.say!(\"hi\")"));
+
+    std::fs::write(dir.join("a.ez"), "import \"b\"\ndef one() -> int { 1 }\n").unwrap();
+    std::fs::write(dir.join("b.ez"), "import \"a\"\ndef two() -> int { 2 }\n").unwrap();
+    let cycle = dir.join("cycle.ez");
+    std::fs::write(&cycle, "import \"a\"\nprint a.one()\n").unwrap();
+    assert_eq!(stdout(&bt(&[Path::new("run"), &cycle])), "1\n");
+
+    std::fs::write(dir.join("bad.ez"), "def f(n: int) -> int {\n    n + \"x\"\n}\n").unwrap();
+    let broken = dir.join("broken.ez");
+    std::fs::write(&broken, "import \"bad\"\nprint bad.f(1)\n").unwrap();
+    let o = bt(&[Path::new("run"), &broken]);
+    assert!(!o.status.success());
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(said.contains("bad.ez:2:"), "{said}");
+}
+
 /// The example in `examples/` builds and runs.
 #[test]
 fn the_example_runs() {
@@ -150,17 +179,6 @@ fn a_new_variable_named_like_io_stays_and_a_declared_bang_covers_bare_calls() {
     let plain = stdout(&bt(&[Path::new("ezwrap"), &file]));
     assert_eq!(plain, "read := 5\nprint! read\nfn emit!() { print! \"hello\" }\nfn again!() { emit!() }\nagain!()\n");
     assert_eq!(stdout(&bt(&[Path::new("run"), &file])), "5\nhello\n");
-}
-
-/// An import of a name that only exists as `.ez` says what to do, not just that `.bt` is missing.
-#[test]
-fn importing_an_ez_file_says_how_to_make_it_plain_backtape() {
-    let dir = scratch("import");
-    std::fs::write(dir.join("lib.ez"), "def say(x) { print x }\n").unwrap();
-    std::fs::write(dir.join("main.ez"), "import \"lib\"\nlib.say(\"hi\")\n").unwrap();
-    let o = Command::new(BT).current_dir(&dir).args(["run", "main.ez"]).output().unwrap();
-    let said = String::from_utf8_lossy(&o.stderr).replace('\\', "/");
-    assert!(!o.status.success() && said.contains("lib.ez") && said.contains("bt ezwrap lib.ez -o lib.bt"), "{said}");
 }
 
 /// Errors in an `.ez` file talk the way the file does: no `!` on names, `=` and not `:=`, and a name made

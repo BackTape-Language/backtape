@@ -84,9 +84,17 @@ pub fn plain(text: &str, folder: &Path) -> Option<String> {
 }
 
 fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
+    translate_at(text, folder, 0)
+}
+
+/// How many `.ez` modules may import `.ez` modules: a module that imports itself, or two that import each
+/// other, must not be followed for ever.
+const DEPTH: u32 = 8;
+
+fn translate_at(text: &str, folder: &Path, depth: u32) -> Option<(String, Vec<Edit>)> {
     let items = flatten(text)?;
     let funcs = functions(&items);
-    let modular = imported_effects(&items, folder);
+    let modular = imported_effects(&items, folder, depth);
     let bang = effect_names(&items, &funcs, &modular);
     // The names `with` opens as files: `lines(f)` of one is the file's lines, `lines!(f)`, not the lines of a text.
     let handles: HashSet<&str> = items
@@ -354,11 +362,22 @@ fn in_module(items: &[Item], k: usize, modular: &HashSet<(String, String)>) -> b
 
 /// The functions with a `!` in the files this file imports from its own folder, as (module, name without
 /// the `!`). An address import is not fetched here, so its functions keep the `!` the program gives them.
-fn imported_effects(items: &[Item], folder: &Path) -> HashSet<(String, String)> {
+fn imported_effects(items: &[Item], folder: &Path, depth: u32) -> HashSet<(String, String)> {
     let tokens: Vec<Token> = items.iter().map(|i| i.0.clone()).collect();
     let mut out = HashSet::new();
     for (_, spec) in modules::imports(&tokens).into_iter().filter(|(_, s)| !s.starts_with(git::HOST)) {
-        let Ok(text) = std::fs::read_to_string(folder.join(format!("{spec}.bt"))) else { continue };
+        let bt = folder.join(format!("{spec}.bt"));
+        // A module written in EZwrap is read as the BackTape it becomes, which is where its `!` are.
+        let text = match std::fs::read_to_string(&bt) {
+            Ok(text) => text,
+            Err(_) if depth < DEPTH => {
+                let ez = bt.with_extension("ez");
+                let Ok(text) = std::fs::read_to_string(&ez) else { continue };
+                let Some((plain, _)) = translate_at(&text, ez.parent().unwrap_or(Path::new("")), depth + 1) else { continue };
+                plain
+            }
+            Err(_) => continue,
+        };
         let Ok(inside) = lex::lex(&text, 1, 1) else { continue };
         for w in inside.windows(2) {
             if let (Tok::Ident(k), Tok::Ident(n)) = (&w[0].tok, &w[1].tok)

@@ -154,7 +154,13 @@ impl Error {
     /// The file a line of `source` came from (an imported module has its own) and its line there.
     fn place(path: &str, source: &str, line: u32) -> (String, u32) {
         match modules::locate(source, line) {
-            (Some(spec), line) => (Path::new(path).with_file_name("").join(format!("{spec}.bt")).display().to_string(), line),
+            (Some(spec), line) => {
+                let bt = Path::new(path).with_file_name("").join(format!("{spec}.bt"));
+                // A module that was written in EZwrap is named as its own file.
+                let ez = bt.with_extension("ez");
+                let file = if !bt.is_file() && ez.is_file() { ez } else { bt };
+                (file.display().to_string(), line)
+            }
             (None, line) => (path.to_string(), line),
         }
     }

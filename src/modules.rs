@@ -190,29 +190,35 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
                 None => root.join(format!("{spec}.bt")),
             };
             if let Some(other) = seen.get(&name) {
-                if other.as_ref().and_then(|o| std::fs::canonicalize(o).ok()) != std::fs::canonicalize(&file).ok() {
+                // A module found as .ez the first time is the same file when it is named again.
+                let here = std::fs::canonicalize(&file).ok().or_else(|| std::fs::canonicalize(file.with_extension("ez")).ok());
+                if other.as_ref().and_then(|o| std::fs::canonicalize(o).ok()) != here {
                     return fail(format!("two different modules are called '{name}'"));
                 }
                 continue;
             }
-            let module = match std::fs::read_to_string(&file) {
-                Ok(mut module) => {
+            // A module written in EZwrap is used as the BackTape it becomes, when there is no .bt beside it.
+            let mut file = file;
+            let read = match std::fs::read_to_string(&file) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && fence.is_none() && file.with_extension("ez").is_file() => {
+                    file = file.with_extension("ez");
+                    std::fs::read_to_string(&file).map(|text| match crate::ezwrap::plain(&text, file.parent().unwrap_or(Path::new(""))) {
+                        Some(done) => Ok(done),
+                        None => Err(format!("{}: the brackets do not balance", file.display())),
+                    })
+                }
+                other => other.map(Ok),
+            };
+            let module = match read {
+                Ok(Ok(mut module)) => {
                     strip_mark(&mut module);
                     module
                 }
+                Ok(Err(why)) => return fail(why),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     // A module from a repository has no folder of the user's to point at.
                     return fail(if fence.is_some() {
                         format!("cannot find the module '{spec}': that repository has no file {name}.bt there")
-                    } else if file.with_extension("ez").is_file() {
-                        let ez = file.with_extension("ez");
-                        format!(
-                            "cannot find the module '{spec}': there is {} but no {}\n  help: an EZwrap file cannot be imported yet; run 'bt ezwrap {} -o {}'",
-                            ez.display(),
-                            file.display(),
-                            ez.display(),
-                            file.display()
-                        )
                     } else {
                         format!("cannot find the module '{spec}': there is no file {}\n  help: put {spec}.bt beside this file, or add it with 'bt add'", file.display())
                     });

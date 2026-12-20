@@ -172,6 +172,11 @@ Found by playing EZwrap with beginner programs:
   rebuilds when a stable release is published. Stable cannot run EZwrap until a stable release has it. Still no
   files, libraries, keyboard input or downloads there.
 
+- An `.ez` file can import another `.ez` file: `import "geom"` finds `geom.bt`, or `geom.ez` when there is no
+  `.bt`. The module's functions that read or print get their `!` where they are called, and a mistake inside it
+  names the `.ez` file. This was refused with "an EZwrap file cannot be imported yet". Found by writing a
+  program in several files. Two modules that import each other stop after eight levels of looking.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out
