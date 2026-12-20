@@ -25,7 +25,7 @@ fn name16(out: &mut Vec<u8>, name: &str) {
 }
 
 fn pad(out: &mut Vec<u8>, to: usize) {
-    while out.len() % to != 0 {
+    while !out.len().is_multiple_of(to) {
         out.push(0);
     }
 }

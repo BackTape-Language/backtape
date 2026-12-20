@@ -127,7 +127,7 @@ fn exports(functions: &[(String, u32)], file: &str, rva: u32) -> Vec<u8> {
         at += f.0.len() as u32 + 1;
     }
     (0..n).for_each(|i| put16(&mut out, i as u16));
-    if n % 2 != 0 {
+    if !n.is_multiple_of(2) {
         put16(&mut out, 0);
     }
     for f in &functions {

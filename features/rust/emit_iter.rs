@@ -123,7 +123,7 @@ impl<'e, 'p> F<'e, 'p> {
         });
         self.line(format!("{head} {body}"));
         if let Some(s) = stop
-            && self.loops.len() > 0
+            && !self.loops.is_empty()
         {
             let _ = s;
         }

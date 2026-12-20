@@ -34,8 +34,10 @@ pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Resul
         let toks = lex(section.text, section.line, 1)?;
         ours(&toks)?;
         prog.inlined.extend(inline::origins(section.text).map(|(at, line)| (section.line + at - 1, line)));
-        let mut names = Names::default();
-        names.imports = modules::imports(&toks).iter().map(|i| modules::name_of(&i.1).to_string()).collect();
+        let mut names = Names {
+            imports: modules::imports(&toks).iter().map(|i| modules::name_of(&i.1).to_string()).collect(),
+            ..Names::default()
+        };
         if let Some(spec) = section.spec {
             names.module = modules::name_of(spec).to_string();
             names.own = toks

@@ -627,7 +627,7 @@ impl<'a> Lowerer<'a> {
         let off = match self.strings.get(s) {
             Some(off) => *off,
             None => {
-                while self.module.data.len() % 8 != 0 {
+                while !self.module.data.len().is_multiple_of(8) {
                     self.module.data.push(0);
                 }
                 let off = self.module.data.len() as u32;
