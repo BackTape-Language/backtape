@@ -1,4 +1,4 @@
-// Runs `bt run main.bt` from the WebAssembly build of bt. The only file it can see is the
+// Runs `bt run main.bt` (or `main.ez`) from the WebAssembly build of bt. The only file it can see is the
 // program itself, so this is all of WASI that it needs.
 
 class Exit {
@@ -7,15 +7,15 @@ class Exit {
 
 const NOENT = 44, BADF = 8, FILE_FD = 4;
 
-/** `write(text)` gets the output as it appears. Returns the exit code. */
-export function run(module, source, write) {
+/** `write(text)` gets the output as it appears. `name` is `main.bt`, or `main.ez` for EZwrap. Returns the exit code. */
+export function run(module, source, write, name = "main.bt") {
   const file = new TextEncoder().encode(source);
-  const args = ["bt", "run", "main.bt"].map((a) => new TextEncoder().encode(a + "\0"));
+  const args = ["bt", "run", name].map((a) => new TextEncoder().encode(a + "\0"));
   const decoder = new TextDecoder();
   let memory, position = 0;
   const view = () => new DataView(memory.buffer);
   const bytes = (at, length) => new Uint8Array(memory.buffer, at, length);
-  const isProgram = (at, length) => decoder.decode(bytes(at, length).slice()) === "main.bt";
+  const isProgram = (at, length) => decoder.decode(bytes(at, length).slice()) === name;
   const each = (iovs, count, f) => {
     let total = 0;
     for (let i = 0; i < count; i++) {

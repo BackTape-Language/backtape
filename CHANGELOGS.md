@@ -13,7 +13,7 @@ The newest section is the notes of the next release.
   `def` for `fn`. No line is added or removed, so a mistake is shown at the line and column of your `.ez`
   text, and a file that is already plain BackTape comes out unchanged. *Why:* forgetting the `!` was the
   commonest first mistake, and `:=` against `=` the next. *Known limits:* imports must be `.bt` files in
-  your own folder, `bt fmt` refuses `.ez` for now, and `lines!` keeps its `!` (`lines(text)` is pure).
+  your own folder, and `lines!` keeps its `!` (`lines(text)` is pure).
 
 - **`bt test`** runs the `test_` functions of files and folders (`bt test [PATH...]`, `--filter NAME`,
   `--list`). A test is a plain function named `test_...` that takes nothing and returns nothing, and it
@@ -160,6 +160,8 @@ Found by playing EZwrap with beginner programs:
   `lines("notes.txt")` used to be the lines of the text "notes.txt", which nobody wants. `lines(text)` of a
   variable, and `lines` anywhere but a one-line `for ... in lines("...") {`, are still the lines of a text.
 
+- `bt fmt` formats `.ez` files, and a folder means its `.ez` files too. Before it writes, it turns the old and
+  the new text into plain BackTape and checks they have the same words, as it does for `.bt` files.
 - `assert x > 3` (and `assert add(1, 2) == 3`) said "'assert' does not work with (int)", because a call written
   without brackets takes only one short value, so it read as `assert(x)` and then `> 3`. It now says that
   `assert` takes only one short value there, and to write `assert(x > 3)`, or `assert(x == 4, "message")`.
@@ -167,6 +169,12 @@ Found by playing EZwrap with beginner programs:
 - A bare enum value where the enum's name is needed (`Red => Green` instead of `Red => Light.Green`) said
   "'Green' does not exist" and "make it first with 'Green := ...'", which sends a beginner the wrong way. The
   help now says `'Green' is a value of 'Light': write Light.Green`.
+
+- The playground (the try-it page) runs EZwrap: pick the language, and a program is run as `main.ez`. It also
+  has a Version picker: Stable is the latest release, Nightly is the newest code, so a new feature can be tried
+  without touching an installed copy. Pages builds both interpreters (Stable from its own release tag) and
+  rebuilds when a stable release is published. Stable cannot run EZwrap until a stable release has it. Still no
+  files, libraries, keyboard input or downloads there.
 
 ## 2.0.1
 
