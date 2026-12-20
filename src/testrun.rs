@@ -223,15 +223,17 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
             Ok(outcomes) if outcomes.is_empty() => {}
             Ok(outcomes) => {
                 println!("{}", file.display());
+                // The names of an EZwrap file's tests are written without the `!`.
+                let shown = |name: &str| if file.extension().is_some_and(|e| e == "ez") { crate::ezwrap::in_ez(name) } else { name.to_string() };
                 for o in outcomes {
                     match o.failure {
                         None => {
                             passed += 1;
-                            println!("  ok      {}  ({} ms)", o.name, o.millis);
+                            println!("  ok      {}  ({} ms)", shown(&o.name), o.millis);
                         }
                         Some(said) => {
                             failed += 1;
-                            println!("  FAILED  {}  ({} ms)", o.name, o.millis);
+                            println!("  FAILED  {}  ({} ms)", shown(&o.name), o.millis);
                             said.lines().filter(|l| !l.trim().is_empty()).for_each(|l| println!("          {l}"));
                         }
                     }

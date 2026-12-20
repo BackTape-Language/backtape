@@ -83,6 +83,15 @@ fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
     let funcs = functions(&items);
     let modular = imported_effects(&items, folder);
     let bang = effect_names(&items, &funcs, &modular);
+    // The names `with` opens as files: `lines(f)` of one is the file's lines, `lines!(f)`, not the lines of a text.
+    let handles: HashSet<&str> = items
+        .iter()
+        .zip(items.iter().skip(1))
+        .filter_map(|(a, b)| match (&a.0.tok, &b.0.tok) {
+            (Tok::Ident(k), Tok::Ident(n)) if k == "with" => Some(n.as_str()),
+            _ => None,
+        })
+        .collect();
     let at = |t: &Token, chars: usize, old: u32, text: &'static str| Edit { line: t.line, col: t.col + chars as u32, old, text };
     let mut edits = Vec::new();
     // The names made so far, one set for each block. A function sees only its own sets, from `floor` on.
@@ -141,7 +150,12 @@ fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
                     floor = scopes.len() - 1;
                 }
                 let named_here = !matches!(next, Some(Tok::Punct(":" | ":=")));
-                if (bang.contains(word) && !after_dot && named_here) || (after_dot && in_module(&items, i, &modular)) {
+                let of_a_handle = word == "lines"
+                    && !after_dot
+                    && is(items.get(i + 1), "(")
+                    && matches!(items.get(i + 2).map(|x| &x.0.tok), Some(Tok::Ident(n)) if handles.contains(n.as_str()))
+                    && is(items.get(i + 3), ")");
+                if (bang.contains(word) && !after_dot && named_here) || of_a_handle || (after_dot && in_module(&items, i, &modular)) {
                     edits.push(at(t, word.chars().count(), 0, "!"));
                 }
                 let binds = matches!(prev, Some(Tok::Ident(k)) if k == "for" || k == "each" || k == "with");
@@ -168,6 +182,30 @@ fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
         return None;
     }
     Some((apply(text, &edits), edits))
+}
+
+/// A message about plain BackTape, said in EZwrap's spelling: no `!` after a name, `=` where `:=` makes one.
+/// Used for the mistakes of an `.ez` file, whose writer never types either.
+pub fn in_ez(message: &str) -> String {
+    let chars: Vec<char> = message.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let after_a_name = i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        match (chars[i], chars.get(i + 1)) {
+            (':', Some('=')) => {
+                out.push('=');
+                i += 1;
+            }
+            ('!', next) if after_a_name && next != Some(&'=') => {}
+            (c, _) => out.push(c),
+        }
+        i += 1;
+    }
+    if message.contains("make it first with") {
+        out.push_str(" (a name made inside { } is gone after it: make it before the block that needs it)");
+    }
+    out
 }
 
 /// Ends a block, keeping the names of the whole file.

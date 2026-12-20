@@ -1,0 +1,5 @@
+rate := 0.1
+fn tax(price: float) -> float {
+    price * rate
+}
+print! tax(200.0)

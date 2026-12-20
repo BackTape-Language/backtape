@@ -138,6 +138,20 @@ Found by an audit of the whole repository after EZwrap:
 - Checking took the square of the length of the top level: 120,000 variables took 7 seconds. It is now in
   proportion, 0.3 seconds. This only mattered to generated programs, such as translations and decompiled files.
 
+Found by playing EZwrap with beginner programs:
+
+- `for line in lines(f)` over a file opened by `with` in an `.ez` file failed with "'lines' does not work with
+  (file)". The `!` now goes on `lines` there. `lines(text)` stays pure, so `lines("notes.txt")` is still the
+  lines of that text, and a file has to be opened by `with`.
+- Mistakes in an `.ez` file, and the test names `bt test` prints for one, were said with `!` and `:=`, which the
+  file's writer never types. They are said in the file's own spelling.
+- A function that reads a variable made at the top of the file said "make it first with ...". It now says
+  that a function cannot see a variable made outside it, and to pass it in or make it a `$` constant.
+- `print!` of an open file stopped with "internal: nothing to show" at line 1, column 1. It now says
+  "'print!' cannot show a file" at the call, and to use `write!(file, text)`.
+- A test of the temporary-folder sweep could fail once in a while on a busy machine, because a lock is let go
+  only when every copy of its file handle is closed. The test now sweeps again, as the next run of `bt` would.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out

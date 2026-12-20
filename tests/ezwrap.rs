@@ -113,7 +113,7 @@ fn bt_test_reads_ez_files_and_bt_fmt_leaves_them_alone() {
     std::fs::write(&file, text).unwrap();
     let o = bt(&[Path::new("test"), &file]);
     let said = String::from_utf8_lossy(&o.stdout);
-    assert!(o.status.success() && said.contains("ok      test_adds") && said.contains("ok      test_prints"), "{said}{}", String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success() && said.contains("ok      test_adds") && said.contains("ok      test_prints") && !said.contains("test_prints!"), "{said}{}", String::from_utf8_lossy(&o.stderr));
     let o = bt(&[Path::new("fmt"), &file]);
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
@@ -147,4 +147,37 @@ fn importing_an_ez_file_says_how_to_make_it_plain_backtape() {
     let o = Command::new(BT).current_dir(&dir).args(["run", "main.ez"]).output().unwrap();
     let said = String::from_utf8_lossy(&o.stderr).replace('\\', "/");
     assert!(!o.status.success() && said.contains("lib.ez") && said.contains("bt ezwrap lib.ez -o lib.bt"), "{said}");
+}
+
+/// Errors in an `.ez` file talk the way the file does: no `!` on names, `=` and not `:=`, and a name made
+/// inside a block is said to be gone after it.
+#[test]
+fn errors_in_an_ez_file_are_said_in_ez_spelling() {
+    let dir = scratch("spelling");
+    let said = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).unwrap();
+        let o = Command::new(BT).current_dir(&dir).args(["run", name]).output().unwrap();
+        assert!(!o.status.success());
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let gone = said("gone.ez", "if 1 < 2 {\n    status = \"yes\"\n}\nprint status\n");
+    assert!(gone.contains("make it first with 'status = ...'") && gone.contains("make it before the block"), "{gone}");
+    assert!(!gone.contains(":="), "{gone}");
+    let outer = said("outer.ez", "rate = 0.1\ndef tax(price: float) -> float { price * rate }\nprint tax(2.0)\n");
+    assert!(outer.contains("a function cannot see a variable made outside it") && !outer.contains("before the block"), "{outer}");
+    let file = said("file.ez", "append \"notes.txt\", \"x\"\n");
+    assert!(file.contains("with f = append path"), "{file}");
+    assert!(!file.contains("append!"), "{file}");
+}
+
+/// A file opened with `with` is read with `lines(f)`: the `!` goes on it, since a file is not text.
+#[test]
+fn lines_of_an_opened_file_gets_its_bang() {
+    let dir = scratch("handle");
+    std::fs::write(dir.join("notes.txt"), "alpha\nbeta\n").unwrap();
+    std::fs::write(dir.join("h.ez"), "with f = open \"notes.txt\" {\n    for line in lines(f) { print \"line: {line}\" }\n}\ntext = \"a\\nb\"\nprint len(lines(text))\n").unwrap();
+    let plain = Command::new(BT).current_dir(&dir).args(["ezwrap", "h.ez"]).output().unwrap();
+    assert!(stdout(&plain).contains("lines!(f)") && stdout(&plain).contains("len(lines(text))"), "{}", stdout(&plain));
+    let o = Command::new(BT).current_dir(&dir).args(["run", "h.ez"]).output().unwrap();
+    assert_eq!(stdout(&o), "line: alpha\nline: beta\n2\n");
 }
