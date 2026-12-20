@@ -181,3 +181,23 @@ fn lines_of_an_opened_file_gets_its_bang() {
     let o = Command::new(BT).current_dir(&dir).args(["run", "h.ez"]).output().unwrap();
     assert_eq!(stdout(&o), "line: alpha\nline: beta\n2\n");
 }
+
+/// `for x in lines("notes.txt")` reads the file, on the same lines; `lines(text)` of a variable is still the text.
+#[test]
+fn lines_of_a_quoted_path_in_a_for_loop_reads_that_file() {
+    let dir = scratch("path");
+    std::fs::write(dir.join("notes.txt"), "alpha\nbeta\n\ngamma").unwrap();
+    let ez = "total = 0\nfor line in lines(\"notes.txt\") {\n    if line == \"gamma\" { break }\n    total += len(line)\n}\nprint \"total {total}\"\ntext = \"x\\ny\"\nfor t in lines(text) { print \"text: {t}\" }\nfor m in lines(\"missing.txt\") { print m }\n";
+    std::fs::write(dir.join("p.ez"), ez).unwrap();
+    let plain = stdout(&Command::new(BT).current_dir(&dir).args(["ezwrap", "p.ez"]).output().unwrap());
+    assert_eq!(plain.lines().count(), ez.lines().count(), "no line is added or removed:\n{plain}");
+    assert!(plain.contains("with ez_file_1 := open!(\"notes.txt\") { for line in lines!(ez_file_1) {") && plain.contains("for t in lines(text)"), "{plain}");
+    let o = Command::new(BT).current_dir(&dir).args(["run", "p.ez"]).output().unwrap();
+    assert_eq!(stdout_of(&o), "total 9\ntext: x\ntext: y\n");
+    // A file that is not there stops the program at the line of the loop, as in plain BackTape.
+    assert!(String::from_utf8_lossy(&o.stderr).contains("p.ez:9: cannot open 'missing.txt'"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+fn stdout_of(o: &Output) -> String {
+    String::from_utf8(o.stdout.clone()).unwrap()
+}
