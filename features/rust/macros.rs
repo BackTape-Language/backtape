@@ -236,12 +236,11 @@ fn transcribe(body: &[Token], binds: &Binds, idx: &mut Vec<usize>, out: &mut Vec
                     let inner = &body[i + 2..end];
                     let mut j = end + 1;
                     let mut sep = None;
-                    if let Some(t) = body.get(j) {
-                        if !matches!(t.tok, Tok::P("*" | "+" | "?")) {
+                    if let Some(t) = body.get(j)
+                        && !matches!(t.tok, Tok::P("*" | "+" | "?")) {
                             sep = Some(t.clone());
                             j += 1;
                         }
-                    }
                     j += 1; // the operator
                     // How many times: the length of the first repeating variable inside.
                     let mut count = None;

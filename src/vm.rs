@@ -68,7 +68,7 @@ impl<'a> Vm<'a> {
             vm.mem.extend_from_slice(a.as_bytes());
             vm.mem.push(0);
         }
-        while vm.mem.len() % 8 != 0 {
+        while !vm.mem.len().is_multiple_of(8) {
             vm.mem.push(0);
         }
         let argv = BASE + vm.mem.len() as u64;

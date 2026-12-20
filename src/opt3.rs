@@ -175,7 +175,7 @@ pub fn magic_unsigned(d: u64) -> (u64, u32, bool) {
     let l = 64 - (d - 1).leading_zeros();
     for s in 0..l.min(64) {
         let num = 1u128 << (64 + s);
-        let m = (num + d as u128 - 1) / d as u128;
+        let m = num.div_ceil(d as u128);
         let excess = m * d as u128 - num;
         if m < 1u128 << 64 && excess <= 1u128 << s {
             return (m as u64, s, false);
@@ -302,12 +302,11 @@ fn copy_loop(f: &mut Func, header: usize, body: &[bool], trips: usize) {
                     *t = at(copy, *t);
                 }
             });
-            if b == header {
-                if let Term::Br(c, yes, no) = f.blocks[b].term {
-                    let (stay, leave) = if body[yes] { (yes, no) } else { (no, yes) };
-                    let _ = c;
-                    block.term = Term::Jmp(if copy < trips { at(copy, stay) } else { leave });
-                }
+            if b == header
+                && let Term::Br(_, yes, no) = f.blocks[b].term
+            {
+                let (stay, leave) = if body[yes] { (yes, no) } else { (no, yes) };
+                block.term = Term::Jmp(if copy < trips { at(copy, stay) } else { leave });
             }
             f.blocks.push(block);
         }

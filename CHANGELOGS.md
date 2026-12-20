@@ -109,6 +109,10 @@ The newest section is the notes of the next release.
   why; a template is in `dist/NEWLOG.template.md`), and the release puts it in the notes and attaches it. A
   second beta less than 27 days after the last one waits. Nightly is unchanged: every push to `main`, untested.
 
+- **Building from source needs Rust 1.89 or newer** (`rust-version` is now set in `Cargo.toml`; the code already
+  used let chains, which need 1.88). `cargo clippy --all-targets -- -D warnings` is clean on all five release
+  targets plus Windows arm64; a few style lints are left off on purpose, with the reason beside them in `Cargo.toml`.
+
 #### Known limits of the memory work
 
 - Temporary strings made inside a loop (`"item {i}"` makes two, the number and the joined text) are still

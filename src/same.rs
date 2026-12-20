@@ -126,8 +126,8 @@ fn renumber(f: &Func, funcs: &HashMap<usize, usize>) -> Func {
     let mut i = 0;
     while i < order.len() {
         for t in f.blocks[order[i]].term.targets() {
-            if !index.contains_key(&t) {
-                index.insert(t, order.len());
+            if let std::collections::hash_map::Entry::Vacant(slot) = index.entry(t) {
+                slot.insert(order.len());
                 order.push(t);
             }
         }

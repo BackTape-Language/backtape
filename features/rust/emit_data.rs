@@ -463,7 +463,7 @@ impl<'p> Emitter<'p> {
         };
         // Rust stops at a shift by the width or more; BackTape would take it modulo 64.
         let count;
-        let b = if matches!(op, "<<" | ">>") && !b.parse::<u32>().is_ok_and(|n| n < k.bits() as u32) {
+        let b = if matches!(op, "<<" | ">>") && !b.parse::<u32>().is_ok_and(|n| n < k.bits()) {
             let side = if op == "<<" { "left" } else { "right" };
             let name = self.helper(format!("shift_{side}_{}__", k.bits()), |_, n| format!("fn {n}(by: int) -> int {{\nassert(ult(by, {}), \"attempt to shift {side} with overflow\")\nby\n}}", k.bits()));
             count = format!("{name}({b})");

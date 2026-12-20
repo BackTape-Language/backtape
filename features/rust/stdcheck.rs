@@ -747,9 +747,9 @@ impl<'p> Cx<'p> {
                 _ => {}
             }
         }
-        if prev == "f64" || prev == "consts" || prev == "" {
+        if prev == "f64" || prev == "consts" || prev.is_empty() {
             let float_consts = ["MAX", "MIN", "INFINITY", "NEG_INFINITY", "NAN", "EPSILON", "MIN_POSITIVE", "PI", "E", "TAU", "SQRT_2", "LN_2", "LN_10", "FRAC_PI_2", "FRAC_PI_4", "FRAC_1_SQRT_2"];
-            if float_consts.contains(&last) && (prev != "" || last.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())) && !matches!(last, "MAX" | "MIN") || (prev == "f64" && matches!(last, "MAX" | "MIN")) {
+            if float_consts.contains(&last) && (!prev.is_empty() || last.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())) && !matches!(last, "MAX" | "MIN") || (prev == "f64" && matches!(last, "MAX" | "MIN")) {
                 self.out.res.insert(e.id, Resolved::Std(format!("f64::{last}")));
                 return Ty::Float;
             }
@@ -776,16 +776,14 @@ impl<'p> Cx<'p> {
             let env: HashMap<String, Ty> = vars.into_iter().map(|v| (v, self.inf.fresh())).collect();
             let params: Vec<Ty> = sig.params.iter().map(|t| self.lower_in(t, &env, None)).collect();
             let mut ret = self.lower_in(&sig.ret, &env, None);
-            if key == "BTreeMap::new" {
-                if let Ty::Map(k, v, _) = ret {
+            if key == "BTreeMap::new"
+                && let Ty::Map(k, v, _) = ret {
                     ret = Ty::Map(k, v, true);
                 }
-            }
-            if key == "BTreeSet::new" {
-                if let Ty::Set(t, _) = ret {
+            if key == "BTreeSet::new"
+                && let Ty::Set(t, _) = ret {
                     ret = Ty::Set(t, true);
                 }
-            }
             // `Vec::<i32>::new()` and `HashMap::<K, V>::new()` name their types.
             if let Some(seg) = p.segs.get(n.saturating_sub(2))
                 && !seg.args.is_empty()
