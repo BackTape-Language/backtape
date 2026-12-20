@@ -487,7 +487,17 @@ fn replace(path: &Path, old: &str, text: &str) -> Result<(), String> {
     done
 }
 
-const USAGE: &str = "usage: bt fmt [--check] FILE|FOLDER...   (a folder means every .bt file below it; bt fmt - reads the standard input and writes the standard output)";
+/// For a `.ez` file the program is what it becomes as plain BackTape, so that must keep the same words too.
+fn same_in_plain(old: &str, new: &str, path: &Path) -> Result<(), Failure> {
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let (Some(a), Some(b)) = (crate::ezwrap::plain(old, folder), crate::ezwrap::plain(new, folder)) else {
+        return Err("the brackets in this file do not match, so bt fmt cannot check that it keeps its meaning; nothing was written".into());
+    };
+    let spans = crate::inline::spans(&a).map_err(|e| e.trim_start_matches(':').to_string())?;
+    check(&a, &b, &spans)
+}
+
+const USAGE: &str = "usage: bt fmt [--check] FILE|FOLDER...   (a folder means every .bt and .ez file below it; bt fmt - reads the standard input and writes the standard output)";
 
 /// `bt fmt`: rewrites the files, or with `--check` only says which would change.
 pub fn cli(args: &[String]) -> Result<i32, String> {
@@ -511,7 +521,7 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
     for file in files {
         if Path::new(file).is_dir() {
             let (mut found, mut problems) = (Vec::new(), Vec::new());
-            crate::testrun::bt_files_below(Path::new(file), &mut found, &mut problems);
+            crate::testrun::bt_files_below(Path::new(file), true, &mut found, &mut problems);
             problems.iter().for_each(|p| eprintln!("bt: {p}"));
             failed += problems.len();
             named.extend(found.iter().map(|p| p.display().to_string()));
@@ -521,11 +531,6 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
     }
     for file in &named {
         let path = Path::new(file);
-        if path.extension().is_some_and(|e| e == "ez") {
-            eprintln!("bt: {file}: bt fmt does not format .ez files yet");
-            failed += 1;
-            continue;
-        }
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) => {
@@ -534,7 +539,8 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
                 continue;
             }
         };
-        match format(&text) {
+        let formatted = format(&text).and_then(|done| if path.extension().is_some_and(|e| e == "ez") { same_in_plain(&text, &done, path).map(|()| done) } else { Ok(done) });
+        match formatted {
             Ok(done) if done == text => {}
             Ok(done) => {
                 changed += 1;

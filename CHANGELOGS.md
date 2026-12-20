@@ -13,7 +13,7 @@ The newest section is the notes of the next release.
   `def` for `fn`. No line is added or removed, so a mistake is shown at the line and column of your `.ez`
   text, and a file that is already plain BackTape comes out unchanged. *Why:* forgetting the `!` was the
   commonest first mistake, and `:=` against `=` the next. *Known limits:* imports must be `.bt` files in
-  your own folder, `bt fmt` refuses `.ez` for now, and `lines!` keeps its `!` (`lines(text)` is pure).
+  your own folder, and `lines!` keeps its `!` (`lines(text)` is pure).
 
 - **`bt test`** runs the `test_` functions of files and folders (`bt test [PATH...]`, `--filter NAME`,
   `--list`). A test is a plain function named `test_...` that takes nothing and returns nothing, and it
@@ -160,6 +160,8 @@ Found by playing EZwrap with beginner programs:
   `lines("notes.txt")` used to be the lines of the text "notes.txt", which nobody wants. `lines(text)` of a
   variable, and `lines` anywhere but a one-line `for ... in lines("...") {`, are still the lines of a text.
 
+- `bt fmt` formats `.ez` files, and a folder means its `.ez` files too. Before it writes, it turns the old and
+  the new text into plain BackTape and checks they have the same words, as it does for `.bt` files.
 - `assert x > 3` (and `assert add(1, 2) == 3`) said "'assert' does not work with (int)", because a call written
   without brackets takes only one short value, so it read as `assert(x)` and then `> 3`. It now says that
   `assert` takes only one short value there, and to write `assert(x > 3)`, or `assert(x == 4, "message")`.
