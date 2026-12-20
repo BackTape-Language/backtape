@@ -204,3 +204,13 @@ fn a_tryout_cannot_call_c_or_the_system() {
     assert!(!o.status.success());
     assert!(said(&o).contains("main.bt:1:6") && said(&o).contains("a tryout cannot call C or the system"), "{}", said(&o));
 }
+
+#[test]
+fn a_tryout_refuses_a_foreign_block_in_an_imported_module_before_asking_for_a_translator() {
+    let dir = scratch("foreign-import");
+    std::fs::write(dir.join("foreign.bt"), "c! {\n    int f(void) { return 1; }\n}\n").unwrap();
+    let o = tryout(&dir, "main.bt", "import \"foreign\"\nprint! 104\n");
+    assert!(!o.status.success());
+    let err = said(&o);
+    assert!(err.contains("foreign.bt:1:1") && err.contains("a tryout cannot run foreign code") && !err.contains("needs the cpp feature"), "{err}");
+}
