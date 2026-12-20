@@ -171,12 +171,9 @@ impl<'p> Cx<'p> {
                 }
             };
             self.pattern(pat, &t);
-            match &pat.kind {
-                PatKind::Bind { .. } => {
-                    let id = *self.scopes.last().unwrap().values().max().unwrap();
-                    let _ = id;
-                }
-                _ => {}
+            if let PatKind::Bind { .. } = &pat.kind {
+                let id = *self.scopes.last().unwrap().values().max().unwrap();
+                let _ = id;
             }
             // Parameters are the locals declared first, in order, for simple patterns.
             let id = match &pat.kind {
@@ -1364,9 +1361,9 @@ impl<'p> Cx<'p> {
         // `a += b` on a user type: `AddAssign`, or else `a = a + b`.
         let assign = format!("{method}_assign");
         if self.find_method(recv, &assign, line).is_some() {
-            return self.operator(e, &assign, recv, &[arg.clone()], line);
+            return self.operator(e, &assign, recv, std::slice::from_ref(arg), line);
         }
-        self.operator(e, method, recv, &[arg.clone()], line)
+        self.operator(e, method, recv, std::slice::from_ref(arg), line)
     }
 
     // ---- closures ----

@@ -164,10 +164,9 @@ impl Lexer {
             let exp_sign = matches!(c, '+' | '-') && s.ends_with(['e', 'E']);
             if c.is_ascii_digit() || exp_sign {
                 s.push(c);
-            } else if c == '.' && !float && self.peek_at(1).is_some_and(|d| d.is_ascii_digit()) {
-                float = true;
-                s.push(c);
-            } else if matches!(c, 'e' | 'E') && self.peek_at(1).is_some_and(|d| d.is_ascii_digit() || d == '-' || d == '+') {
+            } else if (c == '.' && !float && self.peek_at(1).is_some_and(|d| d.is_ascii_digit()))
+                || (matches!(c, 'e' | 'E') && self.peek_at(1).is_some_and(|d| d.is_ascii_digit() || d == '-' || d == '+'))
+            {
                 float = true;
                 s.push(c);
             } else if c != '_' {

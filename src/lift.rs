@@ -567,7 +567,9 @@ impl Lifter<'_> {
                 step.lines.push(format!("{dx} = {ax} >> 63"));
             }
             (false, 0x90) if rex & 1 == 0 => {}
-            (true, 0x1F) => drop(c.modrm(rex)?),
+            (true, 0x1F) => {
+                c.modrm(rex)?;
+            }
             (false, 0xCC) | (true, 0x0B) => step.flow = Flow::Stop,
             (true, 0x05) => {
                 if self.image.os != Os::Linux {

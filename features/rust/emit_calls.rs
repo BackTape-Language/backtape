@@ -36,11 +36,10 @@ impl<'e, 'p> F<'e, 'p> {
             Some(Resolved::Std(key)) => {
                 let types: Vec<Ty> = args.iter().map(|a| self.ty(a)).collect();
                 let ret = self.ty(e);
-                if let Some(method) = key.strip_prefix("method:") {
-                    if let Some((recv, rest)) = args.split_first() {
+                if let Some(method) = key.strip_prefix("method:")
+                    && let Some((recv, rest)) = args.split_first() {
                         return self.std_method(e, recv, method, rest);
                     }
-                }
                 let values = if matches!(key.as_str(), "max" | "min") { self.operands_unowned(&all) } else { self.operands(&all) };
                 self.std_call(&key, &values, &types, &ret, line)
             }
@@ -273,8 +272,8 @@ impl<'e, 'p> F<'e, 'p> {
         if matches!(rt, Ty::Iter(_) | Ty::Range(_)) && Self::is_terminal(name) {
             return self.terminal(e, recv, name, args);
         }
-        if let Ty::Range(_) = rt {
-            if matches!(name, "contains" | "len" | "is_empty")
+        if let Ty::Range(_) = rt
+            && matches!(name, "contains" | "len" | "is_empty")
                 && let ExprKind::Range(lo, hi, inclusive) = &strip(recv).kind
             {
                 let lo = lo.as_ref().map(|x| self.expr(x));
@@ -299,7 +298,6 @@ impl<'e, 'p> F<'e, 'p> {
                 }
                 return if tests.is_empty() { "true".into() } else { format!("({})", tests.join(" and ")) };
             }
-        }
         if matches!(rt, Ty::Iter(_) | Ty::Range(_)) {
             self.error(line, format!("an iterator kept as a value ({name})"));
             return "0".into();

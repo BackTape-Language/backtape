@@ -882,7 +882,7 @@ impl Asm {
             self.arith(0x2B, 5, RSP, Src::Imm(4096));
             self.bytes(&[0x48, 0x85, 0x04, 0x24]); // test [rsp], rax
         }
-        if size % 4096 != 0 {
+        if !size.is_multiple_of(4096) {
             self.arith(0x2B, 5, RSP, Src::Imm((size % 4096) as i32));
         }
 
@@ -1072,7 +1072,7 @@ pub fn generate(module: &Module, target: Target) -> Code {
 
     let mut starts = Vec::with_capacity(module.funcs.len());
     for f in &module.funcs {
-        while asm.text.len() % 16 != 0 {
+        while !asm.text.len().is_multiple_of(16) {
             asm.byte(0xCC);
         }
         starts.push(asm.text.len());
