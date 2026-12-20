@@ -176,6 +176,10 @@ Found by playing EZwrap with beginner programs:
   rebuilds when a stable release is published. Stable cannot run EZwrap until a stable release has it. Still no
   files, libraries, keyboard input or downloads there.
 
+- An `.ez` file can import another `.ez` file: `import "geom"` finds `geom.bt`, or `geom.ez` when there is no
+  `.bt`. The module's functions that read or print get their `!` where they are called, and a mistake inside it
+  is shown against that file's own text, at its line and column. This was refused with "an EZwrap file cannot be imported yet". Found by writing a
+  program in several files. Two modules that import each other stop after eight levels of looking.
 - Beta rules changed. A beta now comes monthly on the 15th, about two weeks after each stable, instead of every
   two weeks. A beta is built only from a commit that has a `NEWLOG.md` (what is new, the risks found in testing,
   why; a template is in `dist/NEWLOG.template.md`), and the release puts it in the notes and attaches it. A

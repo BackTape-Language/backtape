@@ -31,30 +31,40 @@ struct Edit {
 /// A token, and whether it came from inside a `"{...}"` of a string.
 type Item = (Token, bool);
 
-/// The file last rewritten, so that a mistake in it can be shown against the text that was written.
+/// The files rewritten (the main file and each `.ez` module), so that a mistake in one can be shown against the
+/// text that was written.
 struct Written {
     path: String,
     text: String,
     edits: Vec<Edit>,
 }
 
-static LAST: Mutex<Option<Written>> = Mutex::new(None);
+static LAST: Mutex<Vec<Written>> = Mutex::new(Vec::new());
 
 /// The text of the file at `path` as plain BackTape: rewritten when it is a `.ez` file, else as it is.
 pub fn read(path: &Path, text: String) -> String {
     if path.extension().is_none_or(|e| e != "ez") {
         return text;
     }
-    let Some((done, edits)) = translate(&text, path.parent().unwrap_or(Path::new(""))) else { return text };
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Written { path: path.display().to_string(), text, edits });
-    done
+    read_module(path, &text).unwrap_or(text)
+}
+
+/// The plain BackTape of the `.ez` file at `path`, remembered so that a mistake in it is shown as it was
+/// written; `None` when its brackets do not balance.
+pub fn read_module(path: &Path, text: &str) -> Option<String> {
+    let (done, edits) = translate(text, path.parent().unwrap_or(Path::new("")))?;
+    let name = path.display().to_string();
+    let mut all = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|w| w.path != name);
+    all.push(Written { path: name, text: text.to_string(), edits });
+    Some(done)
 }
 
 /// A mistake found at `col` of `line` of the rewritten file `path`, as it reads in the `.ez` text: that
 /// text, the column and the length to underline. `None` for any other file.
 pub fn as_written(path: &str, line: u32, col: u32, len: u32) -> Option<(String, u32, u32)> {
-    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let w = last.as_ref().filter(|w| w.path == path)?;
+    let all = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let w = all.iter().find(|w| w.path == path)?;
     let (start, end) = (back(&w.edits, line, col), back(&w.edits, line, col + len));
     Some((w.text.clone(), start, end.saturating_sub(start).max(1)))
 }
@@ -84,9 +94,17 @@ pub fn plain(text: &str, folder: &Path) -> Option<String> {
 }
 
 fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
+    translate_at(text, folder, 0)
+}
+
+/// How many `.ez` modules may import `.ez` modules: a module that imports itself, or two that import each
+/// other, must not be followed for ever.
+const DEPTH: u32 = 8;
+
+fn translate_at(text: &str, folder: &Path, depth: u32) -> Option<(String, Vec<Edit>)> {
     let items = flatten(text)?;
     let funcs = functions(&items);
-    let modular = imported_effects(&items, folder);
+    let modular = imported_effects(&items, folder, depth);
     let bang = effect_names(&items, &funcs, &modular);
     // The names `with` opens as files: `lines(f)` of one is the file's lines, `lines!(f)`, not the lines of a text.
     let handles: HashSet<&str> = items
@@ -354,11 +372,22 @@ fn in_module(items: &[Item], k: usize, modular: &HashSet<(String, String)>) -> b
 
 /// The functions with a `!` in the files this file imports from its own folder, as (module, name without
 /// the `!`). An address import is not fetched here, so its functions keep the `!` the program gives them.
-fn imported_effects(items: &[Item], folder: &Path) -> HashSet<(String, String)> {
+fn imported_effects(items: &[Item], folder: &Path, depth: u32) -> HashSet<(String, String)> {
     let tokens: Vec<Token> = items.iter().map(|i| i.0.clone()).collect();
     let mut out = HashSet::new();
     for (_, spec) in modules::imports(&tokens).into_iter().filter(|(_, s)| !s.starts_with(git::HOST)) {
-        let Ok(text) = std::fs::read_to_string(folder.join(format!("{spec}.bt"))) else { continue };
+        let bt = folder.join(format!("{spec}.bt"));
+        // A module written in EZwrap is read as the BackTape it becomes, which is where its `!` are.
+        let text = match std::fs::read_to_string(&bt) {
+            Ok(text) => text,
+            Err(_) if depth < DEPTH => {
+                let ez = bt.with_extension("ez");
+                let Ok(text) = std::fs::read_to_string(&ez) else { continue };
+                let Some((plain, _)) = translate_at(&text, ez.parent().unwrap_or(Path::new("")), depth + 1) else { continue };
+                plain
+            }
+            Err(_) => continue,
+        };
         let Ok(inside) = lex::lex(&text, 1, 1) else { continue };
         for w in inside.windows(2) {
             if let (Tok::Ident(k), Tok::Ident(n)) = (&w[0].tok, &w[1].tok)

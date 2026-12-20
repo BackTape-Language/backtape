@@ -126,27 +126,31 @@ impl Error {
         let paint = Paint::new();
         let (file, line) = Self::place(path, source, self.line);
         // A mistake in an EZwrap file is shown against the text as it was written.
-        let written = if file == path && line == self.line { ezwrap::as_written(path, line, self.col, self.len) } else { None };
+        // (the main file or an `.ez` module), when no inline block moved its lines
+        let written = if line == modules::section_line(source, self.line) { ezwrap::as_written(&file, line, self.col, self.len) } else { None };
         let (text, col, len) = match &written {
             Some((text, col, len)) => (text.as_str(), *col, *len),
             None => (source, self.col, self.len),
         };
+        // The written text is the one file, so its own line number; the whole text has the line of the whole.
+        let at = if written.is_some() { line } else { self.line };
         // and in its spelling: no `!` on names, `=` and not `:=`.
         let say = |m: &str| if written.is_some() { ezwrap::in_ez(m) } else { m.to_string() };
         let mut out = format!("{file}:{line}:{col}: {}: {}", paint.bold_red("error"), say(&self.msg));
-        out.push_str(&Self::snippet(&paint, text, self.line, col, len));
+        out.push_str(&Self::snippet(&paint, text, at, col, len));
         if let Some(help) = &self.help {
             out.push_str(&format!("\n  {}: {}", paint.green("help"), say(help)));
         }
         if let Some((line, col, what)) = &self.also {
             let (file, shown) = Self::place(path, source, *line);
-            let written = if file == path && shown == *line { ezwrap::as_written(path, shown, *col, 1) } else { None };
+            let written = if shown == modules::section_line(source, *line) { ezwrap::as_written(&file, shown, *col, 1) } else { None };
             let (text, col, _) = match &written {
                 Some((text, col, len)) => (text.as_str(), *col, *len),
                 None => (source, *col, 1),
             };
+            let at = if written.is_some() { shown } else { *line };
             out.push_str(&format!("\n{file}:{shown}:{col}: {}: {}", paint.cyan("note"), say(what)));
-            out.push_str(&Self::snippet(&paint, text, *line, col, 1));
+            out.push_str(&Self::snippet(&paint, text, at, col, 1));
         }
         out
     }
@@ -154,7 +158,13 @@ impl Error {
     /// The file a line of `source` came from (an imported module has its own) and its line there.
     fn place(path: &str, source: &str, line: u32) -> (String, u32) {
         match modules::locate(source, line) {
-            (Some(spec), line) => (Path::new(path).with_file_name("").join(format!("{spec}.bt")).display().to_string(), line),
+            (Some(spec), line) => {
+                let bt = Path::new(path).with_file_name("").join(format!("{spec}.bt"));
+                // A module that was written in EZwrap is named as its own file.
+                let ez = bt.with_extension("ez");
+                let file = if !bt.is_file() && ez.is_file() { ez } else { bt };
+                (file.display().to_string(), line)
+            }
             (None, line) => (path.to_string(), line),
         }
     }

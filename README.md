@@ -406,8 +406,9 @@ The three rules of this first version:
 3. **`def` is another word for `fn`.**
 
 Only the spelling changes: no line is added or removed, and a mistake is shown against your `.ez` text, at
-your line and column. A file that is already plain BackTape comes out as it went in. This is a first
-version: an imported file must be a `.bt` file from your own folder (not a `.ez`, not an address), and a mistake is explained in the spelling of the file (no `!`, `=` and not
+your line and column. A file that is already plain BackTape comes out as it went in. `import "x"` finds `x.bt`, or
+`x.ez` when there is no `x.bt` beside it, and an `.ez` module gets its `!` at the places that call it. This is a first
+version: an address (`github.com/...`) must be a `.bt` file, and a mistake is explained in the spelling of the file (no `!`, `=` and not
 `:=`), though what it says is the compiler's. `bt fmt` lays out `.ez` files like `.bt` ones, and checks that
 the plain BackTape they become has the same words before it writes.
 
