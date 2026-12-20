@@ -46,6 +46,17 @@ The newest section is the notes of the next release.
   test keeps the list in step with `bt --help`.
 - **`bt clean`** removes the inline-translation cache and the temporary folders over an hour old, and
   says how much it freed. It leaves folders that a running `bt` may still use.
+- The playground (the try-it page) runs EZwrap: pick the language, and a program is run as `main.ez`. It also
+  has a Version picker: Stable is the latest release, Nightly is the newest code, so a new feature can be tried
+  without touching an installed copy. Pages builds both interpreters (Stable from its own release tag) and
+  rebuilds when a stable release is published. Stable cannot run EZwrap until a stable release has it. Still no
+  files, libraries, keyboard input or downloads there.
+- An `.ez` file can import another `.ez` file: `import "geom"` finds `geom.bt`, or `geom.ez` when there is no
+  `.bt`. The module's functions that read or print get their `!` where they are called, and a mistake inside it
+  is shown against that file's own text, at its line and column. This was refused with "an EZwrap file cannot be imported yet". Found by writing a
+  program in several files. Two modules that import each other stop after eight levels of looking.
+- `bt fmt` formats `.ez` files, and a folder means its `.ez` files too. Before it writes, it turns the old and
+  the new text into plain BackTape and checks they have the same words, as it does for `.bt` files.
 
 #### Known limits of `bt test`
 
@@ -81,6 +92,10 @@ The newest section is the notes of the next release.
   runs about 4% slower, because the system has to unmap the pages. WebAssembly cannot give memory back and
   is unchanged. `benches/compare/run.py` now reports the peak footprint on macOS, which counts memory given
   back, instead of the peak resident size, which never goes down.
+- Beta rules changed. A beta now comes monthly on the 15th, about two weeks after each stable, instead of every
+  two weeks. A beta is built only from a commit that has a `NEWLOG.md` (what is new, the risks found in testing,
+  why; a template is in `dist/NEWLOG.template.md`), and the release puts it in the notes and attaches it. A
+  second beta less than 27 days after the last one waits. Nightly is unchanged: every push to `main`, untested.
 
 #### Known limits of the memory work
 
@@ -160,8 +175,6 @@ Found by playing EZwrap with beginner programs:
   `lines("notes.txt")` used to be the lines of the text "notes.txt", which nobody wants. `lines(text)` of a
   variable, and `lines` anywhere but a one-line `for ... in lines("...") {`, are still the lines of a text.
 
-- `bt fmt` formats `.ez` files, and a folder means its `.ez` files too. Before it writes, it turns the old and
-  the new text into plain BackTape and checks they have the same words, as it does for `.bt` files.
 - `assert x > 3` (and `assert add(1, 2) == 3`) said "'assert' does not work with (int)", because a call written
   without brackets takes only one short value, so it read as `assert(x)` and then `> 3`. It now says that
   `assert` takes only one short value there, and to write `assert(x > 3)`, or `assert(x == 4, "message")`.
@@ -170,20 +183,7 @@ Found by playing EZwrap with beginner programs:
   "'Green' does not exist" and "make it first with 'Green := ...'", which sends a beginner the wrong way. The
   help now says `'Green' is a value of 'Light': write Light.Green`.
 
-- The playground (the try-it page) runs EZwrap: pick the language, and a program is run as `main.ez`. It also
-  has a Version picker: Stable is the latest release, Nightly is the newest code, so a new feature can be tried
-  without touching an installed copy. Pages builds both interpreters (Stable from its own release tag) and
-  rebuilds when a stable release is published. Stable cannot run EZwrap until a stable release has it. Still no
-  files, libraries, keyboard input or downloads there.
 
-- An `.ez` file can import another `.ez` file: `import "geom"` finds `geom.bt`, or `geom.ez` when there is no
-  `.bt`. The module's functions that read or print get their `!` where they are called, and a mistake inside it
-  is shown against that file's own text, at its line and column. This was refused with "an EZwrap file cannot be imported yet". Found by writing a
-  program in several files. Two modules that import each other stop after eight levels of looking.
-- Beta rules changed. A beta now comes monthly on the 15th, about two weeks after each stable, instead of every
-  two weeks. A beta is built only from a commit that has a `NEWLOG.md` (what is new, the risks found in testing,
-  why; a template is in `dist/NEWLOG.template.md`), and the release puts it in the notes and attaches it. A
-  second beta less than 27 days after the last one waits. Nightly is unchanged: every push to `main`, untested.
 
 ## 2.0.1
 
