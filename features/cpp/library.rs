@@ -83,17 +83,15 @@ impl F<'_> {
         }
         let mut parts = std::mem::take(&mut out.parts);
         let mut newline = false;
-        if !to_error {
-            if let Some(Part::Text(t)) = parts.last_mut() {
-                if t.ends_with('\n') {
+        if !to_error
+            && let Some(Part::Text(t)) = parts.last_mut()
+                && t.ends_with('\n') {
                     t.pop();
                     newline = true;
                     if t.is_empty() && parts.len() > 1 {
                         parts.pop();
                     }
                 }
-            }
-        }
         let text = joined(&parts);
         self.effect = true;
         self.line(match (to_error, newline) {
@@ -283,7 +281,8 @@ impl F<'_> {
                 let x = self.fresh("x");
                 let (before, sum) = self.apart(|f| {
                     // The sum is worked out in the wider of the two types, then cut back.
-                    let add = if element == Ty::Float || ty == Ty::Float {
+                    
+                    if element == Ty::Float || ty == Ty::Float {
                         if element != ty {
                             return f.error("adding up numbers of two different kinds");
                         }
@@ -295,8 +294,7 @@ impl F<'_> {
                         };
                         let sum = f.arithmetic("+", total.clone(), x.clone(), &wide);
                         f.convert(sum, &wide, &ty)
-                    };
-                    add
+                    }
                 });
                 self.line(format!("for {x} in {list} {{\n{}{total} = {}\n}}", before.join("\n"), bare(&sum)));
                 total
@@ -532,12 +530,11 @@ impl F<'_> {
 
     /// The element `emplace_back(args...)` builds.
     fn emplaced(&mut self, element: &Ty, args: &[&Value]) -> String {
-        if let [one] = args {
-            if self.ty(one) == *element {
+        if let [one] = args
+            && self.ty(one) == *element {
                 let v = self.value(one);
                 return if element.aggregate() && one.get("valueCategory").str() == "lvalue" { self.copy_of(element, &v) } else { v };
             }
-        }
         match element {
             Ty::Record(r) => {
                 let ctors = self.g.records.get(r).map(|r| r.ctors.clone()).unwrap_or_default();

@@ -2,6 +2,7 @@
 name = "backtape"
 version = "2.0.1"
 edition = "2024"
+rust-version = "1.89"
 license = "BSD-3-Clause"
 description = "BackTape: a readable esolang with its own compiler and decompiler"
 repository = "https://github.com/BackTape-Language/backtape"
@@ -37,3 +38,12 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Style lints that are left off on purpose: each would rewrite working code (the hash and the binary-file
+# readers, long return types, method names that are part of the code's own vocabulary) for taste only.
+[lints.clippy]
+chunks_exact_to_as_chunks = "allow"
+type_complexity = "allow"
+wrong_self_convention = "allow"
+too_many_arguments = "allow"
+needless_range_loop = "allow"

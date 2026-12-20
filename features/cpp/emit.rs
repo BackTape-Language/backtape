@@ -500,22 +500,20 @@ impl Emitter {
             }
         };
         self.funcs.insert(node.id().to_string(), at);
-        if constructor && previous.is_none() {
-            if let Some(r) = record.as_ref().and_then(|r| self.records.get_mut(r)) {
+        if constructor && previous.is_none()
+            && let Some(r) = record.as_ref().and_then(|r| self.records.get_mut(r)) {
                 r.ctors.push((node.get("type").get("qualType").str().to_string(), at));
             }
-        }
         let params: Vec<Value> = node.children().into_iter().filter(|c| c.kind() == "ParmVarDecl").cloned().collect();
         // Defaults are written on the first declaration; the definition names what the body uses.
         if has_body {
             let mut params = params;
             for (i, p) in params.iter_mut().enumerate() {
-                if p.children().is_empty() {
-                    if let (Some(old), Value::Object(o)) = (self.fns[at].params.get(i), p) {
+                if p.children().is_empty()
+                    && let (Some(old), Value::Object(o)) = (self.fns[at].params.get(i), p) {
                         o.retain(|e| e.0 != "inner");
                         o.push(("inner".into(), old.get("inner").clone()));
                     }
-                }
             }
             self.fns[at].params = params;
             self.fns[at].node = Some(node.clone());
@@ -1160,11 +1158,10 @@ fn find_lambda(node: &Value) -> Option<&Value> {
 fn drop_last_break(node: &mut Value) {
     if let Value::Object(o) = node {
         for (key, value) in o {
-            if let (true, Value::List(list)) = (key == "inner", value) {
-                if list.last().is_some_and(|l| l.kind() == "BreakStmt") {
+            if let (true, Value::List(list)) = (key == "inner", value)
+                && list.last().is_some_and(|l| l.kind() == "BreakStmt") {
                     list.pop();
                 }
-            }
         }
     }
 }

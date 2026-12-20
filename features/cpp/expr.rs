@@ -421,15 +421,14 @@ impl F<'_> {
     fn member(&mut self, node: &Value) -> String {
         let base = node.child(0);
         let inner = peel(base);
-        if inner.kind() == "DeclRefExpr" {
-            if let Some((first, second)) = self.pairs.get(inner.get("referencedDecl").id()) {
+        if inner.kind() == "DeclRefExpr"
+            && let Some((first, second)) = self.pairs.get(inner.get("referencedDecl").id()) {
                 return match node.name() {
                     "first" => first.text.clone(),
                     "second" => second.text.clone(),
                     _ => self.error("a member of a map entry other than first and second"),
                 };
             }
-        }
         let record = match self.ty(base) {
             Ty::Record(r) => r,
             Ty::Pointer(t) => match *t {
@@ -764,11 +763,10 @@ impl F<'_> {
         match ty {
             Ty::Array(element, size) => {
                 // `std::array` wraps the braces in one more pair.
-                if let [only] = elements[..] {
-                    if only.kind() == "InitListExpr" && self.ty(only) == Ty::Array(element.clone(), size) {
+                if let [only] = elements[..]
+                    && only.kind() == "InitListExpr" && self.ty(only) == Ty::Array(element.clone(), size) {
                         return self.init_list(only);
                     }
-                }
                 if matches!(*element, Ty::Int(8, _)) && elements.iter().any(|e| e.kind() == "StringLiteral") {
                     return self.error("a char array holding a string");
                 }

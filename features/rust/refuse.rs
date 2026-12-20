@@ -130,8 +130,8 @@ impl Refuser {
                             self.say(i.line, n);
                         }
                     }
-                    if e.path.first().is_some_and(|s| s == "std") {
-                        if let Some(m) = e.path.get(1)
+                    if e.path.first().is_some_and(|s| s == "std")
+                        && let Some(m) = e.path.get(1)
                             && matches!(m.as_str(), "fs" | "net" | "process" | "env" | "io" | "os" | "ffi" | "alloc" | "ptr" | "mem")
                             && !(m == "io" && e.path.len() <= 2)
                             && !(m == "fs" && matches!(e.path.get(2).map(String::as_str), Some("File" | "read_to_string")))
@@ -139,7 +139,6 @@ impl Refuser {
                         {
                             self.say(i.line, &format!("std::{m}"));
                         }
-                    }
                 }
             }
             ItemKind::TypeAlias { ty, .. } => self.ty(i.line, ty),
@@ -204,6 +203,7 @@ impl Refuser {
         }
     }
 
+    #[allow(clippy::only_used_in_recursion)] // `line` is kept so the callers need not change
     fn ty(&mut self, line: u32, t: &Type) {
         match t {
             Type::Path(p) => self.path(p),
