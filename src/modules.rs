@@ -35,6 +35,12 @@ pub fn split(source: &str) -> Vec<Section<'_>> {
     out
 }
 
+/// The line number of a line of the whole text inside its own section (the main file or a module), not moved
+/// by inline blocks.
+pub fn section_line(source: &str, line: u32) -> u32 {
+    split(source).iter().rev().find(|s| s.line <= line).map_or(line, |s| line - s.line + 1)
+}
+
 /// Which module a line of the whole text is in, and its line number there. A line translated from
 /// an inline block is reported where the block is.
 pub fn locate(source: &str, line: u32) -> (Option<&str>, u32) {
@@ -202,7 +208,7 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
             let read = match std::fs::read_to_string(&file) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound && fence.is_none() && file.with_extension("ez").is_file() => {
                     file = file.with_extension("ez");
-                    std::fs::read_to_string(&file).map(|text| match crate::ezwrap::plain(&text, file.parent().unwrap_or(Path::new(""))) {
+                    std::fs::read_to_string(&file).map(|text| match crate::ezwrap::read_module(&file, &text) {
                         Some(done) => Ok(done),
                         None => Err(format!("{}: the brackets do not balance", file.display())),
                     })

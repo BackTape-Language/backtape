@@ -31,30 +31,40 @@ struct Edit {
 /// A token, and whether it came from inside a `"{...}"` of a string.
 type Item = (Token, bool);
 
-/// The file last rewritten, so that a mistake in it can be shown against the text that was written.
+/// The files rewritten (the main file and each `.ez` module), so that a mistake in one can be shown against the
+/// text that was written.
 struct Written {
     path: String,
     text: String,
     edits: Vec<Edit>,
 }
 
-static LAST: Mutex<Option<Written>> = Mutex::new(None);
+static LAST: Mutex<Vec<Written>> = Mutex::new(Vec::new());
 
 /// The text of the file at `path` as plain BackTape: rewritten when it is a `.ez` file, else as it is.
 pub fn read(path: &Path, text: String) -> String {
     if path.extension().is_none_or(|e| e != "ez") {
         return text;
     }
-    let Some((done, edits)) = translate(&text, path.parent().unwrap_or(Path::new(""))) else { return text };
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Written { path: path.display().to_string(), text, edits });
-    done
+    read_module(path, &text).unwrap_or(text)
+}
+
+/// The plain BackTape of the `.ez` file at `path`, remembered so that a mistake in it is shown as it was
+/// written; `None` when its brackets do not balance.
+pub fn read_module(path: &Path, text: &str) -> Option<String> {
+    let (done, edits) = translate(text, path.parent().unwrap_or(Path::new("")))?;
+    let name = path.display().to_string();
+    let mut all = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|w| w.path != name);
+    all.push(Written { path: name, text: text.to_string(), edits });
+    Some(done)
 }
 
 /// A mistake found at `col` of `line` of the rewritten file `path`, as it reads in the `.ez` text: that
 /// text, the column and the length to underline. `None` for any other file.
 pub fn as_written(path: &str, line: u32, col: u32, len: u32) -> Option<(String, u32, u32)> {
-    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let w = last.as_ref().filter(|w| w.path == path)?;
+    let all = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let w = all.iter().find(|w| w.path == path)?;
     let (start, end) = (back(&w.edits, line, col), back(&w.edits, line, col + len));
     Some((w.text.clone(), start, end.saturating_sub(start).max(1)))
 }

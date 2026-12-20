@@ -160,6 +160,13 @@ fn an_ez_file_can_import_an_ez_module() {
     assert!(!o.status.success());
     let said = String::from_utf8_lossy(&o.stderr);
     assert!(said.contains("bad.ez:2:"), "{said}");
+
+    // A mistake in a module is shown against the module's `.ez` text: its column, and no `!` in the line.
+    std::fs::write(dir.join("quiet.ez"), "def f() {\n    print missing\n}\n").unwrap();
+    let quiet = dir.join("quiet_main.ez");
+    std::fs::write(&quiet, "import \"quiet\"\nquiet.f()\n").unwrap();
+    let said = String::from_utf8_lossy(&bt(&[Path::new("check"), &quiet]).stderr).into_owned();
+    assert!(said.contains("quiet.ez:2:11: error: 'missing' does not exist") && said.contains("\n      print missing\n            ^^^^^^^"), "{said}");
 }
 
 /// The example in `examples/` builds and runs.
