@@ -124,6 +124,19 @@ jobs:
           # The notes are the newest section of CHANGELOGS.md.
           awk '/^## /{n++} n==1' CHANGELOGS.md > notes.md
           [ -s notes.md ] || { echo "CHANGELOGS.md has no section" >&2; exit 1; }
+          # A beta carries its newlog: after the changelog in the notes, and as a file of its own.
+          case $version in
+            *-beta.*)
+              if [ -s NEWLOG.md ]; then
+                printf '\n' >> notes.md
+                cat NEWLOG.md >> notes.md
+                cp NEWLOG.md out/
+              elif [ "$DRY_RUN" != true ]; then
+                echo "a beta needs a NEWLOG.md" >&2
+                exit 1
+              fi
+              ;;
+          esac
           if [ "$DRY_RUN" = true ]; then
             ls -l out
             cat notes.md

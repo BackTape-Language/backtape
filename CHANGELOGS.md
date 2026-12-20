@@ -176,6 +176,11 @@ Found by playing EZwrap with beginner programs:
   rebuilds when a stable release is published. Stable cannot run EZwrap until a stable release has it. Still no
   files, libraries, keyboard input or downloads there.
 
+- Beta rules changed. A beta now comes monthly on the 15th, about two weeks after each stable, instead of every
+  two weeks. A beta is built only from a commit that has a `NEWLOG.md` (what is new, the risks found in testing,
+  why; a template is in `dist/NEWLOG.template.md`), and the release puts it in the notes and attaches it. A
+  second beta less than 27 days after the last one waits. Nightly is unchanged: every push to `main`, untested.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out
