@@ -166,6 +166,10 @@ Found by playing EZwrap with beginner programs:
   without brackets takes only one short value, so it read as `assert(x)` and then `> 3`. It now says that
   `assert` takes only one short value there, and to write `assert(x > 3)`, or `assert(x == 4, "message")`.
 
+- A bare enum value where the enum's name is needed (`Red => Green` instead of `Red => Light.Green`) said
+  "'Green' does not exist" and "make it first with 'Green := ...'", which sends a beginner the wrong way. The
+  help now says `'Green' is a value of 'Light': write Light.Green`.
+
 - The playground (the try-it page) runs EZwrap: pick the language, and a program is run as `main.ez`. It also
   has a Version picker: Stable is the latest release, Nightly is the newest code, so a new feature can be tried
   without touching an installed copy. Pages builds both interpreters (Stable from its own release tag) and
@@ -176,6 +180,10 @@ Found by playing EZwrap with beginner programs:
   `.bt`. The module's functions that read or print get their `!` where they are called, and a mistake inside it
   is shown against that file's own text, at its line and column. This was refused with "an EZwrap file cannot be imported yet". Found by writing a
   program in several files. Two modules that import each other stop after eight levels of looking.
+- Beta rules changed. A beta now comes monthly on the 15th, about two weeks after each stable, instead of every
+  two weeks. A beta is built only from a commit that has a `NEWLOG.md` (what is new, the risks found in testing,
+  why; a template is in `dist/NEWLOG.template.md`), and the release puts it in the notes and attaches it. A
+  second beta less than 27 days after the last one waits. Nightly is unchanged: every push to `main`, untested.
 
 ## 2.0.1
 

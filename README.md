@@ -93,11 +93,13 @@ goes back to 0 when `Y` moves. What changed is in [CHANGELOGS.md](CHANGELOGS.md)
 | Channel | Released | What it is | Versions |
 |---|---|---|---|
 | `stable` | monthly, and when a fix is needed | the default: every install command above gives you this | `2.1.0` |
-| `beta` | every two weeks | the next stable, with what is finished so far | `2.1.0-beta.1` |
-| `nightly` | every push to `main` | the newest code, which may break or change the same day | `2.1.0-nightly.20261217.5` |
+| `beta` | every four weeks, about two weeks after each stable | the next stable, plus optional new features, tested on every platform first; it comes with a newlog | `2.1.0-beta.1` |
+| `nightly` | every push to `main` | the newest code, with no testing, which may break or change the same day | `2.1.0-nightly.20261217.5` |
 
 `stable` and `beta` take a commit once it has been reviewed, and release it only after the tests pass
-on every platform. Beta and nightly builds are on the
+on every platform. A beta breaks nothing you do not opt into: what it adds is optional, and the newlog (a
+file on the release) says what is new, the risks found in testing, and why. Using a new feature may break
+your code; not using it must not. Beta and nightly builds are on the
 [releases page](https://github.com/BackTape-Language/backtape/releases), marked as pre-releases;
 `install.sh` takes one with `BT_VERSION=2.1.0-beta.1`, `install.ps1` with `$env:BT_VERSION`.
 

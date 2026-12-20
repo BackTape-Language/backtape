@@ -7,7 +7,10 @@
 # PATCH=true      stable only: a fix release (Z), not the monthly one (Y)
 # PUSHED=SHA      release this commit, not the head of the channel's branch
 # DRY_RUN=true    plan even if there is nothing new to release
-# BETA_AGE_DAYS   days since the last beta; a beta younger than 13 days waits
+# BETA_AGE_DAYS   days since the last beta; a beta younger than 27 days waits
+#
+# A beta also needs a NEWLOG.md in the commit it is built from: what is new in it, the risks found in
+# testing, and why. release.yml puts it in the release notes and attaches it.
 set -eu
 channel=${CHANNEL:?}
 
@@ -28,8 +31,11 @@ case $channel in
 esac
 if [ "${DRY_RUN:-}" != true ]; then
     ! git tag --points-at "$sha" | grep -qE -- "$released" || skip "$sha is already a $channel release"
-    if [ "$channel" = beta ] && [ -n "${BETA_AGE_DAYS:-}" ] && [ "$BETA_AGE_DAYS" -lt 13 ]; then
+    if [ "$channel" = beta ] && [ -n "${BETA_AGE_DAYS:-}" ] && [ "$BETA_AGE_DAYS" -lt 27 ]; then
         skip "the last beta is $BETA_AGE_DAYS days old"
+    fi
+    if [ "$channel" = beta ]; then
+        git cat-file -e "$sha:NEWLOG.md" 2>/dev/null || skip "the beta has no NEWLOG.md"
     fi
 fi
 

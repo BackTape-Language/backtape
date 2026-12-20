@@ -41,6 +41,13 @@ fn channels_number_their_releases() {
     branch("stable");
     branch("beta");
     assert_eq!(version(&dir, &[("CHANNEL", "stable")]), "2.0.0");
+    // A beta needs its newlog in the commit it is built from.
+    assert_eq!(plan(&dir, &[("CHANNEL", "beta")]), "go=false\n", "no NEWLOG.md");
+    std::fs::write(dir.join("NEWLOG.md"), "what is new\n").unwrap();
+    git(&dir, &["add", "NEWLOG.md"]);
+    commit("newlog");
+    branch("stable");
+    branch("beta");
     assert_eq!(version(&dir, &[("CHANNEL", "beta")]), "2.0.0-beta.1");
 
     git(&dir, &["tag", "v2.0.0"]);
@@ -50,8 +57,8 @@ fn channels_number_their_releases() {
     branch("beta");
     assert_eq!(version(&dir, &[("CHANNEL", "stable"), ("PATCH", "true")]), "2.0.1");
     assert_eq!(version(&dir, &[("CHANNEL", "stable")]), "2.1.0");
-    assert_eq!(plan(&dir, &[("CHANNEL", "beta"), ("BETA_AGE_DAYS", "12")]), "go=false\n");
-    assert_eq!(version(&dir, &[("CHANNEL", "beta"), ("BETA_AGE_DAYS", "13")]), "2.1.0-beta.1");
+    assert_eq!(plan(&dir, &[("CHANNEL", "beta"), ("BETA_AGE_DAYS", "26")]), "go=false\n");
+    assert_eq!(version(&dir, &[("CHANNEL", "beta"), ("BETA_AGE_DAYS", "27")]), "2.1.0-beta.1");
     git(&dir, &["tag", "v2.1.0-beta.9"]);
     commit("more");
     branch("beta");
