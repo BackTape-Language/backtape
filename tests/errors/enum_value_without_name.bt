@@ -1,0 +1,9 @@
+enum Light { Red, Green }
+
+fn next(l: Light) -> Light {
+    match l {
+        Red => Green
+        Green => Light.Red
+    }
+}
+print! next(Light.Red)

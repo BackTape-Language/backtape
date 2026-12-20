@@ -166,6 +166,10 @@ Found by playing EZwrap with beginner programs:
   without brackets takes only one short value, so it read as `assert(x)` and then `> 3`. It now says that
   `assert` takes only one short value there, and to write `assert(x > 3)`, or `assert(x == 4, "message")`.
 
+- A bare enum value where the enum's name is needed (`Red => Green` instead of `Red => Light.Green`) said
+  "'Green' does not exist" and "make it first with 'Green := ...'", which sends a beginner the wrong way. The
+  help now says `'Green' is a value of 'Light': write Light.Green`.
+
 - The playground (the try-it page) runs EZwrap: pick the language, and a program is run as `main.ez`. It also
   has a Version picker: Stable is the latest release, Nightly is the newest code, so a new feature can be tried
   without touching an installed copy. Pages builds both interpreters (Stable from its own release tag) and

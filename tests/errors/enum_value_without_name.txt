@@ -1,0 +1,4 @@
+enum_value_without_name.bt:5:16: error: 'Green' does not exist
+          Red => Green
+                 ^^^^^
+  help: 'Green' is a value of 'Light': write Light.Green
