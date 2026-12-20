@@ -105,18 +105,32 @@ fn a_call_into_an_imported_file_gets_its_bang() {
     assert_eq!(stdout(&bt(&[Path::new("run"), &main])), "8\nhi\n");
 }
 
-/// `bt test` reads `.ez` files; `bt fmt` does not format them yet, and leaves them as they are.
+/// `bt test` reads `.ez` files.
 #[test]
-fn bt_test_reads_ez_files_and_bt_fmt_leaves_them_alone() {
+fn bt_test_reads_ez_files() {
     let file = scratch("tools").join("sums.ez");
-    let text = "def test_adds() { assert(1 + 1 == 2, \"sum\") }\n\ndef test_prints() {\n    print \"x\"\n}\n";
-    std::fs::write(&file, text).unwrap();
+    std::fs::write(&file, "def test_adds() { assert(1 + 1 == 2, \"sum\") }\n\ndef test_prints() {\n    print \"x\"\n}\n").unwrap();
     let o = bt(&[Path::new("test"), &file]);
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && said.contains("ok      test_adds") && said.contains("ok      test_prints") && !said.contains("test_prints!"), "{said}{}", String::from_utf8_lossy(&o.stderr));
-    let o = bt(&[Path::new("fmt"), &file]);
-    assert_eq!(o.status.code(), Some(2));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+/// `bt fmt` lays out `.ez` files like `.bt` files: same words, same output, a second run changes nothing, and a
+/// folder means its `.ez` files too.
+#[test]
+fn bt_fmt_formats_ez_files() {
+    let dir = scratch("fmt");
+    let file = dir.join("messy.ez");
+    let messy = "def  add( a:int,b:int )->int{\n  a+b\n}\ntotal=0\nfor n in 0..4 {\ntotal=total+add(n,1)\n}\n\n\n\nprint \"total {total}\"\n";
+    std::fs::write(&file, messy).unwrap();
+    let before = stdout(&bt(&[Path::new("run"), &file]));
+    let o = bt(&[Path::new("fmt"), Path::new("--check"), &dir]);
+    assert_eq!(o.status.code(), Some(1), "--check names a file that would change: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    stdout(&bt(&[Path::new("fmt"), &dir]));
+    let tidy = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(tidy, "def add(a: int, b: int) -> int {\n    a + b\n}\ntotal = 0\nfor n in 0..4 {\n    total = total + add(n, 1)\n}\n\nprint \"total {total}\"\n");
+    assert_eq!(stdout(&bt(&[Path::new("run"), &file])), before);
+    assert_eq!(bt(&[Path::new("fmt"), Path::new("--check"), &file]).status.code(), Some(0));
 }
 
 /// The example in `examples/` builds and runs.

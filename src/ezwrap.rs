@@ -78,6 +78,11 @@ fn back(edits: &[Edit], line: u32, g: u32) -> u32 {
     (g as i64 - shift) as u32
 }
 
+/// The plain BackTape of `.ez` text, or `None` when its brackets do not balance.
+pub fn plain(text: &str, folder: &Path) -> Option<String> {
+    translate(text, folder).map(|t| t.0)
+}
+
 fn translate(text: &str, folder: &Path) -> Option<(String, Vec<Edit>)> {
     let items = flatten(text)?;
     let funcs = functions(&items);

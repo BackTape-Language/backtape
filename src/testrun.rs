@@ -26,7 +26,7 @@ fn declares_a_test(text: &str) -> bool {
 /// are packages and build output, not the program's own files. Links are not followed, to a folder or to a
 /// file: a link back to its own folder cannot make the search go round, and a file outside the folder is not
 /// touched by asking for the folder. What could not be read goes to `problems`. `bt fmt` uses this too.
-pub fn bt_files_below(folder: &Path, found: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
+pub fn bt_files_below(folder: &Path, ez: bool, found: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
     let mut entries = Vec::new();
     let listing = match std::fs::read_dir(folder) {
         Ok(listing) => listing,
@@ -43,9 +43,9 @@ pub fn bt_files_below(folder: &Path, found: &mut Vec<PathBuf>, problems: &mut Ve
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         if kind.is_dir() {
             if !(name.starts_with('.') || name == "bt_modules" || name == "target") {
-                bt_files_below(&path, found, problems);
+                bt_files_below(&path, ez, found, problems);
             }
-        } else if kind.is_file() && name.ends_with(".bt") {
+        } else if kind.is_file() && (name.ends_with(".bt") || ez && name.ends_with(".ez")) {
             found.push(path);
         }
     }
@@ -54,7 +54,7 @@ pub fn bt_files_below(folder: &Path, found: &mut Vec<PathBuf>, problems: &mut Ve
 /// The `.bt` files of a folder that declare a test, in name order.
 fn tests_below(folder: &Path, found: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
     let mut all = Vec::new();
-    bt_files_below(folder, &mut all, problems);
+    bt_files_below(folder, false, &mut all, problems);
     for path in all {
         match std::fs::read_to_string(&path) {
             Ok(text) if declares_a_test(&text) => found.push(path),
