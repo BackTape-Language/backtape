@@ -1,0 +1,4 @@
+print_a_file.bt:2:5: error: 'print!' cannot show a file
+      print! out, "hello"
+      ^^^^^^
+  help: put text in a file with write!(file, text)

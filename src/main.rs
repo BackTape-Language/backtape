@@ -131,10 +131,12 @@ impl Error {
             Some((text, col, len)) => (text.as_str(), *col, *len),
             None => (source, self.col, self.len),
         };
-        let mut out = format!("{file}:{line}:{col}: {}: {}", paint.bold_red("error"), self.msg);
+        // and in its spelling: no `!` on names, `=` and not `:=`.
+        let say = |m: &str| if written.is_some() { ezwrap::in_ez(m) } else { m.to_string() };
+        let mut out = format!("{file}:{line}:{col}: {}: {}", paint.bold_red("error"), say(&self.msg));
         out.push_str(&Self::snippet(&paint, text, self.line, col, len));
         if let Some(help) = &self.help {
-            out.push_str(&format!("\n  {}: {help}", paint.green("help")));
+            out.push_str(&format!("\n  {}: {}", paint.green("help"), say(help)));
         }
         if let Some((line, col, what)) = &self.also {
             let (file, shown) = Self::place(path, source, *line);
@@ -143,7 +145,7 @@ impl Error {
                 Some((text, col, len)) => (text.as_str(), *col, *len),
                 None => (source, *col, 1),
             };
-            out.push_str(&format!("\n{file}:{shown}:{col}: {}: {what}", paint.cyan("note")));
+            out.push_str(&format!("\n{file}:{shown}:{col}: {}: {}", paint.cyan("note"), say(what)));
             out.push_str(&Self::snippet(&paint, text, *line, col, 1));
         }
         out
@@ -963,7 +965,15 @@ mod tests {
         let sweeper = std::fs::File::open(lock_path(&held)).unwrap();
         assert!(sweeper.try_lock().is_err(), "the owner holds it");
         drop(lock);
-        sweep(&temp, 10_000_000_000_000_000);
+        // A lock goes when the last copy of its file handle closes, and a process another test starts at this very
+        // moment briefly holds a copy. So the sweep may have to run again, as the next `bt` run would.
+        for _ in 0..200 {
+            sweep(&temp, 10_000_000_000_000_000);
+            if !held.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         assert!(!held.exists(), "once the lock is released the folder goes");
         std::fs::remove_dir_all(&temp).unwrap();
     }

@@ -1,0 +1,3 @@
+with out := create! "x.txt" {
+    print! out, "hello"
+}

@@ -1,0 +1,4 @@
+function_reads_outer_variable.bt:3:13: error: 'rate' does not exist
+      price * rate
+              ^^^^
+  help: a function cannot see a variable made outside it: pass it in as a parameter, or make it a constant with '$'

@@ -128,6 +128,8 @@ struct Checker<'a> {
     errors: Vec<Error>,
     /// Names whose declaration was a mistake: using them is not another one.
     poisoned: HashSet<String>,
+    /// While the functions are checked: the names the top level makes, which a function cannot see.
+    top_names: HashSet<String>,
     /// Files whose `with` block has ended.
     dead_files: HashSet<String>,
     /// The next call is the opener of a `with`.
@@ -570,6 +572,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         comptime_floor: 0,
         errors: Vec::new(),
         poisoned: HashSet::new(),
+        top_names: HashSet::new(),
         dead_files: HashSet::new(),
         in_opener: false,
     };
@@ -596,12 +599,14 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     }
     ck.scopes.clear();
 
+    ck.top_names = prog.main.iter().filter_map(|s| if let Stmt::Let { name, .. } = s { Some(name.clone()) } else { None }).collect();
     for f in &mut prog.funcs {
         if let Err(e) = ck.func(f) {
             ck.note(e);
         }
     }
 
+    ck.top_names.clear();
     ck.ret = Ty::Unit;
     ck.prelude = false;
     ck.runtime = false;
@@ -1433,7 +1438,11 @@ impl Checker<'_> {
                     None if self.poisoned.contains(name) => return Err(Error::new(0, 0, String::new())),
                     None => {
                         let names = self.scopes.iter().flat_map(Scope::iter).map(|v| v.name.as_str()).chain(self.sigs.keys().map(String::as_str));
-                        let help = closest(name, names).map_or_else(|| format!("make it first with '{name} := ...'"), |n| format!("did you mean '{n}'?"));
+                        let help = if self.top_names.contains(name) {
+                            "a function cannot see a variable made outside it: pass it in as a parameter, or make it a constant with '$'".to_string()
+                        } else {
+                            closest(name, names).map_or_else(|| format!("make it first with '{name} := ...'"), |n| format!("did you mean '{n}'?"))
+                        };
                         return Err(Error::new(line, col, format!("'{name}' does not exist")).len(name.chars().count()).help(help));
                     }
                 }
@@ -1985,6 +1994,9 @@ impl Checker<'_> {
         use Ty::*;
         let list = |t: Ty| List(Box::new(t));
         let ty = match (name, &types[..]) {
+            ("print!" | "show!", _) if types.contains(&File) => {
+                return Err(Error::new(line, col, format!("'{name}' cannot show a file")).len(name.chars().count()).help("put text in a file with write!(file, text)"));
+            }
             ("print!" | "show!", _) => Unit,
             ("read!", [Str]) => Str,
             ("read!", [Str, Int]) => list(Int),
