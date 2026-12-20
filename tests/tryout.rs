@@ -193,3 +193,14 @@ fn a_tryout_download_that_does_not_match_its_checksum_is_not_installed() {
     assert!(said(&o).contains("does not match"), "{}", said(&o));
     assert!(!dir.join("home/tryouts/beta").exists());
 }
+
+#[test]
+fn a_tryout_cannot_call_c_or_the_system() {
+    let dir = scratch("system");
+    let o = tryout(&dir, "main.bt", "extern \"libc\" \"getpid\" fn pid() -> int\nprint! pid()\n");
+    assert!(!o.status.success());
+    assert!(said(&o).contains("main.bt:1:1") && said(&o).contains("a tryout cannot call C or the system"), "{}", said(&o));
+    let o = tryout(&dir, "main.bt", "r := syscall!(39)\nprint! r\n");
+    assert!(!o.status.success());
+    assert!(said(&o).contains("main.bt:1:6") && said(&o).contains("a tryout cannot call C or the system"), "{}", said(&o));
+}

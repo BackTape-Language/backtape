@@ -35,6 +35,10 @@ pub fn refuse(source: &str) -> Result<(), Error> {
                 "a tryout cannot run foreign code",
                 "the foreign block is translated by another program; 'bt run' allows it",
             ),
+            "extern" | "syscall!" => (
+                "a tryout cannot call C or the system",
+                "'extern' and 'syscall!' are for compiled programs; 'bt run' allows them",
+            ),
             _ => continue,
         };
         return Err(Error::new(t.line, t.col, msg.into()).len(word.chars().count()).help(help));
