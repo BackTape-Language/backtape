@@ -449,6 +449,21 @@ fn say(out: &mut impl Write, text: &str) -> Result<(), String> {
     out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|e| format!("cannot write the output: {e}"))
 }
 
+/// A new file with the mode the old one has from the first moment, so a private file's text is never readable by
+/// others in the new file before its mode is set.
+fn new_file_like(path: &Path, perms: &std::fs::Permissions) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(perms.mode());
+    }
+    #[cfg(not(unix))]
+    let _ = perms;
+    options.open(path)
+}
+
 /// Puts `text` in the place of the file, if it still holds `old`. The text goes into a new file beside it
 /// first, so a write that fails or stops halfway leaves the file as it was. A link stays a link.
 fn replace(path: &Path, old: &str, text: &str) -> Result<(), String> {
@@ -456,7 +471,7 @@ fn replace(path: &Path, old: &str, text: &str) -> Result<(), String> {
     let perms = std::fs::metadata(&real).map_err(|e| e.to_string())?.permissions();
     let name = real.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let tmp = real.with_file_name(format!(".{name}.fmt-{}.tmp", std::process::id()));
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| e.to_string())?;
+    let mut out = new_file_like(&tmp, &perms).map_err(|e| e.to_string())?;
     let done = (|| -> Result<(), String> {
         out.write_all(text.as_bytes()).and_then(|()| out.sync_all()).map_err(|e| e.to_string())?;
         std::fs::set_permissions(&tmp, perms).map_err(|e| e.to_string())?;
@@ -605,6 +620,18 @@ mod tests {
         replace(&file, "x:=1\n", "x := 1\n").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "x := 1\n");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_new_file_has_the_old_mode_from_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bt-fmt-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = new_file_like(&dir.join("private"), &std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(made.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
