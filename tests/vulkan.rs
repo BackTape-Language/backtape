@@ -1,8 +1,14 @@
 //! `bt shader --spirv`: the SPIR-V a Vulkan helper would run, as a listing. With the SPIRV-Tools programs
 //! on the PATH the listing is also assembled and checked by `spirv-val`; without them those parts are skipped.
 
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+
+#[path = "../src/kernel.rs"]
+#[allow(dead_code)]
+mod kernel;
+use kernel::{Bin, Kernel, Op};
 
 const BT: &str = env!("CARGO_BIN_EXE_bt");
 
@@ -83,4 +89,156 @@ fn every_kind_of_kernel_assembles_and_passes_the_validator() {
         checked += 1;
     }
     assert_eq!(checked, 9);
+}
+
+// The helper, `bt-feature-vulkan`: the same kernel run on a GPU and by a plain evaluator must agree.
+
+const HELPER: &str = env!("CARGO_BIN_EXE_bt-feature-vulkan");
+
+/// True when a GPU with 64-bit integers can be used here. A machine without one skips these tests, unless
+/// `BT_REQUIRE_VULKAN` is set (the CI job that installs a software Vulkan driver sets it).
+fn gpu() -> bool {
+    let up = Command::new(HELPER).arg("probe").output().is_ok_and(|o| o.status.success());
+    if !up {
+        assert!(std::env::var_os("BT_REQUIRE_VULKAN").is_none_or(|v| v.is_empty()), "BT_REQUIRE_VULKAN is set, but there is no usable Vulkan");
+        eprintln!("no Vulkan with 64-bit integers here: skipped");
+    }
+    up
+}
+
+#[derive(Clone, Copy)]
+enum V {
+    I(i64),
+    B(bool),
+}
+
+/// What a kernel means, one item at a time and without a GPU: the numbers wrap, as they do on both.
+fn evaluate(k: &Kernel, item: i64, captured: &[i64]) -> i64 {
+    let mut s: Vec<V> = Vec::new();
+    let int = |v: Option<V>| match v {
+        Some(V::I(i)) => i,
+        _ => panic!("a number was needed"),
+    };
+    let truth = |v: Option<V>| match v {
+        Some(V::B(b)) => b,
+        _ => panic!("a truth value was needed"),
+    };
+    for op in &k.ops {
+        match *op {
+            Op::Item => s.push(V::I(item)),
+            Op::Captured(i) => s.push(V::I(captured[i as usize])),
+            Op::Const(c) => s.push(V::I(c)),
+            Op::Neg => {
+                let x = int(s.pop());
+                s.push(V::I(x.wrapping_neg()))
+            }
+            Op::BitNot => {
+                let x = int(s.pop());
+                s.push(V::I(!x))
+            }
+            Op::Abs => {
+                let x = int(s.pop());
+                s.push(V::I(x.wrapping_abs()))
+            }
+            Op::Not => {
+                let x = truth(s.pop());
+                s.push(V::B(!x))
+            }
+            Op::Select => {
+                let (no, yes, cond) = (int(s.pop()), int(s.pop()), truth(s.pop()));
+                s.push(V::I(if cond { yes } else { no }))
+            }
+            Op::Min | Op::Max => {
+                let (b, a) = (int(s.pop()), int(s.pop()));
+                s.push(V::I(if *op == Op::Min { a.min(b) } else { a.max(b) }))
+            }
+            Op::Bin(op) => {
+                let (y, x) = (s.pop().unwrap(), s.pop().unwrap());
+                s.push(match (op, x, y) {
+                    (Bin::And, V::B(a), V::B(b)) => V::B(a && b),
+                    (Bin::Or, V::B(a), V::B(b)) => V::B(a || b),
+                    (op, V::I(a), V::I(b)) => match op {
+                        Bin::Add => V::I(a.wrapping_add(b)),
+                        Bin::Sub => V::I(a.wrapping_sub(b)),
+                        Bin::Mul => V::I(a.wrapping_mul(b)),
+                        Bin::Div => V::I(a.wrapping_div(b)),
+                        Bin::Rem => V::I(a.wrapping_rem(b)),
+                        Bin::BitAnd => V::I(a & b),
+                        Bin::BitOr => V::I(a | b),
+                        Bin::BitXor => V::I(a ^ b),
+                        Bin::Shl => V::I(a << b),
+                        Bin::Shr => V::I(a >> b),
+                        Bin::Eq => V::B(a == b),
+                        Bin::Ne => V::B(a != b),
+                        Bin::Lt => V::B(a < b),
+                        Bin::Le => V::B(a <= b),
+                        Bin::Gt => V::B(a > b),
+                        Bin::Ge => V::B(a >= b),
+                        Bin::And | Bin::Or => panic!("and/or need truth values"),
+                    },
+                    _ => panic!("mixed values"),
+                });
+            }
+        }
+    }
+    int(s.pop())
+}
+
+/// Runs `kernel` on the GPU for `n` items and returns what it sent back.
+fn on_gpu(k: &Kernel, n: u64, input: &[i64], captured: &[i64]) -> Vec<i64> {
+    let bytes = k.encode();
+    let mut request = (bytes.len() as u32).to_le_bytes().to_vec();
+    request.extend(&bytes);
+    request.extend(n.to_le_bytes());
+    request.extend((input.len() as u64).to_le_bytes());
+    request.extend(captured.iter().chain(input).flat_map(|v| v.to_le_bytes()));
+    let mut child = Command::new(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&request).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.stdout.first(), Some(&0), "status {:?}: {}", out.stdout.first(), String::from_utf8_lossy(&out.stderr));
+    out.stdout[1..].chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect()
+}
+
+#[test]
+fn the_gpu_and_the_evaluator_give_the_same_numbers_for_every_kind_of_kernel() {
+    if !gpu() {
+        return;
+    }
+    let input: Vec<i64> = vec![0, 1, -1, 2, 3, 7, -9, 100, 4_000_000_000, -4_000_000_000, i64::MAX, i64::MIN + 1, 1 << 40];
+    let captured = [4, -9];
+    for text in [
+        "item cap:0 add cap:1 sub",
+        "item int:3 mul item int:3 div add item int:5 rem sub",
+        "item cap:0 bitand item cap:1 bitxor bitor bitnot neg",
+        "item int:2 shl item int:1 shr add",
+        "item int:1 gt item int:50 lt and item int:-1 eq or item item neg select",
+        "item int:3 ne not item bitnot item abs select",
+        "item cap:0 min item cap:1 max add",
+        "item int:3 ge item item int:0 le int:1 int:2 select select",
+        "item int:9223372036854775807 mul int:-9223372036854775808 sub",
+    ] {
+        let k = Kernel::from_text(text, 2, true).unwrap();
+        let want: Vec<i64> = input.iter().map(|&x| evaluate(&k, x, &captured)).collect();
+        assert_eq!(on_gpu(&k, input.len() as u64, &input, &captured), want, "kernel: {text}");
+    }
+}
+
+#[test]
+fn a_range_counts_up_from_its_start_and_a_large_run_is_complete() {
+    if !gpu() {
+        return;
+    }
+    let k = Kernel::from_text("item item mul cap:0 add", 1, false).unwrap();
+    let n = 100_000u64;
+    let got = on_gpu(&k, n, &[-50_000], &[7]);
+    let want: Vec<i64> = (0..n as i64).map(|i| (i - 50_000) * (i - 50_000) + 7).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_request_the_helper_cannot_take_is_answered_with_a_status_and_not_a_crash() {
+    let mut child = Command::new(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"\x04\0\0\0nope").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.stdout, [2]);
 }

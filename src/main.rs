@@ -250,7 +250,7 @@ const HELP: &str = "BackTape
       --exe                  macOS arm64: compile C or C++ with clang or gcc, then decompile
   (rust!, c! and cpp! blocks in a .bt file are translated as it is built)
   bt feature add|remove NAME | list | path NAME
-                             optional helpers (rust, cpp, windows-arm64), downloaded for this version and checked
+                             optional helpers (rust, cpp, vulkan, windows-arm64), downloaded for this version and checked
   bt setup toolchain         install the optional helpers in one go (--default, --only NAME,NAME, --list, --carry-over); asks when run by hand
   bt new NAME                make the folder NAME with a starter project: main.bt, a test, bt.toml, README.md
   bt completions zsh|bash|fish   print a tab-completion script (for example: bt completions zsh > ~/.zfunc/_bt)

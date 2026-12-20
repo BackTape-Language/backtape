@@ -280,8 +280,8 @@ fn setup_without_a_flag_and_without_a_terminal_says_how_and_does_not_wait() {
 fn setup_asks_a_or_b_and_b_asks_for_each_one() {
     let dir = scratch("setup-ask");
     let (release, home) = (two(&dir), dir.join("home"));
-    // b: yes to rust, no to cpp (and no to windows-arm64 where it is asked).
-    let custom = setup(&home, Some(&release), &[], Some("b\ny\nn\nn\n"), true);
+    // b: yes to rust, no to cpp and vulkan (and no to windows-arm64 where it is asked).
+    let custom = setup(&home, Some(&release), &[], Some("b\ny\nn\nn\nn\n"), true);
     let (out, err) = text(&custom);
     assert!(custom.status.success(), "{out}{err}");
     assert!(out.contains("[a] Default") && out.contains("[b] Custom"), "{out}");

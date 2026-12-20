@@ -67,7 +67,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           tar -czf ${{ matrix.name }}.tar.gz -C target/${{ matrix.target }}/release bt
-          for f in rust cpp; do
+          for f in rust cpp vulkan; do
             tar -czf bt-feature-$f-${NAME#bt-}.tar.gz -C target/${{ matrix.target }}/release bt-feature-$f
           done
           tar -czf bt-feature-windows-arm64-${NAME#bt-}.tar.gz -C target bt-feature-windows-arm64
@@ -79,7 +79,7 @@ jobs:
         run: |
           Compress-Archive -Path target/${{ matrix.target }}/release/bt.exe -DestinationPath ${{ matrix.name }}.zip
           $suffix = "${{ matrix.name }}".Substring(3)
-          foreach ($f in "rust", "cpp") {
+          foreach ($f in "rust", "cpp", "vulkan") {
             Compress-Archive -Path "target/${{ matrix.target }}/release/bt-feature-$f.exe" -DestinationPath "bt-feature-$f-$suffix.zip"
           }
           if (Test-Path target/bt-feature-windows-arm64.exe) {

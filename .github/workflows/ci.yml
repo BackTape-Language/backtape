@@ -55,6 +55,12 @@ jobs:
           cargo build --release
           target/release/bt.exe build tests/programs/hello.bt -o h.exe
           target/release/bt.exe inspect h.exe | grep windows-arm64
+      # A software Vulkan driver (lavapipe), so the Vulkan helper's results are checked on a real driver.
+      - name: A Vulkan driver
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       # Release builds do not check for overflow, so one machine also tests a build that does.
       - if: matrix.os == 'ubuntu-latest'
         run: cargo test --no-fail-fast
@@ -67,6 +73,7 @@ jobs:
           BT_REQUIRE_NODE: "1"
           BT_REQUIRE_RUSTC: "1"
           BT_REQUIRE_CLANG: "1"
+          BT_REQUIRE_VULKAN: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
       # Off by default, so the tests above never cross-build for it.
       # A default bt leaves the arm64 program out, and the script must then run the x64 one.
       - name: A one-file script, with and without an arm64 program

@@ -7,7 +7,7 @@ use crate::sha256::sha256;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-pub const NAMES: [&str; 3] = ["rust", "cpp", WINDOWS_ARM];
+pub const NAMES: [&str; 4] = ["rust", "cpp", "vulkan", WINDOWS_ARM];
 /// Not a translator: a whole `bt` with this target switched on, which `bt` hands the build to.
 pub const WINDOWS_ARM: &str = "windows-arm64";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -234,7 +234,7 @@ pub fn list() -> Result<String, String> {
 }
 
 pub fn cli(args: &[String]) -> Result<i32, String> {
-    let usage = "usage: bt feature add NAME | remove NAME | list | path NAME   (NAME is rust, cpp or windows-arm64)";
+    let usage = "usage: bt feature add NAME | remove NAME | list | path NAME   (NAME is rust, cpp, vulkan or windows-arm64)";
     match args {
         [c, name] if c != "list" && name == WINDOWS_ARM && windows_arm_built_in() => println!("{name} is built into this bt"),
         [c, name] if c == "add" => {

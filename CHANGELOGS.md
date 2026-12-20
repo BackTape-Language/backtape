@@ -12,7 +12,13 @@ The newest section is the notes of the next release.
   into a SPIR-V compute shader for Vulkan 1.1 with 64-bit integers, as words and as a listing.
   `bt shader --spirv FILE` prints that listing for every `gpu each` loop, or why the loop stays on the CPU.
   The tests assemble and validate every kind of kernel with `spirv-as` and `spirv-val` when SPIRV-Tools is
-  installed. Nothing has run on a GPU yet: that needs the helper and a Vulkan driver (lavapipe on CI).
+  installed.
+- **`bt-feature-vulkan`, the program that runs a kernel on a Vulkan GPU** (`bt feature add vulkan`). It loads
+  the system's Vulkan library when it starts, so it is one static file and answers "no GPU" where Vulkan is not
+  installed. A request on its standard input carries the kernel and the numbers; the reply carries the results,
+  or a status that says to use the CPU. It needs a GPU with 64-bit integers (`shaderInt64`). The tests run
+  every kind of kernel on the GPU and by a plain evaluator and compare the numbers; on Linux CI that is lavapipe,
+  Mesa's software driver. Compiled programs do not start it yet.
 
 ## 2.1.0 (not released yet)
 

@@ -598,7 +598,7 @@ bt shader [--spirv] FILE   print the WGSL for each 'gpu each' loop, or why it st
                            the Vulkan SPIR-V listing instead
 bt add NAME[@VERSION]      add a crates.io crate, translated (also: bt remove NAME, bt update)
 bt translate PATH...       Rust, C or C++ into BackTape (-o DIR; -I, -D for C; --exe)
-bt feature add NAME        install rust, cpp or windows-arm64 (also: remove, list, path)
+bt feature add NAME        install rust, cpp, vulkan or windows-arm64 (also: remove, list, path)
 bt setup toolchain         install them in one go: asks a or b by hand; --default, --only NAME,NAME,
                            --list (with download sizes), --carry-over (what the version before had)
 bt new NAME                make the folder NAME with main.bt (it has a test_ function), bt.toml, README.md;
