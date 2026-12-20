@@ -1,12 +1,13 @@
 name: Channels
-# stable: monthly. beta: every two weeks. nightly: every push to main or nightly.
+# stable: monthly, on the 1st. beta: monthly, on the 15th, about two weeks after each stable, with a NEWLOG.md.
+# nightly: every push to main or nightly.
 #
 # A commit reaches stable or beta by being pushed to that branch once it has been reviewed. The
 # schedule releases what is there, if it has not been released and the tests pass on that commit.
 on:
   schedule:
     - cron: "17 3 1 * *" # stable
-    - cron: "17 5 * * 1" # beta: looked at weekly, released when the last one is 13 days old
+    - cron: "17 5 15 * *" # beta: the 15th; a beta younger than 27 days (a second run by mistake) waits
   push:
     branches: [main, nightly]
   workflow_dispatch:
