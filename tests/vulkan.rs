@@ -242,3 +242,45 @@ fn a_request_the_helper_cannot_take_is_answered_with_a_status_and_not_a_crash() 
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.stdout, [2]);
 }
+
+// A compiled Linux program that has a `gpu each` starts the helper, and does the loop itself when that fails.
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compiled_program_uses_the_helper_and_does_the_loop_itself_when_it_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("program");
+    let source = "k := 3\nxs := range(0, 200000)\na := gpu each x in xs -> x * x + k\nprint! a[0]\nprint! a[199999]\nb := gpu each i in 0..100000 -> i * 2 - k\nprint! b[99999]\n";
+    std::fs::write(dir.join("g.bt"), source).unwrap();
+    let built = Command::new(BT).current_dir(&dir).args(["build", "g.bt", "-o", "g"]).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let want = "3\n39999600004\n199995\n";
+
+    let run = |helper: Option<&str>| {
+        let mut c = Command::new(dir.join("g"));
+        c.current_dir(&dir).env("HOME", dir.join("nohome"));
+        if let Some(h) = helper {
+            c.env("BT_VULKAN_HELPER", h);
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+
+    // The real helper, behind a script that leaves a line each time it is started.
+    let trace = dir.join("trace");
+    let script = dir.join("wrap.sh");
+    std::fs::write(&script, format!("#!/bin/sh\necho ran >> '{}'\nexec '{}' \"$@\"\n", trace.display(), HELPER)).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let got = run(Some(script.to_str().unwrap()));
+    assert_eq!(got, want);
+    let started = std::fs::read_to_string(&trace).map_or(0, |t| t.lines().count());
+    if gpu() {
+        assert_eq!(started, 2, "each of the two loops should start the helper once");
+    }
+
+    // A helper that exits at once, one that is not there, and no helper named at all: the same answers.
+    assert_eq!(run(Some("/bin/false")), want);
+    assert_eq!(run(Some("/nonexistent/helper")), want);
+    assert_eq!(run(None), want);
+}

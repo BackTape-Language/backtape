@@ -244,10 +244,11 @@ fn has(home: &Path, name: &str) -> bool {
     home.join("features").join(VERSION).join(name).join(exe(name)).is_file()
 }
 
-/// A release with the rust and cpp features in it. The windows-arm64 download is not made, so asking for it fails.
+/// A release with the rust, cpp and vulkan features in it. The windows-arm64 download is not made, so asking for it fails.
 fn two(dir: &Path) -> PathBuf {
     release(dir, "rust");
-    release(dir, "cpp")
+    release(dir, "cpp");
+    release(dir, "vulkan")
 }
 
 const ARM_BUILT_IN: bool = cfg!(all(windows, target_arch = "aarch64"));

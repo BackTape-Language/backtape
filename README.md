@@ -150,7 +150,7 @@ Next: [the language](#the-language), or `bt help` for every command.
 |---|---|
 | Compiling is one-way | `bt decompile` turns programs back into BackTape |
 | Shipping means one build per system | `--target` cross-builds from any machine; `--polyglot` makes one script that runs on all three |
-| Using the GPU means a second language and a pile of setup | `gpu each` (Metal on macOS) |
+| Using the GPU means a second language and a pile of setup | `gpu each` (Metal on macOS, Vulkan on Linux) |
 | Using all cores means threads, locks and care | `each` splits large pure work by itself |
 | Compile-time code is a separate macro language | `$ expr` is ordinary BackTape, run while compiling |
 | Readable or fast, pick one | Plain syntax, native code, no garbage collector |
@@ -201,7 +201,7 @@ print! wadd(big, 1)                      // wraps on purpose: -92233720368547758
 
 // transforming lists, on all cores when it pays
 evens := each x in xs where x % 2 == 0 -> x * 3
-hot := gpu each x in xs -> x * x         // GPU on macOS, CPU elsewhere
+hot := gpu each x in xs -> x * x         // GPU on macOS (Metal) and Linux (Vulkan), CPU elsewhere
 
 // maps: keys are int or str, and stay in the order they arrived
 plays := {"Hiss": 3, "Hum": 0}
@@ -832,8 +832,12 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 
 ## Limits
 
-- GPU execution is Metal (macOS) only. Elsewhere `gpu each` runs on the CPU. `bt shader` gives you the
-  WGSL; there is no built-in WebGPU runtime. Only loops over `int` lists (and `bool` lists) get a shader:
+- GPU execution is Metal on an Apple-silicon Mac, and Vulkan on Linux with `bt feature add vulkan`. Elsewhere
+  `gpu each` runs on the CPU. The Vulkan program (`bt-feature-vulkan`) is started by the compiled program for a
+  loop of 65536 items or more, and needs a Vulkan driver with 64-bit integers (`shaderInt64`); with no helper,
+  no driver, or any error, the loop runs on the CPU and gives the same numbers. Set `BT_VULKAN_HELPER` to the
+  path of a helper to use that one for every loop size. `bt shader` gives you the WGSL (`--spirv`: the Vulkan
+  listing); there is no built-in WebGPU runtime. Only loops over `int` lists (and `bool` lists) get a shader:
   a GPU has 32-bit floats and BackTape's are 64-bit, so a float loop would give other answers on the GPU
   than on the CPU. Such a loop runs on the CPU, and `bt shader` says why for every loop that does.
 - Whole numbers stop at the 64-bit edge (see **Maths**), and the check costs between nothing and 20% on code that

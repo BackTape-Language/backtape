@@ -49,6 +49,11 @@ unsafe fn open_library(path: &str) -> Handle {
     {
         LoadLibraryA(path.as_ptr())
     }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        null_mut()
+    }
 }
 
 unsafe fn symbol(library: Handle, name: &str) -> Handle {
@@ -60,6 +65,11 @@ unsafe fn symbol(library: Handle, name: &str) -> Handle {
     #[cfg(windows)]
     {
         GetProcAddress(library, name.as_ptr())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (library, name);
+        null_mut()
     }
 }
 
