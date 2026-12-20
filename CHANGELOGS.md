@@ -160,6 +160,10 @@ Found by playing EZwrap with beginner programs:
   `lines("notes.txt")` used to be the lines of the text "notes.txt", which nobody wants. `lines(text)` of a
   variable, and `lines` anywhere but a one-line `for ... in lines("...") {`, are still the lines of a text.
 
+- `assert x > 3` (and `assert add(1, 2) == 3`) said "'assert' does not work with (int)", because a call written
+  without brackets takes only one short value, so it read as `assert(x)` and then `> 3`. It now says that
+  `assert` takes only one short value there, and to write `assert(x > 3)`, or `assert(x == 4, "message")`.
+
 ## 2.0.1
 
 The first stable release with the new versioning (`2.Y.Z`) and three release channels. 2.0.0 went out
