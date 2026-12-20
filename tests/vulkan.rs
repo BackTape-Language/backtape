@@ -284,3 +284,9 @@ fn a_compiled_program_uses_the_helper_and_does_the_loop_itself_when_it_fails() {
     assert_eq!(run(Some("/nonexistent/helper")), want);
     assert_eq!(run(None), want);
 }
+
+#[test]
+fn the_helper_says_its_name_and_version_for_the_installer() {
+    let out = Command::new(HELPER).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("bt-feature-vulkan {}", env!("CARGO_PKG_VERSION")));
+}

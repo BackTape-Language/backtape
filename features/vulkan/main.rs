@@ -672,6 +672,10 @@ fn serve() -> Result<(), (u8, String)> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("bt-feature-vulkan {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("probe") {
         match unsafe { start() } {
             Ok(_) => println!("ok"),
