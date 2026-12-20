@@ -45,6 +45,7 @@ fn release(dir: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(&pack).unwrap();
     let built = match name {
         "rust" => env!("CARGO_BIN_EXE_bt-feature-rust"),
+        "vulkan" => env!("CARGO_BIN_EXE_bt-feature-vulkan"),
         _ => env!("CARGO_BIN_EXE_bt-feature-cpp"),
     };
     std::fs::copy(built, pack.join(exe(name))).unwrap();
