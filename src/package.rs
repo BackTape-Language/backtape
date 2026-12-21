@@ -616,7 +616,9 @@ fn install(project: &Path, mut manifest: Manifest, keep_versions: bool) -> Resul
                     let sum = hex(&sha256::sha256(&text));
                     if package.is_lib {
                         lock_lines.push(format!("module {} {relative} {sum}", package.lib));
-                        told.push_str(&format!("added {} {}: import \"{}\"\n", package.name, package.version, package.lib));
+                        let nothing = String::from_utf8_lossy(&text).lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with("//"));
+                        let empty = if nothing { " (nothing in it could be translated, so the module is empty)" } else { "" };
+                        told.push_str(&format!("added {} {}: import \"{}\"{empty}\n", package.name, package.version, package.lib));
                     } else {
                         lock_lines.push(format!("program {} {relative} {sum}", package.name));
                         told.push_str(&format!("added the program {} {}: bt build {relative}\n", package.name, package.version));

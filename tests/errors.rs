@@ -26,3 +26,15 @@ fn every_bad_program_says_what_was_saved() {
     }
     assert!(wrong.is_empty(), "{}\nIf the change is on purpose: BLESS=1 cargo test --test errors", wrong.join("\n"));
 }
+
+#[test]
+fn a_character_you_cannot_see_is_written_out() {
+    let dir = std::env::temp_dir().join(format!("bt-errors-control-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("nul.bt"), "print! 1\0print! 2\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_bt")).args(["check", "nul.bt"]).current_dir(&dir).env("NO_COLOR", "1").output().unwrap();
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!o.status.success() && said.contains("unexpected character '\\0'"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
