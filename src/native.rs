@@ -430,11 +430,27 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
             }
         };
     }
-    // Registers that are never live still need somewhere harmless to be written.
-    let spills = slots.len() as u32 + 1;
+    // A register that is never live but is still written somewhere needs a harmless place for it.
+    // Most functions have none, and then no slot is reserved: it would only cost frame space.
+    let mut mentioned = vec![false; n];
+    mentioned[..f.params as usize].fill(true);
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        for v in used(i).into_iter().chain(i.def()) {
+            mentioned[v as usize] = true;
+        }
+    }
+    for b in &mut f.blocks {
+        b.term.each_use(&mut |op| {
+            if let Op::V(v) = *op {
+                mentioned[v as usize] = true;
+            }
+        });
+    }
+    let stray = (0..n).any(|v| mentioned[v] && loc[v] == Loc::Spill(u32::MAX));
+    let spills = slots.len() as u32 + stray as u32;
     for l in &mut loc {
         if *l == Loc::Spill(u32::MAX) {
-            *l = Loc::Spill(spills - 1);
+            *l = Loc::Spill(spills.saturating_sub(1));
         }
     }
     saved.sort_unstable();
@@ -532,5 +548,24 @@ mod overflow_tests {
         let mut shared = USES;
         shared[3] = 2;
         assert_eq!(overflow_check(&block(add), &shared), None);
+    }
+}
+
+#[cfg(test)]
+mod alloc_tests {
+    use super::*;
+
+    const TEST_REGS: Regs = Regs { caller: &[9, 10, 11], callee: &[19, 20], fp_caller: &[0, 1], fp_callee: &[8] };
+
+    /// `f(n) = n + 1`, in a numbering that skips two registers nothing mentions.
+    fn add_one() -> Func {
+        Func { name: "f".into(), params: 1, nvregs: 5, blocks: vec![Block { insts: vec![Inst::Bin(BinK::Add, 4, Op::V(0), Op::C(1))], term: Term::Ret(Op::V(4)) }] }
+    }
+
+    #[test]
+    fn a_function_with_no_spills_reserves_no_slot() {
+        let mut f = add_one();
+        let alloc = allocate(&mut f, &TEST_REGS);
+        assert_eq!(alloc.spills, 0);
     }
 }
