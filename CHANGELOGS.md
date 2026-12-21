@@ -112,6 +112,10 @@ The newest section is the notes of the next release.
 
 Found by the 2.1 playtest and a CodeRabbit review of everything since 2.0.1.
 
+- `bt add` of a crate that translates to nothing (a crate whose API is traits or macros, such as `heck` or
+  `cfg-if`) said "added" with no hint that the module is empty. It now says that nothing in it could be translated.
+- A character you cannot see (a NUL byte, say) in a program was shown raw in "unexpected character"; it is now
+  written out (`'\0'`).
 - A `c!` or `cpp!` block that includes a header from beside the program with angle brackets
   (`#include <config.h>`) was served from the translation cache after the header changed. The cache key now
   covers such headers too, and a translation is not kept if a header changed while it ran.

@@ -176,11 +176,12 @@ impl Error {
         let Some(text) = source.lines().nth((line as usize).min(last).wrapping_sub(1)) else { return String::new() };
         let col = if line as usize > last { text.chars().count() as u32 + 1 } else { col };
         let before = (col as usize).saturating_sub(1);
+        let shown: String = text.chars().map(|c| if c.is_control() && c != '\t' { '\u{FFFD}' } else { c }).collect();
         let pad: String = text.chars().take(before).map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
         // Never past the end of the line, and at least one mark.
         let room = text.chars().count().saturating_sub(before).max(1);
         let marks = "^".repeat((len as usize).clamp(1, room));
-        format!("\n  {text}\n  {pad}{}", paint.red(&marks))
+        format!("\n  {shown}\n  {pad}{}", paint.red(&marks))
     }
 }
 

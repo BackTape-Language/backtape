@@ -210,3 +210,19 @@ fn a_command_waits_for_the_folder_and_says_so() {
     assert!(said.contains("waiting for another bt command in this folder"), "{said}");
     assert!(said.contains("'nothing' is not in bt.toml"), "ran after the lock was freed: {said}");
 }
+
+#[test]
+fn a_crate_that_translates_to_nothing_says_so_when_it_is_added() {
+    let quiet = manifest("quiet", "1.0.0", "");
+    let loud = manifest("loud", "1.0.0", "");
+    let Some(p) = Project::new(
+        "empty-module",
+        &[("quiet", &quiet, "pub trait Greet {\n    fn hi(&self) -> i64;\n}\n"), ("loud", &loud, "pub fn one() -> i64 { 1 }\n")],
+    ) else {
+        return;
+    };
+    let said = p.ok(&["add", "quiet", "--path", "../quiet"]);
+    assert!(said.contains("added quiet 1.0.0") && said.contains("nothing in it could be translated"), "{said}");
+    let said = p.ok(&["add", "loud", "--path", "../loud"]);
+    assert!(said.contains("added loud 1.0.0") && !said.contains("nothing in it"), "{said}");
+}
