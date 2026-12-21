@@ -86,8 +86,10 @@ runs on Windows 11 on ARM, through Windows' own x64 emulation. Building `bt` you
 
 ## Versions and release channels
 
-A version is `2.Y.Z`. The `2` is permanent, as Rust's `1` is. `Y` goes up by one with each monthly
-release, carrying everything done that month. `Z` counts bug and security fixes to that release and
+A version is `2.Y.Z`. The `2` is permanent. **Every `2.x.x` release counts as a `0.x` version of other
+programming languages: BackTape is not fully stable yet.** A release can change the language or the
+tools in a way that breaks your code, and the changelog says when it does. `Y` goes up by one with each
+monthly release, carrying everything done that month. `Z` counts bug and security fixes to that release and
 goes back to 0 when `Y` moves. What changed is in [CHANGELOGS.md](CHANGELOGS.md).
 
 | Channel | Released | What it is | Versions |
