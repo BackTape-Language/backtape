@@ -36,5 +36,6 @@ fn a_character_you_cannot_see_is_written_out() {
     let o = Command::new(env!("CARGO_BIN_EXE_bt")).args(["check", "nul.bt"]).current_dir(&dir).env("NO_COLOR", "1").output().unwrap();
     let said = String::from_utf8_lossy(&o.stderr).into_owned();
     assert!(!o.status.success() && said.contains("unexpected character '\\0'"), "{said}");
+    assert!(!o.stderr.contains(&0), "a raw NUL is still in what bt said");
     let _ = std::fs::remove_dir_all(&dir);
 }
