@@ -672,6 +672,56 @@ fn a_multiply_by_a_constant_stops_exactly_past_the_edge() {
     }
 }
 
+/// Functions that return before they need a stack frame, and ones that look like it but must not.
+const EARLY_RETURNS: &str = "fn fib(n: int) -> int {
+    if n < 2 { return n }
+    fib(n - 1) + fib(n - 2)
+}
+fn countdown(n: int) -> int {
+    if n <= 0 { return 0 }
+    n = n - 1
+    countdown(n) + n
+}
+fn many(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int) -> int {
+    if a < 0 { return i }
+    many(a - 1, b, c, d, e, f, g, h, i + 1) + b
+}
+fn scale(x: float, n: int) -> float {
+    if n == 0 { return x }
+    scale(x * 2.0, n - 1)
+}
+fn calls_first(n: int) -> int {
+    m := fib(n)
+    if m < 2 { return m }
+    calls_first(n - 1) + m
+}
+fn looped(n: int) -> int {
+    total := 0
+    for i in 0..n { total += i }
+    if total < 10 { return total }
+    looped(n - 1) + total
+}
+print! fib(20)
+print! countdown(30)
+print! many(5, 1, 2, 3, 4, 5, 6, 7, 0)
+print! scale(1.5, 10)
+print! calls_first(12)
+print! looped(15)
+";
+
+#[test]
+fn an_early_return_keeps_every_output() {
+    let dir = scratch("early-return");
+    let src = dir.join("early.bt");
+    std::fs::write(&src, EARLY_RETURNS).unwrap();
+    let want = ok(run(&dir, BT, &["run", "--interpret", path_of(&src)]));
+    assert!(want.starts_with("6765\n"), "{want}");
+    for level in ["-O0", "-O1", "-O2", "-O3"] {
+        let (out, err) = native_prints(&dir, EARLY_RETURNS, level);
+        assert_eq!((out.as_str(), err.as_str()), (want.as_str(), ""), "{level}");
+    }
+}
+
 #[test]
 fn levels_change_the_size_and_bad_ones_are_refused() {
     let dir = scratch("level-size");
