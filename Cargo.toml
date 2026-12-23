@@ -9,7 +9,7 @@ repository = "https://github.com/BackTape-Language/backtape"
 readme = "README.md"
 keywords = ["esolang", "compiler", "decompiler", "language"]
 categories = ["compilers", "command-line-utilities"]
-exclude = ["/.github", "/dist", "/benches", "/docs", "/assets", "/web"]
+exclude = ["/.circleci", "/.github", "/dist", "/benches", "/docs", "/assets", "/web"]
 
 [[bin]]
 name = "bt"

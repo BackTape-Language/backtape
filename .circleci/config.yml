@@ -1,0 +1,46 @@
+# A second place to run the Apple Silicon tests, for when GitHub has no free Mac.
+# It starts only when someone with rights on the repository adds the label `run-ci` to a pull request:
+# the free plan's credits do not cover a Mac run on every push. To run it again, remove the label and add it back.
+# Keep the commands the same as the macos-latest job in .github/workflows/ci.yml.
+version: 2.1
+jobs:
+  test-macos-arm64:
+    macos:
+      xcode: "27.2"
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Rust, and a Node with WebAssembly exception handling
+          command: |
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo 'source "$HOME/.cargo/env"' >> "$BASH_ENV"
+            # Silent: this Mac's own start-up script runs what a new shell prints, and lost Python 3.14 over it.
+            echo 'source "$HOME/.nvm/nvm.sh" && nvm use 26 >/dev/null' >> "$BASH_ENV"
+      - run:
+          name: This Mac runs arm64 code
+          command: |
+            rustc -vV | grep '^host: aarch64-apple-darwin'
+            node --version
+            python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 11)'
+      - run:
+          name: Tests
+          command: cargo test --release --no-fail-fast
+          environment:
+            # CircleCI runs this in a terminal, where bt colours its errors.
+            NO_COLOR: "1"
+            BT_REQUIRE_PYTHON: "1"
+            BT_REQUIRE_CC: "1"
+            BT_REQUIRE_NODE: "1"
+            BT_REQUIRE_RUSTC: "1"
+            BT_REQUIRE_CLANG: "1"
+      - run:
+          name: Random programs, interpreter against compiled and translated
+          command: python3 tests/fuzz.py 0 60
+      - run:
+          name: Random C programs, compiled against decompiled
+          command: python3 -I tests/fuzz_c.py 0 60
+workflows:
+  mac:
+    jobs:
+      - test-macos-arm64
