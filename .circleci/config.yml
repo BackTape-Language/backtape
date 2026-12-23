@@ -15,17 +15,20 @@ jobs:
           command: |
             curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
             echo 'source "$HOME/.cargo/env"' >> "$BASH_ENV"
-            echo 'source "$HOME/.nvm/nvm.sh" && nvm use 26' >> "$BASH_ENV"
+            # Silent: this Mac's own start-up script runs what a new shell prints, and lost Python 3.14 over it.
+            echo 'source "$HOME/.nvm/nvm.sh" && nvm use 26 >/dev/null' >> "$BASH_ENV"
       - run:
           name: This Mac runs arm64 code
           command: |
             rustc -vV | grep '^host: aarch64-apple-darwin'
             node --version
-            python3 --version
+            python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 11)'
       - run:
           name: Tests
           command: cargo test --release --no-fail-fast
           environment:
+            # CircleCI runs this in a terminal, where bt colours its errors.
+            NO_COLOR: "1"
             BT_REQUIRE_PYTHON: "1"
             BT_REQUIRE_CC: "1"
             BT_REQUIRE_NODE: "1"
