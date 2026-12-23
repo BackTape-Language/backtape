@@ -458,6 +458,106 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
     Alloc { loc, spills, saved, fp_saved, order, uses }
 }
 
+/// Blocks that run before a function needs its stack frame, and the blocks where the frame is built.
+pub struct Delay {
+    /// No call, so no frame: these blocks leave with a bare return.
+    pub early: Vec<bool>,
+    /// The frame is built at the start of each of these.
+    pub entry: Vec<bool>,
+}
+
+/// Finds the blocks of `f` that can run without a frame (those from the start that make no call and
+/// lead nowhere that comes back), so that `fib(1)` need not build a frame to return its argument.
+/// A parameter that the rest reads gets a copy at each frame-building block, so that the early blocks
+/// can keep it in a register that needs no saving and the rest can keep it somewhere that survives
+/// calls. Gives `None`, and leaves `f` as it was, when the function has no such split.
+pub fn delay_frame(f: &mut Func) -> Option<Delay> {
+    let n = f.blocks.len();
+    let mut preds = vec![Vec::new(); n];
+    for (b, block) in f.blocks.iter().enumerate() {
+        for t in block.term.targets() {
+            preds[t].push(b);
+        }
+    }
+    let calls = |b: usize| f.blocks[b].insts.iter().any(Inst::is_call);
+    if !preds[0].is_empty() || calls(0) {
+        return None;
+    }
+    let mut early = vec![false; n];
+    early[0] = true;
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for b in 1..n {
+            if !early[b] && !preds[b].is_empty() && preds[b].iter().all(|&p| early[p]) && !calls(b) {
+                early[b] = true;
+                grew = true;
+            }
+        }
+    }
+    let mut entry = vec![false; n];
+    for b in (0..n).filter(|&b| early[b]) {
+        for t in f.blocks[b].term.targets() {
+            entry[t] |= !early[t];
+        }
+    }
+    // The frame is built once, on the way in: nothing may come back to a block that builds it.
+    if !entry.iter().any(|&e| e) || (0..n).any(|b| entry[b] && !preds[b].iter().all(|&p| early[p])) {
+        return None;
+    }
+    // A value made in the early blocks may reach the rest only as a parameter, which gets a copy.
+    let params = f.params;
+    let mut made = vec![false; f.nvregs as usize];
+    for b in (0..n).filter(|&b| early[b]) {
+        for i in &f.blocks[b].insts {
+            if let Some(d) = i.def() {
+                made[d as usize] |= d >= params;
+            }
+        }
+    }
+    let mut read_late = vec![false; f.nvregs as usize];
+    for b in (0..n).filter(|&b| !early[b]) {
+        let block = &mut f.blocks[b];
+        let mut note = |op: &mut Op| {
+            if let Op::V(v) = *op {
+                read_late[v as usize] = true;
+            }
+        };
+        block.insts.iter_mut().for_each(|i| i.each_use(&mut note));
+        block.term.each_use(&mut note);
+    }
+    if (0..made.len()).any(|v| made[v] && read_late[v]) {
+        return None;
+    }
+    for p in (0..params).filter(|&p| read_late[p as usize]) {
+        let copy = f.nvregs;
+        f.nvregs += 1;
+        for b in 0..n {
+            if entry[b] {
+                f.blocks[b].insts.insert(0, Inst::Mov(copy, Op::V(p)));
+            }
+        }
+        for b in (0..n).filter(|&b| !early[b]) {
+            let block = &mut f.blocks[b];
+            // The copy itself keeps reading the parameter.
+            let first = usize::from(entry[b]);
+            let mut rename = |op: &mut Op| {
+                if *op == Op::V(p) {
+                    *op = Op::V(copy);
+                }
+            };
+            for i in block.insts.iter_mut().skip(first) {
+                i.each_use(&mut rename);
+                if i.def() == Some(p) {
+                    i.set_def(copy);
+                }
+            }
+            block.term.each_use(&mut rename);
+        }
+    }
+    Some(Delay { early, entry })
+}
+
 /// How many instructions at the end of `block` are an addition or subtraction followed only by the
 /// test that its result did not overflow, whose outcome the block branches on. The first of them is
 /// the `Add` or `Sub`; a back end can do it with the machine's own overflow flag and drop the rest.
@@ -560,6 +660,65 @@ mod alloc_tests {
     /// `f(n) = n + 1`, in a numbering that skips two registers nothing mentions.
     fn add_one() -> Func {
         Func { name: "f".into(), params: 1, nvregs: 5, blocks: vec![Block { insts: vec![Inst::Bin(BinK::Add, 4, Op::V(0), Op::C(1))], term: Term::Ret(Op::V(4)) }] }
+    }
+
+    /// `fib(n)`: block 0 tests, block 1 returns `n`, block 2 recurses.
+    fn fib() -> Func {
+        use BinK::*;
+        let rec = vec![
+            Inst::Bin(Sub, 2, Op::V(0), Op::C(1)),
+            Inst::Call(Some(3), 0, vec![Op::V(2)]),
+            Inst::Bin(Sub, 4, Op::V(0), Op::C(2)),
+            Inst::Call(Some(5), 0, vec![Op::V(4)]),
+            Inst::Bin(Add, 6, Op::V(3), Op::V(5)),
+        ];
+        Func {
+            name: "fib".into(),
+            params: 1,
+            nvregs: 7,
+            blocks: vec![
+                Block { insts: vec![Inst::Bin(Lt, 1, Op::V(0), Op::C(2))], term: Term::Br(Op::V(1), 1, 2) },
+                Block { insts: vec![], term: Term::Ret(Op::V(0)) },
+                Block { insts: rec, term: Term::Ret(Op::V(6)) },
+            ],
+        }
+    }
+
+    #[test]
+    fn delay_frame_splits_fib() {
+        let mut f = fib();
+        let d = delay_frame(&mut f).expect("fib returns early");
+        assert_eq!((d.early.clone(), d.entry.clone()), (vec![true, true, false], vec![false, false, true]));
+        // The recursive block starts with a copy of the parameter and reads the copy.
+        assert!(matches!(f.blocks[2].insts[0], Inst::Mov(7, Op::V(0))), "{:?}", f.blocks[2].insts);
+        assert!(matches!(f.blocks[2].insts[1], Inst::Bin(BinK::Sub, 2, Op::V(7), Op::C(1))));
+        assert_eq!(f.nvregs, 8);
+        // The early blocks are untouched.
+        assert!(matches!(f.blocks[1].term, Term::Ret(Op::V(0))));
+    }
+
+    #[test]
+    fn delay_frame_refuses_a_value_that_flows_on() {
+        let mut f = fib();
+        // The recursive block reads what the test computed.
+        f.blocks[2].insts.push(Inst::Bin(BinK::Add, 6, Op::V(6), Op::V(1)));
+        let before = format!("{f:?}");
+        assert!(delay_frame(&mut f).is_none());
+        assert_eq!(format!("{f:?}"), before);
+    }
+
+    #[test]
+    fn delay_frame_refuses_a_loop_back_into_the_frame() {
+        let mut f = fib();
+        f.blocks[2].term = Term::Br(Op::V(6), 2, 1);
+        assert!(delay_frame(&mut f).is_none());
+    }
+
+    #[test]
+    fn delay_frame_refuses_a_function_that_never_calls() {
+        let mut f = fib();
+        f.blocks[2].insts.retain(|i| !i.is_call());
+        assert!(delay_frame(&mut f).is_none());
     }
 
     #[test]

@@ -654,22 +654,8 @@ impl Asm {
         self.put(0);
     }
 
-    fn function(&mut self, func: &mut Func) {
-        let alloc = allocate(func, &REGS);
-        let most_args = func
-            .blocks
-            .iter()
-            .flat_map(|b| &b.insts)
-            .map(|i| match i {
-                Inst::Call(_, _, a) | Inst::CallPtr(_, _, a) | Inst::CallExt(_, _, a) => a.len(),
-                _ => 0,
-            })
-            .max()
-            .unwrap_or(0);
-        let out = (most_args.saturating_sub(8) as u32 * 8).next_multiple_of(16);
-        let size = (out + alloc.spills * 8).next_multiple_of(16);
-        let frame = Frame { alloc, size, out };
-
+    /// Saves the frame pointer and the registers the function keeps, and makes room below them.
+    fn prologue(&mut self, frame: &Frame) {
         self.put(0xA9BF7BFD); // stp x29, x30, [sp, #-16]!
         self.put(0x910003FD); // mov x29, sp
         for pair in frame.alloc.saved.chunks(2) {
@@ -702,6 +688,47 @@ impl Asm {
         if self.windows && frame.size >= 4096 {
             self.put(0xF94003FF); // ldr xzr, [sp]
         }
+    }
+
+    fn function(&mut self, func: &mut Func) {
+        let delay = delay_frame(func);
+        let alloc = allocate(func, &REGS);
+        let most_args = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .map(|i| match i {
+                Inst::Call(_, _, a) | Inst::CallPtr(_, _, a) | Inst::CallExt(_, _, a) => a.len(),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+        let out = (most_args.saturating_sub(8) as u32 * 8).next_multiple_of(16);
+        let size = (out + alloc.spills * 8).next_multiple_of(16);
+        let frame = Frame { alloc, size, out };
+        // The frame-free blocks must get by on caller-saved registers, with no spills and no stack parameters.
+        let delay = delay.filter(|d| {
+            let ok = |v: V| match frame.alloc.loc[v as usize] {
+                Loc::Reg(r) => REGS.caller.contains(&r),
+                Loc::Fp(r) => REGS.fp_caller.contains(&r),
+                Loc::Spill(_) => false,
+            };
+            let mut seen: Vec<V> = (0..func.params).collect();
+            for b in (0..func.blocks.len()).filter(|&b| d.early[b]) {
+                let block = &mut func.blocks[b];
+                for i in &mut block.insts {
+                    seen.extend(i.def());
+                    i.each_use(&mut |op| seen.extend(if let Op::V(v) = *op { Some(v) } else { None }));
+                }
+                block.term.each_use(&mut |op| seen.extend(if let Op::V(v) = *op { Some(v) } else { None }));
+            }
+            let on_stack = places(func.params as usize, self.own.0, 8, 8, false).iter().any(|p| matches!(p, Place::Stack(_)));
+            !on_stack && seen.into_iter().all(ok)
+        });
+
+        if delay.is_none() {
+            self.prologue(&frame);
+        }
         // Argument registers are never allocated, so they can be taken in any order.
         for (p, place) in places(func.params as usize, self.own.0, 8, 8, false).into_iter().enumerate() {
             match place {
@@ -722,6 +749,9 @@ impl Asm {
         let mut pending: Vec<(usize, usize, Jump)> = Vec::new();
         for (oi, &b) in order.iter().enumerate() {
             starts[b] = self.text.len();
+            if delay.as_ref().is_some_and(|d| d.entry[b]) {
+                self.prologue(&frame);
+            }
             let next = order.get(oi + 1).copied();
             let block = &func.blocks[b];
             // A comparison whose only use is the branch sets the flags directly.
@@ -810,7 +840,11 @@ impl Asm {
                     if self.own.1 {
                         self.fmov_to(0, 0);
                     }
-                    self.epilogue(&frame);
+                    if delay.as_ref().is_some_and(|d| d.early[b]) {
+                        self.put(0xD65F03C0); // ret: no frame was built
+                    } else {
+                        self.epilogue(&frame);
+                    }
                 }
                 Term::Trap => self.put(0xD4200000), // brk
             }
@@ -961,7 +995,39 @@ pub fn logical_imm(v: u64) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::logical_imm;
+    /// `fib(n)`: the first thing it does is test `n`, and a small `n` is returned as it is.
+    fn fib_module() -> Module {
+        let rec = vec![
+            Inst::Bin(BinK::Sub, 2, Op::V(0), Op::C(1)),
+            Inst::Call(Some(3), 0, vec![Op::V(2)]),
+            Inst::Bin(BinK::Sub, 4, Op::V(0), Op::C(2)),
+            Inst::Call(Some(5), 0, vec![Op::V(4)]),
+            Inst::Bin(BinK::Add, 6, Op::V(3), Op::V(5)),
+        ];
+        let fib = Func {
+            name: "fib".into(),
+            params: 1,
+            nvregs: 7,
+            blocks: vec![
+                Block { insts: vec![Inst::Bin(BinK::Lt, 1, Op::V(0), Op::C(2))], term: Term::Br(Op::V(1), 1, 2) },
+                Block { insts: vec![], term: Term::Ret(Op::V(0)) },
+                Block { insts: rec, term: Term::Ret(Op::V(6)) },
+            ],
+        };
+        Module { funcs: vec![fib], main: 0, guard: vec![false], ..Default::default() }
+    }
+
+    #[test]
+    fn an_early_return_runs_without_a_frame() {
+        let code = generate(&fib_module(), Target::MacArm);
+        let words: Vec<u32> = code.text[code.starts[0]..].chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+        // The frame (stp x29, x30, [sp, #-16]!) comes after the test and the early return, not before.
+        let frame = words.iter().position(|&w| w == 0xA9BF7BFD).expect("a frame is built somewhere");
+        let ret = words.iter().position(|&w| w == 0xD65F03C0).expect("a return");
+        assert!(ret < frame, "the early ret ({ret}) must come before the frame ({frame}): {words:08x?}");
+    }
+
+    use super::*;
 
     /// The decoder from the architecture manual, to check the encoder against.
     fn decode(field: u32) -> u64 {
