@@ -193,20 +193,24 @@ const UNROLL_INSTS: usize = 12;
 /// count is found by running the loop on the constants known when it starts, so a loop that
 /// depends on anything else is left alone. Every check inside stays, in every copy.
 pub fn unroll(f: &mut Func) {
-    let mut tried: Vec<usize> = Vec::new();
-    loop {
+    let mut tried = std::collections::HashSet::new();
+    'search: loop {
         let (order, idom, preds) = dominators(f);
-        let loops = natural_loops(f, &order, &idom, &preds);
-        let next = loops.into_iter().find(|l| !tried.contains(&l.0));
-        let Some((header, body)) = next else { return };
-        tried.push(header);
-        let size: usize = (0..f.blocks.len()).filter(|b| body[*b]).map(|b| f.blocks[b].insts.len()).sum();
-        let outside: Vec<usize> = preds[header].iter().copied().filter(|p| !body[*p]).collect();
-        if size > UNROLL_INSTS || outside.len() != 1 {
-            continue;
+        for (header, body) in natural_loops(f, &order, &idom, &preds) {
+            if !tried.insert(header) {
+                continue;
+            }
+            let size: usize = (0..f.blocks.len()).filter(|b| body[*b]).map(|b| f.blocks[b].insts.len()).sum();
+            let outside: Vec<usize> = preds[header].iter().copied().filter(|p| !body[*p]).collect();
+            if size > UNROLL_INSTS || outside.len() != 1 {
+                continue;
+            }
+            let Some(trips) = trip_count(f, header, &body, outside[0]) else { continue };
+            copy_loop(f, header, &body, trips);
+            // The blocks changed, so what was found no longer describes the function.
+            continue 'search;
         }
-        let Some(trips) = trip_count(f, header, &body, outside[0]) else { continue };
-        copy_loop(f, header, &body, trips);
+        return;
     }
 }
 
@@ -405,19 +409,26 @@ fn dominates(idom: &[usize], a: usize, mut b: usize) -> bool {
 /// Moves arithmetic that gives the same value on every trip round a loop in front of it. Only
 /// pure instructions move: never a division (it can stop the program), a load, or a call.
 pub fn licm(f: &mut Func) {
-    let mut done: Vec<usize> = Vec::new();
-    loop {
-        let (order, idom, preds) = dominators(f);
-        let loops = natural_loops(f, &order, &idom, &preds);
-        let Some((header, body)) = loops.into_iter().find(|l| !done.contains(&l.0)) else { return };
-        done.push(header);
+    let (mut order, mut idom, preds) = dominators(f);
+    let mut loops = std::collections::VecDeque::from(natural_loops(f, &order, &idom, &preds));
+    while let Some((header, body)) = loops.pop_front() {
+        let before = f.blocks.len();
         hoist(f, header, &body, &order, &idom);
+        if f.blocks.len() > before {
+            // The new block in front of this loop belongs to every loop around it.
+            for (_, outer) in &mut loops {
+                outer.push(outer[header]);
+            }
+            (order, idom, _) = dominators(f);
+        }
     }
 }
 
 /// The natural loops as (header, member blocks), smallest first so inner loops come before the
 /// loops around them. A loop is a header that dominates a block jumping back to it.
 fn natural_loops(f: &Func, order: &[usize], idom: &[usize], preds: &[Vec<usize>]) -> Vec<(usize, Vec<bool>)> {
+    #[cfg(test)]
+    tests::SEARCHES.with(|n| n.set(n.get() + 1));
     let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
     for &u in order {
         for h in f.blocks[u].term.targets() {
@@ -1026,6 +1037,76 @@ mod tests {
         assert!(matches!(f.blocks[3].term, Term::Jmp(1)));
         // A loop back to the header still goes to the header, not the new block.
         assert!(matches!(f.blocks[1].term, Term::Br(_, 1, 2)));
+    }
+
+    thread_local! {
+        /// How often this thread looked for the loops of a function.
+        pub static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// `count` loops, one after the other, each with `a * b` in its body.
+    fn many_loops(count: usize) -> Func {
+        let mut blocks = vec![block(vec![Inst::Mov(2, Op::C(0))], Term::Jmp(1))];
+        for k in 1..=count {
+            let own = 10 + k as V;
+            blocks.push(block(
+                vec![
+                    Inst::Bin(BinK::Mul, own, Op::V(0), Op::V(1)),
+                    Inst::Bin(BinK::Add, 2, Op::V(2), Op::V(own)),
+                    Inst::Bin(BinK::Lt, 9, Op::V(2), Op::V(0)),
+                ],
+                Term::Br(Op::V(9), k, k + 1),
+            ));
+        }
+        blocks.push(block(vec![], Term::Ret(Op::V(2))));
+        Func { name: "t".into(), params: 2, nvregs: 11 + count as u32, blocks }
+    }
+
+    /// Searching again for every loop made a function with many loops take 20 times as long to build.
+    #[test]
+    fn looks_for_the_loops_of_a_function_once() {
+        for pass in [licm as fn(&mut Func), unroll] {
+            let mut f = many_loops(50);
+            SEARCHES.with(|n| n.set(0));
+            pass(&mut f);
+            assert_eq!(SEARCHES.with(|n| n.get()), 1);
+        }
+        let mut f = many_loops(50);
+        licm(&mut f);
+        assert_eq!(f.blocks.len(), 52 + 50, "every loop got its block in front");
+        assert!((1..=50).all(|b| f.blocks[b].insts.len() == 2), "{:?}", f.blocks);
+    }
+
+    /// The block made in front of the inner loop is part of the outer loop, so `a * b` leaves both.
+    #[test]
+    fn hoists_out_of_nested_loops() {
+        let mut f = Func {
+            name: "t".into(),
+            params: 2,
+            nvregs: 10,
+            blocks: vec![
+                block(vec![Inst::Mov(2, Op::C(0))], Term::Jmp(1)),
+                block(vec![Inst::Mov(4, Op::C(0))], Term::Jmp(2)),
+                block(
+                    vec![
+                        Inst::Bin(BinK::Mul, 3, Op::V(0), Op::V(1)),
+                        Inst::Bin(BinK::Add, 4, Op::V(4), Op::V(3)),
+                        Inst::Bin(BinK::Lt, 9, Op::V(4), Op::C(100)),
+                    ],
+                    Term::Br(Op::V(9), 2, 3),
+                ),
+                block(
+                    vec![Inst::Bin(BinK::Add, 2, Op::V(2), Op::V(4)), Inst::Bin(BinK::Lt, 8, Op::V(2), Op::C(100))],
+                    Term::Br(Op::V(8), 1, 4),
+                ),
+                block(vec![], Term::Ret(Op::V(2))),
+            ],
+        };
+        licm(&mut f);
+        let Term::Jmp(front) = f.blocks[0].term else { panic!("{:?}", f.blocks) };
+        assert!(matches!(f.blocks[front].insts[..], [Inst::Bin(BinK::Mul, 3, ..)]), "{:?}", f.blocks);
+        assert!(matches!(f.blocks[front].term, Term::Jmp(1)));
+        assert_eq!(f.blocks[2].insts.len(), 2);
     }
 
     #[test]
