@@ -596,6 +596,82 @@ fn every_level_prints_the_same() {
     }
 }
 
+/// Every program that has an expected output beside it.
+fn programs_with_output() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(programs())
+        .unwrap()
+        .filter_map(|e| e.unwrap().path().file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|n| programs().join(format!("{n}.out")).exists() && programs().join(format!("{n}.bt")).exists()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Builds `file` at `level` into an executable and runs that, so the native code is what is tested.
+fn native_run(dir: &Path, file: &str, level: &str) -> (String, String) {
+    let exe = dir.join(if cfg!(windows) { "n.exe" } else { "n" });
+    ok(run(dir, BT, &["build", level, file, "-o", path_of(&exe)]));
+    let o = run(dir, path_of(&exe), &[]);
+    (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+/// The same for source text: what the executable prints, and what it says when it stops.
+fn native_prints(dir: &Path, source: &str, level: &str) -> (String, String) {
+    let src = dir.join("n.bt");
+    std::fs::write(&src, source).unwrap();
+    native_run(dir, path_of(&src), level)
+}
+
+#[test]
+fn every_program_prints_the_same_at_every_level() {
+    let dir = scratch("every-program-level");
+    for name in programs_with_output() {
+        let want = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
+        for level in ["-O0", "-O1", "-O2", "-O3"] {
+            assert_eq!(ok(run(&dir, BT, &["run", level, &source(&format!("{name}.bt"))])), want, "{name} {level}");
+        }
+    }
+}
+
+#[test]
+fn native_code_prints_the_same_at_every_level() {
+    let dir = scratch("native-every-level");
+    for name in programs_with_output() {
+        let want = std::fs::read_to_string(programs().join(format!("{name}.out"))).unwrap();
+        // What a program says on stderr (`streams` prints to it on purpose) is the same at every level too.
+        let base = native_run(&dir, &source(&format!("{name}.bt")), "-O0");
+        assert_eq!(base.0, want, "{name} -O0");
+        for level in ["-O1", "-O2", "-O3"] {
+            assert_eq!(native_run(&dir, &source(&format!("{name}.bt")), level), base, "{name} {level}");
+        }
+    }
+}
+
+#[test]
+fn a_multiply_by_a_constant_stops_exactly_past_the_edge() {
+    let dir = scratch("mul-edge");
+    let (min, max) = (i64::MIN as i128, i64::MAX as i128);
+    for c in [2i128, 3, 7, 10, -1, -3, 1000003] {
+        // The two edges of x for which x * c still fits, and the values next to them.
+        let (a, b) = (min / c, max / c);
+        let mut xs: Vec<i128> = [a, b].iter().flat_map(|e| [e - 1, *e, e + 1]).filter(|x| (min..=max).contains(x)).collect();
+        xs.sort();
+        xs.dedup();
+        for x in xs {
+            let fits = (min..=max).contains(&(x * c));
+            let source = format!("xs := [{x}]\nprint! xs[0] * {c}\n");
+            for level in ["-O0", "-O1", "-O2", "-O3"] {
+                let (out, err) = native_prints(&dir, &source, level);
+                if fits {
+                    assert_eq!((out.as_str(), err.as_str()), (format!("{}\n", x * c).as_str(), ""), "{x} * {c} {level}");
+                } else {
+                    assert!(out.is_empty() && err.contains("integer overflow"), "{x} * {c} {level}: {out} {err}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn levels_change_the_size_and_bad_ones_are_refused() {
     let dir = scratch("level-size");
