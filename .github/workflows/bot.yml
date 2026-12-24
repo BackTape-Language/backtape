@@ -1,10 +1,10 @@
 name: BackTape Bot
-# Restarts tests that GitHub had no machine for, and tidies old branches and nightlies. The rules are in dist/bot.py.
-# It runs main's copy of the script, never a pull request's, except to test the script itself without a token.
-# Deleting stays off until the repository variable BOT_DELETE is `true`; until then the report lists what would go.
+# One bot, several departments. The rules are in dist/bot.py; it does not have opinions beyond those.
+# It runs main's copy of the script, never a pull request's, except to test the script itself with a read-only token.
+# Deleting happens only while the repository variable BOT_DELETE is `true`; otherwise the report lists what would go.
 on:
   workflow_run:
-    workflows: [CI, Channels]
+    workflows: [CI, Channels, Pages, Install check]
     types: [completed]
   schedule:
     - cron: "41 6 * * *"
@@ -21,17 +21,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 dist/bot.py test
-  restart:
+  # Restarts what never got a machine. What really failed goes to Restless Ping Spamming, whose number it has on file.
+  watch:
     if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: write # restart a run
-      checks: read # GitHub's note that no machine was free
+      checks: read # GitHub's notes on what went wrong
       contents: read
       issues: write
     steps:
       - uses: actions/checkout@v4
-      - run: python3 dist/bot.py restart "$RUN"
+      - run: python3 dist/bot.py watch "$RUN"
         env:
           RUN: ${{ github.event.workflow_run.id }}
           GH_TOKEN: ${{ github.token }}
@@ -48,4 +49,101 @@ jobs:
       - run: python3 dist/bot.py tidy
         env:
           BOT_DELETE: ${{ vars.BOT_DELETE }}
+          GH_TOKEN: ${{ github.token }}
+  # Random programs must do the same interpreted and compiled. New ones every night; the seeds follow the date.
+  # A clean night is reported as nothing found, which is not the same as nothing there.
+  pests:
+    name: Pest Control Department (${{ matrix.os }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, shift: 0 }
+          - { os: ubuntu-24.04-arm, shift: 2000 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26 # runs the WebAssembly builds
+      - run: cargo build --release
+      - name: Inspect the premises
+        shell: bash
+        env:
+          SHIFT: ${{ matrix.shift }}
+        run: |
+          day=$(( $(date -u +%s) / 86400 ))
+          first=$((day * 10000 + SHIFT))
+          echo "seeds $first to $((first + 1999)); to see one again: python3 tests/fuzz.py SEED 1"
+          pids=()
+          for i in 0 1 2 3; do
+            python3 tests/fuzz.py $((first + i * 500)) 500 > "pests-$i.txt" 2>&1 & pids+=($!)
+          done
+          bad=0
+          for p in "${pids[@]}"; do wait "$p" || bad=1; done
+          cat pests-*.txt
+          if [ $bad = 1 ]; then
+            { grep -h '^seed' pests-*.txt || tail -qn 1 pests-*.txt; } | head -5 | cut -c1-500 | sed 's/^/::error::/'
+          fi
+          exit $bad
+  # Checks that every shop sells the newest release, then has it installed on every kind of machine by someone who
+  # follows instructions exactly.
+  seniors:
+    name: Product Testing By Seniors
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # start the install check
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 dist/bot.py shops
+        env:
+          GH_TOKEN: ${{ github.token }}
+  # The newest nightly against the last stable, on one machine, taking turns. The machine is shared with strangers,
+  # so it asks twice before it worries.
+  fast:
+    name: Is it fast?
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ask
+        run: |
+          nightly=$(gh release list --limit 50 --json tagName --jq '[.[].tagName | select(contains("-nightly."))][0]')
+          stable=$(gh release view --json tagName --jq .tagName)
+          for v in "$stable" "$nightly"; do
+            mkdir -p "bts/$v"
+            gh release download "$v" --pattern bt-linux-x64.tar.gz --output - | tar -xz -C "bts/$v"
+          done
+          echo "$stable against $nightly"
+          python3 dist/bot.py fast "bts/$stable/bt" "bts/$nightly/bt"
+        env:
+          GH_TOKEN: ${{ github.token }}
+  # The only department allowed to mention people. The others fail quietly and let it talk.
+  ping:
+    name: Restless Ping Spamming
+    needs: [tidy, pests, seniors, fast]
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 dist/bot.py remind
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: ${{ !cancelled() && contains(needs.*.result, 'failure') }}
+        run: python3 dist/bot.py ping "$GITHUB_RUN_ID"
+        env:
           GH_TOKEN: ${{ github.token }}
