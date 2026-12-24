@@ -35,16 +35,16 @@ jobs:
     runs-on: ${{ inputs.runner == 'blacksmith' && 'blacksmith-6vcpu-macos-latest' || fromJSON('{"group":"tart-macs"}') }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - if: inputs.runner == 'blacksmith'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: 3.x
       - if: inputs.runner == 'blacksmith'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 26
       - name: What this Mac has

@@ -30,14 +30,14 @@ jobs:
           - os: ${{ inputs.backup_mac && 'macos-latest' || 'none' }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.os == 'ubuntu-latest' && '3.11' || '3.x' }}
       # WebAssembly exception handling, which libraries use, needs a recent Node.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 26
       - name: Which Python, and what its extension modules are called

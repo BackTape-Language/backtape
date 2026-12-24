@@ -30,7 +30,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 dist/bot.py test
       - run: node --test dist/bot-worker/worker.test.mjs
   # Restarts what never got a machine. What really failed goes to Restless Ping Spamming, whose number it has on file.
@@ -43,7 +43,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 dist/bot.py watch "$RUN"
         env:
           RUN: ${{ github.event.workflow_run.id }}
@@ -57,7 +57,7 @@ jobs:
       pull-requests: read
     concurrency: bot-tidy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 dist/bot.py tidy
         env:
           BOT_DELETE: ${{ vars.BOT_DELETE }}
@@ -78,11 +78,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || '' }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 26 # runs the WebAssembly builds
       - run: cargo build --release
@@ -116,7 +116,7 @@ jobs:
       actions: write # start the install check
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 dist/bot.py shops
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,9 +130,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: inputs.pr
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ format('refs/pull/{0}/head', inputs.pr) }}
           path: theirs
@@ -167,7 +167,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 dist/bot.py remind
         env:
           GH_TOKEN: ${{ github.token }}
@@ -187,7 +187,7 @@ jobs:
       issues: write
       pull-requests: write # a comment on a pull request
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 dist/bot.py reply "$GITHUB_RUN_ID" "$TASK" "$ISSUE"
         env:
           TASK: ${{ inputs.task }}
