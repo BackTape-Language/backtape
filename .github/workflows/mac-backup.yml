@@ -1,5 +1,6 @@
 name: Mac tests on a backup runner
-# The Apple Silicon tests on a self-hosted Mac, for when GitHub has none free. Started by hand only.
+# The Apple Silicon tests on a self-hosted Mac, for when GitHub has none free. Started by hand only, alone or
+# as part of a release (channels.yml, backup_mac).
 # The runner group `tart-macs` accepts this file on main and nothing else, so a pull request cannot reach the
 # Mac by changing a workflow. Read a contributor's code before starting this on it: the tests run that code.
 # Each run gets a virtual Mac that is deleted afterwards. It has Apple's command line tools, Rust, Python 3.11
@@ -13,6 +14,11 @@ on:
         description: Branch, tag or commit to test
         type: string
         default: main
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:

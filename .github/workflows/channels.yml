@@ -24,6 +24,10 @@ on:
         description: Build everything and publish nothing
         type: boolean
         default: false
+      backup_mac:
+        description: "GitHub has no Apple Silicon Mac free: run those tests on the backup Mac"
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -71,9 +75,19 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
+      backup_mac: ${{ inputs.backup_mac == true }}
+  test_backup_mac:
+    needs: plan
+    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.channel != 'nightly' && inputs.backup_mac
+    uses: ./.github/workflows/mac-backup.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
   release:
-    needs: [plan, test]
-    if: ${{ !cancelled() && needs.plan.outputs.go == 'true' && (needs.test.result == 'success' || needs.plan.outputs.channel == 'nightly') }}
+    needs: [plan, test, test_backup_mac]
+    # With backup_mac, `test` leaves macos-latest out, so the backup Mac must have passed too.
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.go == 'true' && (needs.plan.outputs.channel == 'nightly' ||
+      (needs.test.result == 'success' && (!inputs.backup_mac || needs.test_backup_mac.result == 'success'))) }}
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
