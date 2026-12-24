@@ -7,6 +7,7 @@
     bot.py remind           Restless Ping Spamming: what a release three days away still lacks
     bot.py shops            Product Testing By Seniors: does every shop sell the newest release, and does it install?
     bot.py fast STABLE NEW  "Is it fast?": compare two bt programs
+    bot.py reply RUN_ID TASK ISSUE  answer a command the owner commented (heard by dist/bot-worker)
     bot.py test             check the rules below, offline
 
 It never merges, releases, or retries a test that ran and failed. It needs `gh` and GH_TOKEN; .github/workflows/bot.yml runs it.
@@ -116,6 +117,35 @@ def complaint(run, jobs):
 def alarm(run_id):
     run = api(f"repos/{REPO}/actions/runs/{run_id}")
     ping(complaint(run, jobs_of(run_id)))
+
+
+HELP = """I take orders from one person, in a comment with nothing else in it:
+
+- `/fuzz` runs 800 random programs. On a pull request it uses that pull request's code.
+- `/fast` compares speed with the last stable release. Same rule.
+- `/shops` checks that every shop sells the newest release.
+- `/help` is this. You found it."""
+GOOD = {
+    "fuzz": "All 800 random programs behaved. Pest Control has gone home early.",
+    "fast": "Is it fast? Yes.",
+    "shops": "Every shop has the newest release. The Seniors asked for a chair.",
+}
+
+
+def answer(task, run, jobs):
+    if task == "help":
+        return HELP
+    ran = [j for j in jobs if j[1] not in (None, "skipped")]  # None: the job that is writing this
+    if any(j[1] in ("failure", "timed_out") for j in ran):
+        return complaint(run, ran)
+    if not ran or any(j[1] != "success" for j in ran):
+        return f"`/{task}` did not finish, so I have no opinion. [The run]({run['html_url']})"
+    return f"{GOOD[task]} [The run]({run['html_url']})"
+
+
+def reply(run_id, task, issue):
+    text = answer(task, api(f"repos/{REPO}/actions/runs/{run_id}"), jobs_of(run_id))
+    api(f"repos/{REPO}/issues/{issue}/comments", "-f", f"body={text}")
 
 
 def watch(run_id):
@@ -321,6 +351,13 @@ def test():
     assert [release_due(d) for d in (day(2026, 12, 29), day(2027, 2, 26), day(2027, 1, 12), day(2027, 1, 13))] == ["stable", "stable", "beta", None]
     said = complaint({"name": "CI", "html_url": "u", "event": "push"}, [("x", "failure", 3, ["Process completed with exit code 1.", "bad ``` @someone"]), ("y", "success", 3, [])])
     assert "@someone" in said and said.count("```") == 2 and "y" not in said.split("failed:")[1].replace("someone", ""), said
+    run = {"name": "BackTape Bot", "html_url": "u", "event": "workflow_dispatch"}
+    good, me = ("Pest Control Department (x)", "success", 5, []), ("reply", None, 2, [])
+    assert answer("fuzz", run, [good, me, ("fast", "skipped", 0, [])]).startswith(GOOD["fuzz"])
+    assert "seed 5" in answer("fuzz", run, [good, ("b", "failure", 5, ["seed 5 differs"]), me])
+    assert "did not finish" in answer("fuzz", run, [good, ("b", "cancelled", 0, []), me])
+    assert "did not finish" in answer("fast", run, [me])
+    assert all(f"`/{t}`" in HELP for t in [*GOOD, "help"])
     print("ok")
 
 
@@ -328,6 +365,7 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["watch", run_id] if run_id.isdigit(): watch(run_id)
         case ["ping", run_id] if run_id.isdigit(): alarm(run_id)
+        case ["reply", run_id, task, issue] if run_id.isdigit() and issue.isdigit() and task in [*GOOD, "help"]: reply(run_id, task, issue)
         case ["remind"]: remind()
         case ["shops"]: shops()
         case ["fast", stable, new]: fast(stable, new)

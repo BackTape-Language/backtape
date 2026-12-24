@@ -8,9 +8,20 @@ on:
     types: [completed]
   schedule:
     - cron: "41 6 * * *"
-  workflow_dispatch:
+  workflow_dispatch: # by hand, or by dist/bot-worker when the owner comments a command
+    inputs:
+      task:
+        type: choice
+        options: [all, fuzz, fast, shops, help]
+        default: all
+      issue:
+        description: where to answer
+        type: string
+      pr:
+        description: the pull request to test instead of main
+        type: string
   pull_request:
-    paths: [dist/bot.py, .github/workflows/bot.yml]
+    paths: [dist/bot.py, dist/bot-worker/**, .github/workflows/bot.yml]
 permissions: {}
 jobs:
   test:
@@ -21,6 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 dist/bot.py test
+      - run: node --test dist/bot-worker/worker.test.mjs
   # Restarts what never got a machine. What really failed goes to Restless Ping Spamming, whose number it has on file.
   watch:
     if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success'
@@ -37,7 +49,7 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
           GH_TOKEN: ${{ github.token }}
   tidy:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || inputs.task == 'all'
     runs-on: ubuntu-latest
     permissions:
       contents: write # delete branches and nightlies
@@ -54,7 +66,7 @@ jobs:
   # A clean night is reported as nothing found, which is not the same as nothing there.
   pests:
     name: Pest Control Department (${{ matrix.os }})
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || inputs.task == 'all' || inputs.task == 'fuzz'
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +79,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || '' }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 26 # runs the WebAssembly builds
@@ -75,13 +90,14 @@ jobs:
         shell: bash
         env:
           SHIFT: ${{ matrix.shift }}
+          EACH: ${{ inputs.task == 'fuzz' && 100 || 500 }} # times 4; a person is waiting
         run: |
           day=$(( $(date -u +%s) / 86400 ))
           first=$((day * 10000 + SHIFT))
-          echo "seeds $first to $((first + 1999)); to see one again: python3 tests/fuzz.py SEED 1"
+          echo "seeds $first to $((first + 4 * EACH - 1)); to see one again: python3 tests/fuzz.py SEED 1"
           pids=()
           for i in 0 1 2 3; do
-            python3 tests/fuzz.py $((first + i * 500)) 500 > "pests-$i.txt" 2>&1 & pids+=($!)
+            python3 tests/fuzz.py $((first + i * EACH)) "$EACH" > "pests-$i.txt" 2>&1 & pids+=($!)
           done
           bad=0
           for p in "${pids[@]}"; do wait "$p" || bad=1; done
@@ -94,7 +110,7 @@ jobs:
   # follows instructions exactly.
   seniors:
     name: Product Testing By Seniors
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || inputs.task == 'all' || inputs.task == 'shops'
     runs-on: ubuntu-latest
     permissions:
       actions: write # start the install check
@@ -108,13 +124,22 @@ jobs:
   # so it asks twice before it worries.
   fast:
     name: Is it fast?
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || inputs.task == 'all' || inputs.task == 'fast'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - if: inputs.pr
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ format('refs/pull/{0}/head', inputs.pr) }}
+          path: theirs
+          persist-credentials: false
+      - if: inputs.pr
+        run: cargo build --release
+        working-directory: theirs
       - name: Ask
         run: |
           nightly=$(gh release list --limit 50 --json tagName --jq '[.[].tagName | select(contains("-nightly."))][0]')
@@ -123,15 +148,18 @@ jobs:
             mkdir -p "bts/$v"
             gh release download "$v" --pattern bt-linux-x64.tar.gz --output - | tar -xz -C "bts/$v"
           done
-          echo "$stable against $nightly"
-          python3 dist/bot.py fast "bts/$stable/bt" "bts/$nightly/bt"
+          new="bts/$nightly/bt"
+          if [ -n "$PR" ]; then new=theirs/target/release/bt; fi
+          echo "$stable against $new"
+          python3 dist/bot.py fast "bts/$stable/bt" "$new"
         env:
+          PR: ${{ inputs.pr }}
           GH_TOKEN: ${{ github.token }}
   # The only department allowed to mention people. The others fail quietly and let it talk.
   ping:
     name: Restless Ping Spamming
     needs: [tidy, pests, seniors, fast]
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.task == 'all') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -146,4 +174,22 @@ jobs:
       - if: ${{ !cancelled() && contains(needs.*.result, 'failure') }}
         run: python3 dist/bot.py ping "$GITHUB_RUN_ID"
         env:
+          GH_TOKEN: ${{ github.token }}
+
+  reply:
+    needs: [pests, seniors, fast]
+    if: ${{ !cancelled() && inputs.issue && inputs.task != 'all' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: write # a comment on a pull request
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 dist/bot.py reply "$GITHUB_RUN_ID" "$TASK" "$ISSUE"
+        env:
+          TASK: ${{ inputs.task }}
+          ISSUE: ${{ inputs.issue }}
           GH_TOKEN: ${{ github.token }}
