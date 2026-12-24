@@ -2,6 +2,21 @@
 
 The newest section is the notes of the next release.
 
+## 2.2.0 (not released yet)
+
+### Added
+
+- **Tryouts.** `bt tryout FILE` runs a program that can read and print and can change nothing: no `write!`,
+  `create!` or `append!` (said at their line and column), no `rust!`, `c!` or `cpp!` blocks, no import from an
+  address, and no cache or file written next to the program. It reads files, imports files beside it, and takes
+  `.ez` files. The sandbox is in the language, not in the operating system: the interpreter has no operation
+  that writes, deletes, starts a program or reaches the network, but a tryout can still read any file the person
+  running it can read. `bt setup tryout beta|nightly` downloads that channel's newest `bt`, checks it against the
+  release's `SHA256SUMS` and keeps it under `~/.bt/tryouts/`; `bt tryout --beta FILE` (or `--nightly`) runs the
+  program with it, so new syntax can be tried without trusting it with your files. `bt setup tryout list` and
+  `remove beta|nightly` show and remove them. Updating is by running `bt setup tryout` again; a daily check that
+  asks first is not built yet.
+
 ## 2.1.0 (not released yet)
 
 ### Added
