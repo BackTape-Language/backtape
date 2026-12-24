@@ -36,7 +36,7 @@ jobs:
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc, name: bt-windows-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
       # Cargo.lock follows when cargo builds.
@@ -86,7 +86,7 @@ jobs:
           if (Test-Path target/bt-feature-windows-arm64.exe) {
             Compress-Archive -Path target/bt-feature-windows-arm64.exe -DestinationPath "bt-feature-windows-arm64-$suffix.zip"
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
           path: bt-*.*
@@ -96,10 +96,10 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: out
           merge-multiple: true
