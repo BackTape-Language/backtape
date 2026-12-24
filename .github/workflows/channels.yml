@@ -24,10 +24,11 @@ on:
         description: Build everything and publish nothing
         type: boolean
         default: false
-      backup_mac:
-        description: "GitHub has no Apple Silicon Mac free: run those tests on the backup Mac"
-        type: boolean
-        default: false
+      mac_tests:
+        description: "Where the Apple Silicon tests run. circleci: start it on the channel's branch first"
+        type: choice
+        options: [github, blacksmith, tart, circleci]
+        default: github
 permissions:
   contents: read
 concurrency:
@@ -75,19 +76,34 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
-      backup_mac: ${{ inputs.backup_mac == true }}
+      backup_mac: ${{ (inputs.mac_tests || 'github') != 'github' }}
   test_backup_mac:
     needs: plan
-    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.channel != 'nightly' && inputs.backup_mac
+    if: >-
+      needs.plan.outputs.go == 'true' && needs.plan.outputs.channel != 'nightly' &&
+      (inputs.mac_tests == 'tart' || inputs.mac_tests == 'blacksmith')
     uses: ./.github/workflows/mac-backup.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
+      runner: ${{ inputs.mac_tests }}
+  test_circleci:
+    needs: plan
+    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.channel != 'nightly' && inputs.mac_tests == 'circleci'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: CircleCI passed on this very commit
+        run: dist/circleci-result.sh "$SHA"
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
   release:
-    needs: [plan, test, test_backup_mac]
-    # With backup_mac, `test` leaves macos-latest out, so the backup Mac must have passed too.
+    needs: [plan, test, test_backup_mac, test_circleci]
+    # When another Mac runs those tests, `test` leaves macos-latest out, so that Mac must have passed too.
     if: >-
       ${{ !cancelled() && needs.plan.outputs.go == 'true' && (needs.plan.outputs.channel == 'nightly' ||
-      (needs.test.result == 'success' && (!inputs.backup_mac || needs.test_backup_mac.result == 'success'))) }}
+      (needs.test.result == 'success' && ((inputs.mac_tests || 'github') == 'github' ||
+      needs.test_backup_mac.result == 'success' || needs.test_circleci.result == 'success'))) }}
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
