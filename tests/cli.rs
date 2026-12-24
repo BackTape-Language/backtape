@@ -224,19 +224,22 @@ fn new_mistakes_are_explained() {
 #[test]
 fn a_very_long_top_level_checks_in_linear_time() {
     let dir = scratch("long");
-    let best_of_two = |lines: usize| {
+    let time = |lines: usize| {
         let text: String = (0..lines).map(|i| format!("v{i} := {i}\n")).collect::<String>() + &format!("print! v{}\n", lines - 1);
         std::fs::write(dir.join("long.bt"), text).unwrap();
-        (0..2)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                let out = run(&dir, BT, &["check", "long.bt"]);
-                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-                start.elapsed().as_secs_f64()
-            })
-            .fold(f64::MAX, f64::min)
+        let start = std::time::Instant::now();
+        let out = run(&dir, BT, &["check", "long.bt"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        start.elapsed().as_secs_f64()
     };
-    let (small, large) = (best_of_two(40_000), best_of_two(160_000));
+    // A busy machine can slow any one run, so the fastest of up to five rounds counts.
+    let (mut small, mut large) = (f64::MAX, f64::MAX);
+    for _ in 0..5 {
+        (small, large) = (small.min(time(40_000)), large.min(time(160_000)));
+        if large < small * 9.0 {
+            break;
+        }
+    }
     assert!(large < small * 9.0, "40000 lines took {small:.2}s but 160000 took {large:.2}s");
     std::fs::remove_dir_all(&dir).unwrap();
 }

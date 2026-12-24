@@ -24,6 +24,11 @@ on:
         description: Build everything and publish nothing
         type: boolean
         default: false
+      mac_tests:
+        description: "Where the Apple Silicon tests run. tart: the self-hosted Mac"
+        type: choice
+        options: [github, blacksmith, tart]
+        default: github
 permissions:
   contents: read
 concurrency:
@@ -71,9 +76,23 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
+      backup_mac: ${{ (inputs.mac_tests || 'github') != 'github' }}
+  test_backup_mac:
+    needs: plan
+    if: >-
+      needs.plan.outputs.go == 'true' && needs.plan.outputs.channel != 'nightly' &&
+      (inputs.mac_tests || 'github') != 'github'
+    uses: ./.github/workflows/mac-backup.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      runner: ${{ inputs.mac_tests }}
   release:
-    needs: [plan, test]
-    if: ${{ !cancelled() && needs.plan.outputs.go == 'true' && (needs.test.result == 'success' || needs.plan.outputs.channel == 'nightly') }}
+    needs: [plan, test, test_backup_mac]
+    # When another Mac runs those tests, `test` leaves macos-latest out, so that Mac must have passed too.
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.go == 'true' && (needs.plan.outputs.channel == 'nightly' ||
+      (needs.test.result == 'success' && ((inputs.mac_tests || 'github') == 'github' ||
+      needs.test_backup_mac.result == 'success'))) }}
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml

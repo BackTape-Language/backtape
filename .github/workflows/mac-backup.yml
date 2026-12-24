@@ -1,5 +1,6 @@
 name: Mac tests on a backup runner
-# The Apple Silicon tests on a self-hosted Mac, for when GitHub has none free. Started by hand only.
+# The Apple Silicon tests on a self-hosted Mac, for when GitHub has none free. Started by hand only, alone or
+# as part of a release (channels.yml, mac_tests).
 # The runner group `tart-macs` accepts this file on main and nothing else, so a pull request cannot reach the
 # Mac by changing a workflow. Read a contributor's code before starting this on it: the tests run that code.
 # Each run gets a virtual Mac that is deleted afterwards. It has Apple's command line tools, Rust, Python 3.11
@@ -13,19 +14,39 @@ on:
         description: Branch, tag or commit to test
         type: string
         default: main
+      runner:
+        description: "tart: the self-hosted Mac. blacksmith: costs 20 of its free minutes for each minute"
+        type: choice
+        options: [tart, blacksmith]
+        default: tart
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      runner:
+        type: string
+        default: tart
 permissions:
   contents: read
 jobs:
   test:
     name: test (backup Mac)
-    runs-on:
-      group: tart-macs
+    runs-on: ${{ inputs.runner == 'blacksmith' && 'blacksmith-6vcpu-macos-latest' || fromJSON('{"group":"tart-macs"}') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      - if: inputs.runner == 'blacksmith'
+        uses: actions/setup-python@v5
+        with:
+          python-version: 3.x
+      - if: inputs.runner == 'blacksmith'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
       - name: What this Mac has
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
