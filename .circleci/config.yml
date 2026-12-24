@@ -24,7 +24,7 @@ jobs:
               # This Mac has no Rosetta, and an older copy of this script does not skip Intel programs.
               git checkout "$CIRCLE_SHA1" -- tests/fuzz.py
             fi
-            git log -1 --format=%H
+            git rev-parse HEAD
           environment:
             COMMIT: << pipeline.parameters.commit >>
       - run:
