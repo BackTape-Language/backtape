@@ -1979,8 +1979,8 @@ os "wasm" {
     }
 }
 
-os "vm" "linux-x64" "linux-arm64" "windows" "macos-x64" "python" "wasm" {
-    fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int) -> int { 0 }
+os "vm" "windows" "macos-x64" "python" "wasm" {
+    fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int, extra: int) -> int { 0 }
 }
 
 os "macos" {
@@ -2059,7 +2059,7 @@ os "macos-arm64" {
         __msg1(__objc_class(addr("NSString") + 16), __sel("stringWithUTF8String:"), text + 16)
     }
 
-    fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int) -> int {
+    fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int, extra: int) -> int {
         if n == 0 { return 1 }
         __cg_display()
         device := __mtl_device()
@@ -2142,6 +2142,12 @@ os "linux-x64" {
     fn __nr_affinity() -> int { 204 }
     fn __nr_clock() -> int { 228 }
     fn __nr_openat() -> int { 257 }
+    fn __nr_pipe2() -> int { 293 }
+    fn __nr_clone() -> int { 56 }
+    fn __nr_dup3() -> int { 292 }
+    fn __nr_execve() -> int { 59 }
+    fn __nr_wait4() -> int { 61 }
+    fn __nr_sigaction() -> int { 13 }
 }
 
 os "linux-arm64" {
@@ -2157,6 +2163,12 @@ os "linux-arm64" {
     fn __nr_affinity() -> int { 123 }
     fn __nr_clock() -> int { 113 }
     fn __nr_openat() -> int { 56 }
+    fn __nr_pipe2() -> int { 59 }
+    fn __nr_clone() -> int { 220 }
+    fn __nr_dup3() -> int { 24 }
+    fn __nr_execve() -> int { 221 }
+    fn __nr_wait4() -> int { 260 }
+    fn __nr_sigaction() -> int { 134 }
 }
 
 os "linux-x64" "linux-arm64" {
@@ -2211,6 +2223,181 @@ os "linux-x64" "linux-arm64" {
         if n == 0 { n = 1 }
         poke64(__global(8), n)
         n
+    }
+}
+
+// A `gpu each` on Linux goes to `bt-feature-vulkan`, a program started with two pipes: the request goes in,
+// the status and the results come back. Anything that goes wrong means "do it on the CPU" (return 0), and
+// the output list is written again by the CPU in that case. `extra` is the helper's path under `.bt`, a zero
+// byte, then the kernel. Only a loop of 65536 items or more is worth starting a program for, unless
+// BT_VULKAN_HELPER names the helper to use, which is how the tests ask for it on every loop.
+// Programs only: a Python module or a library keeps the CPU.
+os "linux-exe" {
+    fn __vk_len(s: int) -> int {
+        n := 0
+        while peek8(s + n) != 0 { n += 1 }
+        n
+    }
+
+    fn __vk_put(dst: int, src: int, n: int) {
+        i := 0
+        while i < n {
+            poke8(dst + i, peek8(src + i))
+            i += 1
+        }
+    }
+
+    // The text after `NAME=` in the environment, or 0. The name is a C string that ends in `=`.
+    fn __vk_env(name: int) -> int {
+        argv := peek64(__global(2))
+        if argv == 0 { return 0 }
+        env := argv + (peek64(__global(1)) + 1) * 8
+        n := __vk_len(name)
+        while peek64(env) != 0 {
+            e := peek64(env)
+            i := 0
+            while i < n and peek8(e + i) == peek8(name + i) { i += 1 }
+            if i == n { return e + n }
+            env += 8
+        }
+        0
+    }
+
+    fn __vk_join(a: int, b: int, c: int) -> int {
+        la := __vk_len(a)
+        lb := __vk_len(b)
+        lc := __vk_len(c)
+        out := __alloc(la + lb + lc + 1)
+        __vk_put(out, a, la)
+        __vk_put(out + la, b, lb)
+        __vk_put(out + la + lb, c, lc)
+        poke8(out + la + lb + lc, 0)
+        out
+    }
+
+    fn __vk_helper(rel: int) -> int {
+        given := __vk_env(addr("BT_VULKAN_HELPER=") + 16)
+        if given != 0 { return given }
+        base := __vk_env(addr("BT_HOME=") + 16)
+        if base != 0 { return __vk_join(base, addr("/") + 16, rel) }
+        home := __vk_env(addr("HOME=") + 16)
+        if home == 0 { return 0 }
+        __vk_join(home, addr("/.bt/") + 16, rel)
+    }
+
+    fn __vk_write_all(fd: int, at: int, n: int) -> int {
+        done := 0
+        while done < n {
+            got := syscall!(__nr_write(), fd, at + done, n - done)
+            if got == -4 { continue }
+            if got <= 0 { return 0 }
+            done += got
+        }
+        1
+    }
+
+    fn __vk_read_all(fd: int, at: int, n: int) -> int {
+        done := 0
+        while done < n {
+            got := syscall!(__nr_read(), fd, at + done, n - done)
+            if got == -4 { continue }
+            if got <= 0 { return 0 }
+            done += got
+        }
+        1
+    }
+
+    fn __gpu_each(source: int, context: int, n: int, captured: int, from_list: int, extra: int) -> int {
+        if n == 0 { return 1 }
+        if n > 4194240 { return 0 }
+        if __vk_env(addr("BT_VULKAN_HELPER=") + 16) == 0 and n < 65536 { return 0 }
+        rel := extra + 16
+        path := __vk_helper(rel)
+        if path == 0 { return 0 }
+        probe := __os_open(path, 0)
+        if probe < 0 { return 0 }
+        __os_close(probe)
+        kernel := rel + __vk_len(rel) + 1
+        klen := peek64(extra + 8) - (kernel - rel)
+        if klen <= 0 { return 0 }
+
+        items := 1
+        if from_list != 0 { items = n }
+        size := 4 + klen + 16 + captured * 8 + items * 8
+        req := __alloc(size)
+        poke32(req, klen)
+        __vk_put(req + 4, kernel, klen)
+        at := req + 4 + klen
+        poke64(at, n)
+        poke64(at + 8, items)
+        at += 16
+        __copy8(at, context + 16, captured)
+        at += captured * 8
+        first := peek64(context)
+        if from_list != 0 {
+            __copy8(at, peek64(first + 24), n)
+        } else {
+            poke64(at, first)
+        }
+
+        fds := __alloc(32)
+        if syscall!(__nr_pipe2(), fds, 0) < 0 { return 0 }
+        if syscall!(__nr_pipe2(), fds + 8, 0) < 0 {
+            __os_close(peek32(fds))
+            __os_close(peek32(fds + 4))
+            return 0
+        }
+        ra := peek32(fds)
+        wa := peek32(fds + 4)
+        rb := peek32(fds + 8)
+        wb := peek32(fds + 12)
+        args := __alloc(16)
+        poke64(args, path)
+        poke64(args + 8, 0)
+        argv := peek64(__global(2))
+        env := argv + (peek64(__global(1)) + 1) * 8
+
+        // SIGCHLD alone makes this a fork. The child only sets up its pipes and starts the helper.
+        pid := syscall!(__nr_clone(), 17, 0, 0, 0, 0)
+        if pid == 0 {
+            syscall!(__nr_dup3(), ra, 0, 0)
+            syscall!(__nr_dup3(), wb, 1, 0)
+            __os_close(ra)
+            __os_close(wa)
+            __os_close(rb)
+            __os_close(wb)
+            syscall!(__nr_execve(), path, args, env)
+            syscall!(__nr_exit_group(), 127)
+        }
+        __os_close(ra)
+        __os_close(wb)
+        if pid < 0 {
+            __os_close(wa)
+            __os_close(rb)
+            return 0
+        }
+
+        // A helper that dies early would kill this program with SIGPIPE on the write: ignore it meanwhile.
+        act := __alloc(32)
+        old := __alloc(32)
+        poke64(act, 1)
+        poke64(act + 8, 0)
+        poke64(act + 16, 0)
+        poke64(act + 24, 0)
+        syscall!(__nr_sigaction(), 13, act, old, 8)
+        done := 0
+        if __vk_write_all(wa, req, size) == 1 {
+            status := __alloc(8)
+            if __vk_read_all(rb, status, 1) == 1 and peek8(status) == 0 {
+                list := peek64(context + 8)
+                if __vk_read_all(rb, peek64(list + 24), n * 8) == 1 { done = 1 }
+            }
+        }
+        __os_close(wa)
+        __os_close(rb)
+        syscall!(__nr_wait4(), pid, 0, 0, 0)
+        syscall!(__nr_sigaction(), 13, old, 0, 8)
+        done
     }
 }
 

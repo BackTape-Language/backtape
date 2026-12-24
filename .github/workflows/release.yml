@@ -53,6 +53,17 @@ jobs:
       - run: cargo build --release --target ${{ matrix.target }}
         env:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+      # A static musl program cannot load the system's libvulkan, so on Linux the Vulkan helper is
+      # built against glibc and takes the place of the musl one in the package.
+      - name: Build the Vulkan helper against glibc
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          gnu="${TARGET/musl/gnu}"
+          rustup target add "$gnu"
+          cargo build --release --target "$gnu" --bin bt-feature-vulkan --target-dir target/gnu
+          cp "target/gnu/$gnu/release/bt-feature-vulkan" "target/$TARGET/release/bt-feature-vulkan"
       # A second bt with Windows on arm64 switched on, installed by `bt feature add windows-arm64`.
       # A bt that runs on Windows on arm64 has it already.
       - name: Build the windows-arm64 feature
@@ -68,7 +79,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           tar -czf ${{ matrix.name }}.tar.gz -C target/${{ matrix.target }}/release bt
-          for f in rust cpp; do
+          for f in rust cpp vulkan; do
             tar -czf bt-feature-$f-${NAME#bt-}.tar.gz -C target/${{ matrix.target }}/release bt-feature-$f
           done
           tar -czf bt-feature-windows-arm64-${NAME#bt-}.tar.gz -C target bt-feature-windows-arm64
@@ -80,7 +91,7 @@ jobs:
         run: |
           Compress-Archive -Path target/${{ matrix.target }}/release/bt.exe -DestinationPath ${{ matrix.name }}.zip
           $suffix = "${{ matrix.name }}".Substring(3)
-          foreach ($f in "rust", "cpp") {
+          foreach ($f in "rust", "cpp", "vulkan") {
             Compress-Archive -Path "target/${{ matrix.target }}/release/bt-feature-$f.exe" -DestinationPath "bt-feature-$f-$suffix.zip"
           }
           if (Test-Path target/bt-feature-windows-arm64.exe) {
