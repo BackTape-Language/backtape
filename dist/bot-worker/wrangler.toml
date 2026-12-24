@@ -1,9 +1,0 @@
-# BackTape Bot's ears. Deploy: cd dist/bot-worker && wrangler deploy
-# Secrets, set with `wrangler secret put NAME`:
-#   WEBHOOK_SECRET  the same text as in the repository's webhook
-#   GITHUB_TOKEN    fine-grained, this repository only, "Actions: read and write", nothing else
-name = "backtape-bot"
-main = "worker.js"
-compatibility_date = "2026-12-01"
-workers_dev = true
-preview_urls = false
