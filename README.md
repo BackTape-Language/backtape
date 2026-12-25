@@ -16,6 +16,8 @@
 An esolang that turned out useful. It reads like it has cassette symbols stuck to it, compiles to small
 native programs for macOS, Linux and Windows, and can rewind a program back into BackTape.
 
+## NOTE: BackTape is currently under maintenance. Expect late releases. when maintenance finishes, releases will ship all at once.
+
 <img src="assets/demo/start.gif" alt="A terminal: bt runs and builds a program, then gets its source back from the binary" width="720">
 
 ```
