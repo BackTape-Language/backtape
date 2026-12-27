@@ -19,7 +19,7 @@ The newest section is the notes of the next release.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Hyper-O: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs, as an optional
   feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+4`, or `all`; `hypero` is accepted for `hypo`.
-  This version has part 1, `deep`, part 4, `simd`, and part 6, `memo`. `bt inspect` and `bt verify` know what was built. A `.btb`
+  This version has part 1, `deep`, part 4, `simd`, part 6, `memo`, and part 7, `ahead`. `bt inspect` and `bt verify` know what was built. A `.btb`
   built this way still runs on a `bt` without the feature.
 - **Hyper-O part 1, `deep`,** moves range checks and list lookups out of loops: 17 to 18% fewer cycles for adding up or
   copying a list on an M5.
@@ -28,6 +28,11 @@ The newest section is the notes of the next release.
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
   that overflows still stops the program at the same trip. WebAssembly and `.btb` files keep their normal loops.
   `bt decompile` cannot translate these loops back from a program built with `--strip`, and says where.
+- **Hyper-O part 7, `ahead`.** A program that never asks for input, arguments, files, the clock or random numbers is run
+  while it is built, and becomes its output and its exit code, also when it stops with an error. The limits are 3
+  billion steps (5 to 10 seconds on an Apple M5), 1 MB of output and 256 MB of memory; past one of them, `bt` says so
+  and builds the program normally. `bt inspect` tells such a program apart. Programs only: not libraries, Python
+  modules, `.btb` files or WebAssembly.
 - **Hyper-O part 6, `memo`.** In a program, a function that only calculates with numbers and calls itself at least twice
   remembers its answers in a table of a fixed size. `fib(35)` takes 7 million cycles instead of 153 (Apple M5). A
   function that seldom meets the same numbers again stops looking, and then costs 3% more in the worst case measured.

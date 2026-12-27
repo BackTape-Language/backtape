@@ -1511,6 +1511,17 @@ fn __rt_init() {
 
 fn __err(s: int) { __write_all(2, s + 16, peek64(s + 8)) }
 
+// What Hyper-O makes of a program that ran while it was built: records of where to write, how much, the bytes.
+fn __replay(at: int, n: int, code: int) {
+    end := at + n
+    while at < end {
+        used := peek64(at + 8)
+        __write_all(peek64(at), at + 16, used)
+        at += 16 + ((used + 7) & (0 - 8))
+    }
+    __os_exit(code)
+}
+
 // A program ends the process; a Python module hands the error to Python (see pyglue.bt).
 os "exe" {
     fn __rt_exit(code: int) {

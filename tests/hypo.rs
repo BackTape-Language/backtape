@@ -92,8 +92,9 @@ mod with_the_feature {
         }
     }
 
-    /// Every choice this version has. A new part adds its combinations here.
-    const CHOICES: [&str; 1] = ["1"];
+    /// A new part adds its combinations here. `all` runs most programs while they are built, which hides
+    /// what the other parts do, so those are also here without part 7.
+    const CHOICES: [&str; 3] = ["1", "1+4+6", "all"];
 
     /// What the program prints, what it says when it stops, and its exit code.
     type Said = (String, String, Option<i32>);
@@ -249,7 +250,7 @@ mod with_the_feature {
     fn a_part_that_is_not_there_yet_is_refused() {
         let dir = scratch("later");
         let said = fails(&dir, &["build", "--hypo", "1+3", "p.bt", "-o", "p"]);
-        assert!(said.contains("does not have part 3 yet; it has 1+4+6"), "{said}");
+        assert!(said.contains("does not have part 3 yet; it has 1+4+6+7"), "{said}");
     }
 
     /// Whatever the place in a batch: the trips before an overflow are done, that trip stops.
@@ -277,6 +278,42 @@ mod with_the_feature {
                 assert!(want.0 != Some(0) && want.2.contains("o.bt:1"), "{want:?}");
                 assert_eq!(got, want, "{k} at {at}");
             }
+        }
+    }
+
+    /// A program that asks for nothing becomes what it says; one that asks is built normally.
+    #[test]
+    fn a_program_runs_ahead_only_when_it_asks_for_nothing() {
+        let dir = scratch("ahead");
+        let build = |source: &str| {
+            std::fs::write(dir.join("a.bt"), source).unwrap();
+            let out = bt(&dir, &["build", "--hypo", "ahead", "a.bt", "-o", "a.exe"]);
+            assert!(out.status.success(), "{source}");
+            ok(&dir, &["verify", "a.exe", "a.bt"]);
+            let ahead = ok(&dir, &["inspect", "a.exe"]).contains("result: worked out while it was built");
+            (ahead, String::from_utf8(out.stderr).unwrap())
+        };
+        for source in [
+            "print! \"two\"\nxs := [1, 2, 3]\nn := 7\nprint! xs[n]\n",
+            "print! 300\nexit! 7\n",
+            "n := 0\n",
+            "print! sum(each i in 0..100 -> i * i)\n",
+        ] {
+            assert_eq!(build(source), (true, String::new()), "{source}");
+            let got = said(Command::new(dir.join("a.exe")), &dir);
+            ok(&dir, &["build", "-O0", "a.bt", "-o", "a.exe"]);
+            assert_eq!(got, said(Command::new(dir.join("a.exe")), &dir), "{source}");
+        }
+        for source in ["print! args!()\n", "print! clock!() > 0\n", "print! random!(5) < 5\n", "print! exists!(\"a.bt\")\n", "sleep! 1\n"] {
+            assert_eq!(build(source), (false, String::new()), "{source}");
+        }
+        for (source, why) in [
+            ("for i in 0..200000 { print! i }\n", "it prints more than 1 MB"),
+            ("xs := [0; 40000000]\nprint! len(xs)\n", "it uses more than 256 MB of memory"),
+            ("fn deep(n: int) -> int { if n == 0 { 0 } else { 1 + deep(n - 1) } }\nprint! deep(100000)\n", "it calls itself too deeply"),
+        ] {
+            let (ahead, note) = build(source);
+            assert!(!ahead && note.contains(&format!("did not run this program ahead, because {why}")), "{source}: {note}");
         }
     }
 

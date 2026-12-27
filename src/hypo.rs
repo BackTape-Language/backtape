@@ -13,13 +13,15 @@ const NAMES: [&str; 8] = ["deep", "learn", "search", "simd", "threads", "memo", 
 impl Parts {
     pub const NONE: Parts = Parts(0);
     /// What this version has.
-    pub const READY: Parts = Parts(Self::DEEP | Self::SIMD | Self::MEMO);
+    pub const READY: Parts = Parts(Self::DEEP | Self::SIMD | Self::MEMO | Self::AHEAD);
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
     pub const DEEP: u8 = 1;
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
     pub const SIMD: u8 = 1 << 3;
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
     pub const MEMO: u8 = 1 << 5;
+    #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
+    pub const AHEAD: u8 = 1 << 6;
 }
 
 impl fmt::Display for Parts {
@@ -66,6 +68,13 @@ pub fn record(parts: Parts) -> Vec<u8> {
     if parts == Parts::NONE { Vec::new() } else { [&MARK[..], &[parts.0]].concat() }
 }
 
+/// In the constants of a program that ran while it was built.
+pub const AHEAD: &[u8; 12] = b"\0\xB7BACKTAPE\x06\0";
+
+pub fn ran_ahead(file: &[u8]) -> bool {
+    recorded(file).0 & Parts::AHEAD != 0 && file.windows(AHEAD.len()).any(|w| w == AHEAD)
+}
+
 /// The parts a file was built with.
 pub fn recorded(file: &[u8]) -> Parts {
     if crate::btb::is_btb(file) {
@@ -99,8 +108,8 @@ mod tests {
     #[test]
     fn all_means_what_this_version_has() {
         assert_eq!(parse_any("all").and_then(ready).unwrap(), Parts::READY);
-        assert_eq!(ready(Parts(2)).unwrap_err(), "this version of Hyper-O does not have part 2 yet; it has 1+4+6");
-        assert_eq!(ready(Parts(7)).unwrap_err(), "this version of Hyper-O does not have parts 2+3 yet; it has 1+4+6");
+        assert_eq!(ready(Parts(2)).unwrap_err(), "this version of Hyper-O does not have part 2 yet; it has 1+4+6+7");
+        assert_eq!(ready(Parts(7)).unwrap_err(), "this version of Hyper-O does not have parts 2+3 yet; it has 1+4+6+7");
     }
 
     #[test]

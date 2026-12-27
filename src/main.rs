@@ -14,6 +14,8 @@ mod fmt;
 mod git;
 mod hypo;
 #[cfg(feature = "hypo")]
+mod hypo_ahead;
+#[cfg(feature = "hypo")]
 mod hypo_loops;
 #[cfg(feature = "hypo")]
 mod hypo_memo;
@@ -437,6 +439,13 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
 fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> Result<Vec<u8>, String> {
     allowed(target)?;
     let mut module = build_module(source, path, target)?;
+    #[cfg(feature = "hypo")]
+    if opt::hypo().0 & hypo::Parts::AHEAD != 0
+        && target != Target::Wasm
+        && let Some(finished) = hypo_ahead::run(source, path, target, &module)
+    {
+        module = finished;
+    }
     label(&mut module, keep_source.then_some(source), path);
     if target == Target::Wasm {
         return wasm::write(&module, wasm::Kind::Program).map_err(|why| format!("{}: {why}", path.display()));
@@ -752,6 +761,10 @@ fn build(args: &[String]) -> Result<i32, String> {
         return Err("the output would overwrite the source".into());
     }
     write_executable(&out, &bytes)?;
+    #[cfg(feature = "hypo")]
+    if let Some(why) = hypo_ahead::limit() {
+        eprintln!("bt: Hyper-O did not run this program ahead, because {why}; it is built normally");
+    }
     Ok(0)
 }
 
