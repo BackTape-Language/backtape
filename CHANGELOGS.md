@@ -2,7 +2,9 @@
 
 The newest section is the notes of the next release.
 
-## 2.1.0 (not released yet)
+## 2.1.0 (2026-12-27)
+
+**Released early.** 2.1.0 was planned for 1 January 2027. It is ready now, so it is out five days sooner.
 
 ### Added
 
