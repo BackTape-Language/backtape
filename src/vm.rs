@@ -156,6 +156,9 @@ impl<'a> Vm<'a> {
                 if self.no_files {
                     return fault("a fetched module cannot open files while it is compiled");
                 }
+                if arg(1) != 0 && crate::tryout::is_on() {
+                    return fault("a tryout cannot change a file");
+                }
                 let path = self.path(arg(0))?;
                 let file = match arg(1) {
                     0 => File::open(path),

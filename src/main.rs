@@ -39,6 +39,7 @@ mod same;
 mod setup;
 mod sha256;
 mod testrun;
+mod tryout;
 mod unwasm;
 mod verify;
 mod vm;
@@ -251,6 +252,8 @@ const HELP: &str = "BackTape
   bt new NAME                make the folder NAME with a starter project: main.bt, a test, bt.toml, README.md
   bt completions zsh|bash|fish   print a tab-completion script (for example: bt completions zsh > ~/.zfunc/_bt)
   bt clean                   remove the inline-translation cache and old temporary folders, and say how much was freed
+  bt tryout FILE [ARGS...]   run a program that can read and print and change nothing (no write!, no foreign blocks, no addresses)
+      --beta | --nightly     run it with that channel's bt (install it first: bt setup tryout beta|nightly | list | remove beta|nightly)
   bt --version
 ";
 
@@ -599,6 +602,24 @@ fn run(path: &str, args: &[String], interpreted: bool) -> Result<i32, String> {
     }
 }
 
+/// Runs the program in the interpreter with nothing it can change: see `tryout.rs`.
+fn tryout(path: &str, args: &[String]) -> Result<i32, String> {
+    tryout::on();
+    let path = Path::new(path);
+    let shown = path.display().to_string();
+    let mut own = String::from_utf8(read(path)?).map_err(|_| format!("{shown} is not a text file"))?;
+    modules::strip_mark(&mut own);
+    // The file itself first: a foreign block or a write is said before anything is read or translated.
+    let own = ezwrap::read(path, own);
+    tryout::refuse(&own).map_err(|e| e.show(&shown, &own))?;
+    let source = modules::bundle(path, own)?;
+    tryout::refuse(&source).map_err(|e| e.show(&shown, &source))?;
+    let name = path.file_stem().map_or_else(|| "program".into(), |n| n.to_string_lossy().into_owned());
+    let mut argv = vec![name];
+    argv.extend_from_slice(args);
+    interpret(&build_module(&source, path, Target::Vm)?, &argv, Path::new(""))
+}
+
 fn build(args: &[String]) -> Result<i32, String> {
     let usage = "usage: bt build FILE [-o NAME] [--target T] [--btb] [--polyglot] [--strip] [--python] [--lib [--mirror]] [-O0..-O3]";
     let (mut input, mut out, mut target) = (None, None, None);
@@ -763,6 +784,14 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
             }
             let path = rest.first().ok_or("usage: bt run FILE [ARGS...]")?;
             run(path, &rest[1..], interpreted)
+        }
+        "tryout" => {
+            let usage = "usage: bt tryout [--beta | --nightly] FILE [ARGS...]";
+            match rest {
+                [flag, file, args @ ..] if flag == "--beta" || flag == "--nightly" => tryout::run_with(&flag[2..], file, args),
+                [file, args @ ..] if !file.starts_with('-') => tryout(file, args),
+                _ => Err(usage.into()),
+            }
         }
         "build" => build(rest),
         "check" => {

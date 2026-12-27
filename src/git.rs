@@ -69,6 +69,9 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// The folder holding `repo` (`user/name`) at `version`: a tag, a branch or a full commit name.
 /// The commit `lock` records wins over what the version means today.
 pub fn checkout(lock: &Path, repo: &str, version: &str) -> Result<PathBuf, String> {
+    if crate::tryout::is_on() {
+        return Err("a tryout cannot use code from an address".into());
+    }
     let safe = !version.starts_with('-') && !version.contains("..") && version.chars().all(|c| c.is_ascii_alphanumeric() || "._-+/".contains(c));
     if version.is_empty() || !safe {
         return Err(format!("'{version}' is a bad version: use a tag, a branch or a commit"));
