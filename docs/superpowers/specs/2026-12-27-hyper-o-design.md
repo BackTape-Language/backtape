@@ -1,7 +1,7 @@
 # Hyper-O: slower builds, faster programs
 
-Status: approved by the owner, 2026-12-27. Parts 4 to 8 were added the same day: the owner approved the list and
-the order, and this text describes them for a last check. Built so far: the flag, the install, and the first pass
+Status: approved by the owner, 2026-12-27. Parts 4 to 8 were added the same day: the owner approved the list,
+the order and this text. Built so far: the flag, the install, and the first pass
 of part 1.
 
 ## Intent

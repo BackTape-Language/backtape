@@ -1,6 +1,6 @@
 # BackTape 2.2: easier to write
 
-Status: the owner approved the list of changes on 2026-12-27. This text is for approval before building.
+Status: approved by the owner, 2026-12-27.
 
 ## Intent
 
