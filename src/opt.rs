@@ -2,8 +2,8 @@
 
 use crate::hypo::Parts;
 use crate::ir::*;
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 /// A function this small is worth copying into its callers: instructions, blocks, and how many calls
 /// one function may have copied into it. `-O3` is willing to grow the program more.
@@ -11,26 +11,27 @@ fn inline_limits() -> (usize, usize, usize) {
     if level() >= 3 { (48, 16, 800) } else { (24, 8, 400) }
 }
 
-static LEVEL: AtomicU8 = AtomicU8::new(2);
+thread_local! {
+    static LEVEL: Cell<u8> = const { Cell::new(2) };
+    static HYPO: Cell<Parts> = const { Cell::new(Parts::NONE) };
+}
 
 /// `-O0` to `-O3`; 2 is the default. No level changes what a program prints or when it stops.
 pub fn set_level(n: u8) {
-    LEVEL.store(n.min(3), Ordering::Relaxed);
+    LEVEL.set(n.min(3));
 }
 
 pub fn level() -> u8 {
-    LEVEL.load(Ordering::Relaxed)
+    LEVEL.get()
 }
-
-static HYPO: AtomicU8 = AtomicU8::new(0);
 
 /// The parts of Hyper-O that run after the level's own passes.
 pub fn set_hypo(parts: Parts) {
-    HYPO.store(parts.0, Ordering::Relaxed);
+    HYPO.set(parts);
 }
 
 pub fn hypo() -> Parts {
-    Parts(HYPO.load(Ordering::Relaxed))
+    HYPO.get()
 }
 
 pub fn optimize(m: &mut Module) {
@@ -46,6 +47,11 @@ pub fn optimize(m: &mut Module) {
     }
     if level >= 3 {
         crate::opt3::run(m);
+        tidy(m);
+    }
+    #[cfg(feature = "hypo")]
+    if hypo().0 & 1 != 0 {
+        crate::hypo_loops::run(m);
         tidy(m);
     }
     prune(m);

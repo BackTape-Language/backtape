@@ -330,7 +330,7 @@ fn copy_loop(f: &mut Func, header: usize, body: &[bool], trips: usize) {
 
 /// Blocks reachable from the entry, in reverse post-order, and the immediate dominator of each
 /// (`usize::MAX` for a block nothing reaches; the entry is its own).
-fn dominators(f: &Func) -> (Vec<usize>, Vec<usize>, Vec<Vec<usize>>) {
+pub(crate) fn dominators(f: &Func) -> (Vec<usize>, Vec<usize>, Vec<Vec<usize>>) {
     let n = f.blocks.len();
     let mut seen = vec![false; n];
     let mut post = Vec::new();
@@ -394,7 +394,7 @@ fn dominators(f: &Func) -> (Vec<usize>, Vec<usize>, Vec<Vec<usize>>) {
     (order, idom, preds)
 }
 
-fn dominates(idom: &[usize], a: usize, mut b: usize) -> bool {
+pub(crate) fn dominates(idom: &[usize], a: usize, mut b: usize) -> bool {
     loop {
         if a == b {
             return true;
@@ -426,7 +426,7 @@ pub fn licm(f: &mut Func) {
 
 /// The natural loops as (header, member blocks), smallest first so inner loops come before the
 /// loops around them. A loop is a header that dominates a block jumping back to it.
-fn natural_loops(f: &Func, order: &[usize], idom: &[usize], preds: &[Vec<usize>]) -> Vec<(usize, Vec<bool>)> {
+pub(crate) fn natural_loops(f: &Func, order: &[usize], idom: &[usize], preds: &[Vec<usize>]) -> Vec<(usize, Vec<bool>)> {
     #[cfg(test)]
     tests::SEARCHES.with(|n| n.set(n.get() + 1));
     let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();

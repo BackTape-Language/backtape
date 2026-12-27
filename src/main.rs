@@ -13,6 +13,8 @@ mod feature;
 mod fmt;
 mod git;
 mod hypo;
+#[cfg(feature = "hypo")]
+mod hypo_loops;
 mod image;
 mod inline;
 mod inspect;
