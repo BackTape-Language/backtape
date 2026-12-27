@@ -94,7 +94,7 @@ mod with_the_feature {
 
     /// A new part adds its combinations here. `all` runs most programs while they are built, which hides
     /// what the other parts do, so those are also here without part 7.
-    const CHOICES: [&str; 3] = ["1", "1+4+6", "all"];
+    const CHOICES: [&str; 3] = ["1", "1+4+5+6", "all"];
 
     /// What the program prints, what it says when it stops, and its exit code.
     type Said = (String, String, Option<i32>);
@@ -250,7 +250,7 @@ mod with_the_feature {
     fn a_part_that_is_not_there_yet_is_refused() {
         let dir = scratch("later");
         let said = fails(&dir, &["build", "--hypo", "1+3", "p.bt", "-o", "p"]);
-        assert!(said.contains("does not have part 3 yet; it has 1+4+6+7"), "{said}");
+        assert!(said.contains("does not have part 3 yet; it has 1+4+5+6+7"), "{said}");
     }
 
     /// Whatever the place in a batch: the trips before an overflow are done, that trip stops.
@@ -279,6 +279,30 @@ mod with_the_feature {
                 assert_eq!(got, want, "{k} at {at}");
             }
         }
+    }
+
+    /// Loops that go on all cores, each at a point where a wrong step would show: every one of these found a
+    /// mistake that was made on purpose. The unit test in hypo_threads.rs checks which of them are shared.
+    #[test]
+    fn loops_on_all_cores_do_what_they_did() {
+        let dir = scratch("cores");
+        let source = include_str!("cores.txt");
+        let parts: Vec<&str> = source.split("//// ").filter(|p| !p.trim().is_empty()).collect();
+        assert!(parts.len() > 10);
+        std::thread::scope(|scope| {
+            for part in &parts {
+                let dir = dir.join(part.split(':').next().unwrap());
+                scope.spawn(move || {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    std::fs::write(dir.join("c.bt"), part.split_once('\n').unwrap().1).unwrap();
+                    let [want, got] = [["-O0"].as_slice(), &["--hypo", "1+4+5+6"]].map(|flags| {
+                        ok(&dir, &[&["build", "c.bt", "-o", "c.exe"], flags].concat());
+                        said(Command::new(dir.join("c.exe")), &dir)
+                    });
+                    assert_eq!(got, want, "{part}");
+                });
+            }
+        });
     }
 
     /// A program that asks for nothing becomes what it says; one that asks is built normally.

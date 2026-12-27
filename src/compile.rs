@@ -74,7 +74,18 @@ impl Target {
     }
 
     /// Which `os "..."` blocks of the prelude apply.
-    fn tags(self) -> &'static [&'static str] {
+    fn tags(self) -> Vec<&'static str> {
+        #[cfg(feature = "hypo")]
+        let shared = !matches!(self, Target::Vm | Target::Wasm) && crate::opt::hypo().0 & crate::hypo::Parts::THREADS != 0;
+        #[cfg(not(feature = "hypo"))]
+        let shared = false;
+        let mut tags = self.system_tags().to_vec();
+        // Whether plain loops may run on all cores (Hyper-O, part 5).
+        tags.push(if shared { "loops-on-cores" } else { "loops-on-one-core" });
+        tags
+    }
+
+    fn system_tags(self) -> &'static [&'static str] {
         match self {
             Target::Vm => &["vm", "exe"],
             Target::MacArm => &["macos", "macos-arm64", "exe"],
@@ -89,8 +100,8 @@ impl Target {
     /// The same for a Python module: no executable runtime, and no Metal.
     fn module_tags(self) -> Vec<&'static str> {
         let mut tags: Vec<&str> =
-            self.tags().iter().copied().filter(|t| !matches!(*t, "exe" | "linux-exe" | "windows-exe" | "macos-arm64")).collect();
-        tags.push("python");
+            self.system_tags().iter().copied().filter(|t| !matches!(*t, "exe" | "linux-exe" | "windows-exe" | "macos-arm64")).collect();
+        tags.extend(["python", "loops-on-one-core"]);
         if matches!(self, Target::LinuxX64 | Target::LinuxArm) {
             tags.push("linux-python");
         }
@@ -107,7 +118,7 @@ pub fn runtime_externs() -> HashMap<String, (usize, bool)> {
     for target in NATIVE {
         let mut prog = Program::default();
         let parsed = |prog: &mut Program, source, tags: &[&str]| parse(source, prog, true, tags).is_ok();
-        if parsed(&mut prog, PRELUDE, target.tags()) {
+        if parsed(&mut prog, PRELUDE, &target.tags()) {
             let mut hosted = Program::default();
             let tags = target.module_tags();
             // A C library also uses what hosted code and its own glue declare.
@@ -123,8 +134,8 @@ pub fn runtime_externs() -> HashMap<String, (usize, bool)> {
 /// Parses and checks the runtime plus `source`.
 pub fn front(source: &str, target: Target) -> Result<(Program, Checked), Error> {
     let mut prog = Program::default();
-    parse(PRELUDE, &mut prog, true, target.tags()).map_err(|e| e.within("prelude"))?;
-    parse(source, &mut prog, false, target.tags())?;
+    parse(PRELUDE, &mut prog, true, &target.tags()).map_err(|e| e.within("prelude"))?;
+    parse(source, &mut prog, false, &target.tags())?;
     let checked = check(&mut prog)?;
     Ok((prog, checked))
 }

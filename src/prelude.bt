@@ -8,7 +8,7 @@
 //
 // Zeroed memory (__global): slot 0 depth, 1 argc, 2 argv, 3 stdout is a terminal, 4 output used,
 // 5 input length, 6 input position, 7 end of input, 8 processors, 9 random state, 10 cached output
-// handle. 64..127 thread stacks. Bytes: 1024 output buffer, 66560 input buffer, 70656 scratch,
+// handle, 63 loops on all cores. 64..127 thread stacks. Bytes: 1024 output buffer, 66560 input buffer, 70656 scratch,
 // 71680 arena table (3 words per depth).
 
 // ---- memory ----------------------------------------------------------------------------------
@@ -1966,6 +1966,7 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
     }
     size := n / (threads * 8)
     if size < 1 { size = 1 }
+    was := __par_busy()
     size_of_job := __job_size()
     jobs := __alloc(threads * size_of_job)
     __par_begin(jobs, threads)
@@ -1993,6 +1994,95 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
         t += 1
     }
     __par_end(jobs, threads)
+    __par_free(was)
+}
+
+os "loops-on-one-core" {
+    fn __par_busy() -> int { 0 }
+    fn __par_free(was: int) { }
+}
+
+// Hyper-O, part 5: plain loops on all cores. See hypo_threads.rs for the area and its slots.
+os "loops-on-cores" {
+    // Only the main thread finds 0 here, so an `each` or loop inside another never clears it too early.
+    fn __par_busy() -> int {
+        was := peek64(__global(63))
+        poke64(__global(63), 1)
+        was
+    }
+    fn __par_free(was: int) { poke64(__global(63), was) }
+
+    // Counts steps, and says whether the work of this slot is still wanted: not after an earlier one stopped.
+    fn __hypo_go_on(slot: int, left: int) -> int {
+        poke64(slot + 16, peek64(slot + 16) + 1048576 - left)
+        at := peek64(slot + 40) + 384
+        while at < slot {
+            if peek64(at + 24) == 2 { return 0 }
+            at += 128
+        }
+        1
+    }
+
+    fn __hypo_slot(area: int, k: int, from: int, to: int) -> int {
+        slot := area + 384 + k * 128
+        poke64(slot, from)
+        poke64(slot + 8, to)
+        poke64(slot + 16, 0)
+        poke64(slot + 24, 0)
+        poke64(slot + 32, k)
+        poke64(slot + 40, area)
+        slot
+    }
+
+    fn __hypo_slices(area: int, from: int, to: int) -> int {
+        k := from
+        while k < to {
+            slot := area + 512 + k * 128
+            if __hypo_go_on(slot, 1048576) != 0 { __callptr3(peek64(area + 320), area, slot, 0) }
+            k += 1
+        }
+        0
+    }
+
+    // Trips `from` to `to` of a loop, whose slices `f` does. The first ones show whether threads are worth it.
+    // `enough` is where the loop keeps how many trips are. Gives the number of slots used.
+    fn __hypo_run(f: int, area: int, from: int, to: int, enough: int) -> int {
+        n := to - from
+        if n < 2 or __os_ncpu() < 2 {
+            if enough != 0 { poke64(enough, 1024) }
+            return 0
+        }
+        first := n / 64
+        if first < 1 { first = 1 }
+        slot := __hypo_slot(area, 0, from, from + first)
+        __callptr3(f, area, slot, 0)
+        if peek64(slot + 24) != 1 { return 1 }
+        steps := peek64(slot + 16) / first + 1
+        rest := n - first
+        if rest < 8000000 / steps {
+            if enough != 0 { poke64(enough, 8000000 / steps) }
+            return 1
+        }
+        count := __os_ncpu() * 8
+        if count > 512 { count = 512 }
+        if count > rest { count = rest }
+        from += first
+        size := rest / count
+        more := rest % count
+        k := 0
+        while k < count {
+            end := from + size
+            if k < more { end += 1 }
+            __hypo_slot(area, k + 1, from, end)
+            from = end
+            k += 1
+        }
+        poke64(area + 320, f)
+        __enter()
+        __parallel(__funcptr("__hypo_slices"), area, count, 0)
+        __leave()
+        count + 1
+    }
 }
 
 // What a job record holds beyond the six words above and the thread handle at +48: a Python

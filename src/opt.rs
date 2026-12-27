@@ -50,6 +50,11 @@ pub fn optimize(m: &mut Module) {
         tidy(m);
     }
     #[cfg(feature = "hypo")]
+    if hypo().0 & Parts::THREADS != 0 {
+        crate::hypo_threads::run(m);
+        tidy(m);
+    }
+    #[cfg(feature = "hypo")]
     if hypo().0 & (Parts::DEEP | Parts::SIMD) != 0 {
         crate::hypo_loops::run(m);
         tidy(m);
@@ -347,6 +352,8 @@ fn coalesce(f: &mut Func) {
 pub fn prune(m: &mut Module) {
     let mut live = vec![false; m.funcs.len()];
     let mut work: Vec<usize> = std::iter::once(m.main).chain(m.overflow).chain(m.exports.iter().map(|e| e.1)).collect();
+    #[cfg(feature = "hypo")]
+    work.extend(m.hypo_run.iter().flat_map(|r| [r.0, r.1]));
     for &f in &work {
         live[f] = true;
     }
@@ -396,6 +403,10 @@ pub fn prune(m: &mut Module) {
     m.main = func_at[m.main];
     m.exports.iter_mut().for_each(|e| e.1 = func_at[e.1]);
     m.overflow = m.overflow.map(|f| func_at[f]);
+    #[cfg(feature = "hypo")]
+    {
+        m.hypo_run = m.hypo_run.map(|r| (func_at[r.0], func_at[r.1]));
+    }
     m.funcs = funcs;
     m.imports = imports;
     // Calls through a pointer are not followed, so what closures can recurse through is always checked.

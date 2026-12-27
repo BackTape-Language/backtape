@@ -289,6 +289,10 @@ impl<'a> Lowerer<'a> {
         } else if !comptime {
             lw.call(&mut cx, "__rt_exit", vec![Op::C(0)], false)?;
             lw.module.overflow = Some(lw.func_id("__stack_overflow")?);
+            #[cfg(feature = "hypo")]
+            if lw.sources.contains_key("__hypo_run") {
+                lw.module.hypo_run = Some((lw.func_id("__hypo_run")?, lw.func_id("__hypo_go_on")?));
+            }
         }
         lw.module.funcs[main_id] = ir::Func { name: "main".into(), params: 0, nvregs: cx.nv, blocks: cx.blocks };
         lw.module.main = main_id;

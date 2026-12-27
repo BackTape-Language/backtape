@@ -266,6 +266,9 @@ pub struct Module {
     pub guard: Vec<bool>,
     /// Called when that check fails.
     pub overflow: Option<usize>,
+    /// `__hypo_run` and `__hypo_go_on`, until the loops that go on all cores are found.
+    #[cfg(feature = "hypo")]
+    pub hypo_run: Option<(usize, usize)>,
 }
 
 impl Inst {

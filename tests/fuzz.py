@@ -285,6 +285,62 @@ def recursions(seed):
         out.append(f"print! {name}({r.randrange(0, 13)}{rest})" if r.random() < 0.7 else f"print! each i in 0..{r.choice([5, 200])} -> {name}(i % 12{rest})")
     return ("// bt: wrapping\n" if r.random() < 0.3 else "") + "\n".join(out) + "\n"
 
+def core_loops(seed):
+    """Loops long enough for all cores: totals, the best so far, stops, and one odd thing in some of them."""
+    r = random.Random(seed)
+    big = 9223372036854775807
+    half = 1 << 62
+    out = ["xs: [int] := []", "for i in 0..1000 { xs.push((i * 7919) % 1000 - 300) }"]
+    for f in range(r.randrange(1, 3)):
+        trips, inner = r.choice([(300000, 12), (60000, 60), (90, 40000), (2, 3000000), (3000000, 0)])
+        lo = r.choice([1, -trips // 2, big - trips - 1]) if r.random() < 0.3 else 0
+        start = {v: r.choice(["0", "-1", "7", "k"]) for v in ("t0", "t1", "t2", "b0", "b1", "w0", "w1", "u0")}
+        def number(depth=0):
+            if depth > 1 or r.random() < 0.35:
+                return r.choice(["n", "v", "v", "i % 1000", "3", "-7", "k", "xs[v % 1000]"])
+            return f"(({number(depth + 1)}) % 1009 {r.choice(['+', '-', '*', '&', '^'])} {number(depth + 1)})"
+        def add(t):
+            if r.random() < 0.15:
+                start[t] = str(r.choice([half, half - 5, -half, half // 2]))
+                return f"if n > {r.choice([trips // 2, trips - 9])} {{ {t} += {half} - (n + {r.randrange(2)}) % 2 * {half - 1} * 2 }}"
+            if r.random() < 0.15:
+                start[t] = str(r.choice([big - r.randrange(10**10), r.randrange(10**10) - big]))
+            if r.random() < 0.1:
+                start[t] = str(r.choice([half, half + 5]))
+                return f"{t} += {number()}\n if n > {trips // 2} {{ {t} += {half}\n {t} -= {half} }}"
+            return r.choice([f"{t} += {number()}", f"{t} -= {number()}", f"{t} = {t} + {number()}", f"if {number()} > 300 {{ {t} += 1 }}"])
+        def best(b, w):
+            part = r.choice(["v", "v", "v % 50", "0 - v", "v % 50 - 60", "v / 1000"])
+            more = "" if r.random() < 0.3 else f"\n {w} = {r.choice(['i', 'n', number()])}"
+            if b == "b0" and more: more += r.choice(["", f"\n u0 = {number()}"])
+            test = r.choice([f"x > {b}", f"x > {b}", f"{b} < x", f"x < {b}", f"not (x <= {b})", f"x >= {b}"])
+            return f"if true {{ x := {part}\n if {test} {{ {b} = x{more} }} }}"
+        body = [add("t0"), add("t1"), best("b0", "w0")] + [add("t0"), best("b1", "w1"), add("t2")][:r.randrange(4)]
+        within = [f"t2 += {r.choice(['1', 'v % 3', 'j'])}"] if r.random() < 0.4 else []
+        if r.random() < 0.3:
+            body.append(r.choice([
+                "d0 = d0 + float(v) / 3.0", "if float(v) * 0.5 > d1 { d1 = float(v) * 0.5\n w1 = i }", "w0 = i", "t0 = t0 + t1", "t1 = t1 ^ v",
+                "if v > 5 { q := t1 + 1\n t1 += v\n if v % 7 == 0 { t1 = q } }", "if t0 % 2 == 0 { t0 += 3 }", "t1 = v - t1", "t1 = t1 * 3 % 1000003",
+                "if b0 > 3 { t1 += 1 }", "if w0 % 2 == 0 { t2 += 1 }", "b1 = max(b1, v)", "b0 = min(b0, v % 77)", "t2 += t1 & 1", "t1 += t1 & 3", "t1 += v\n t1 += t1 & 3", "t1 = t1 + v + t1 % 2",
+                "xs[v % 1000] = n",
+                "if v % 10007 == 5 { print! n }", "v = v + t1 % 2\n t2 += v",
+            ]))
+        if r.random() < 0.35:
+            when = r.choice([r.randrange(trips), trips - 1, trips // 2, 1])
+            body.insert(r.randrange(len(body) + 1), r.choice([
+                f"if n >= {when} {{ t0 += xs[n + 1000] }}", f"t1 += 1000 / (n - {when})", f"if n >= {when} {{ t2 += {big}\n t2 += {big} }}",
+                f"if n > {when} {{ t0 += {big // 3} }}", f"if n == {when} {{ break }}",
+                f"if n == {when} {{ v = v / (v - v) }}\n while n > {when} and v >= 0 {{ v = (v + 1) % 1000 }}",
+            ]))
+        out.append(f"fn go{f}!(xs: [int], lo: int, hi: int, k: int) {{")
+        out += [f"{v} := {x}" for v, x in start.items()] + ["d0 := 0.5", "d1 := 0.0"]
+        out.append("for i in lo..hi {\nn := i - lo\nv := n * 31 % 1009")
+        if inner:
+            out += [f"for j in 0..{inner} {{", f"v = (v * {r.choice([31, 17])} + j) % 100003"] + within + ["}"]
+        out += body + ["}", f"print! {', '.join(start)}, d0, d1", "}"]
+        out.append(f"go{f}!(xs, {lo}, {lo + trips}, {r.randrange(-5, 50)})")
+    return ("// bt: wrapping\n" if r.random() < 0.25 else "") + "\n".join(out) + "\n"
+
 def fuzz_lists(first, count, make=list_loops, target=None):
     """-O0 against Hyper-O: output, message and exit code."""
     from concurrent.futures import ThreadPoolExecutor
@@ -292,7 +348,7 @@ def fuzz_lists(first, count, make=list_loops, target=None):
         with tempfile.TemporaryDirectory() as d:
             src, said = os.path.join(d, "p.bt"), []
             open(src, "w").write(make(seed))
-            for flags in (["-O0"], ["--hypo", "1+4+6"], ["--hypo", "ahead"]):
+            for flags in (["-O0"], ["--hypo", "1+4+5+6"], ["--hypo", "ahead"]):
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
                 built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d)
                 said.append(run([exe], d) if built[0] == 0 else ("build", built[2]))
@@ -324,7 +380,7 @@ def main():
     failures = fuzz_lists(first, count * 10) if HYPO else 0
     for t in (targets if HYPO else []):
         if t != "wasm":
-            failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 5, recursions, t)
+            failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t)
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
             src = os.path.join(d, "p.bt")
@@ -345,7 +401,7 @@ def main():
                 if other[:2] != want[:2] and run([BT, "same", src, mutant], d)[0] == 0:
                     problems.append("bt same called two programs that print different things identical")
             # No optimisation level may change a result.
-            for level in ("-O0", "-O1", "-O3") + (("--hypo=1+4+6", "--hypo=ahead") if HYPO else ()):
+            for level in ("-O0", "-O1", "-O3") + (("--hypo=1+4+5+6", "--hypo=ahead") if HYPO else ()):
                 lexe = os.path.join(d, "level" + (".exe" if os.name == "nt" else ""))
                 got = run([BT, "build", *level.split("="), src, "--target", targets[0], "--strip", "-o", lexe], d)
                 if got[0] != 0:
