@@ -1,0 +1,16 @@
+// Functions that only calculate and call themselves, whose answers Hyper-O remembers.
+fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn tak(x: int, y: int, z: int) -> int {
+    if y >= x { return z }
+    tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y))
+}
+fn ways(r: int, c: int) -> int { if r == 0 or c == 0 { 1 } else { ways(r - 1, c) + ways(r, c - 1) } }
+// Never the same parameters twice, so it gives up looking.
+fn nodes(depth: int, at: int) -> int { if depth == 0 { at & 1 } else { nodes(depth - 1, at * 2) + nodes(depth - 1, at * 2 + 1) } }
+// Six parameters, and decimals.
+fn many(a: int, b: int, c: int, d: int, e: int, f: int) -> int { if a < 1 { b - c } else { many(a - 1, c, b, d, e, f) + many(a - 2, b, c, e, d, f) * f } }
+fn halves(x: float) -> float { if x < 1.0 { x } else { halves(x / 2.0) + halves(x / 2.0 - 0.5) } }
+
+print! fib(27), fib(28), tak(12, 8, 4), ways(9, 9), nodes(14, 1)
+print! many(12, 3, 5, 7, 11, 2), halves(1000.0)
+print! sum(each i in 0..64 -> fib(i % 20))

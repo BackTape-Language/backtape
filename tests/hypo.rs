@@ -249,7 +249,7 @@ mod with_the_feature {
     fn a_part_that_is_not_there_yet_is_refused() {
         let dir = scratch("later");
         let said = fails(&dir, &["build", "--hypo", "1+3", "p.bt", "-o", "p"]);
-        assert!(said.contains("does not have part 3 yet; it has 1+4"), "{said}");
+        assert!(said.contains("does not have part 3 yet; it has 1+4+6"), "{said}");
     }
 
     /// Whatever the place in a batch: the trips before an overflow are done, that trip stops.
@@ -278,6 +278,26 @@ mod with_the_feature {
                 assert_eq!(got, want, "{k} at {at}");
             }
         }
+    }
+
+    /// Answers that are remembered from a call with less stack in use must not hide that the stack runs out.
+    #[test]
+    fn a_recursion_that_is_too_deep_still_is() {
+        let dir = scratch("deep");
+        let source = "fn f(n: int) -> int { if n < 2 { 1 } else { max(f(n - 1), f(n % 2)) } }\n\
+                      for k in 1..100 { print! k, f(k * 100000) }\n";
+        std::fs::write(dir.join("d.bt"), source).unwrap();
+        let said = |args: &[&str]| {
+            assert!(bt(&dir, args).status.success());
+            let o = Command::new(dir.join("d.exe")).current_dir(&dir).output().unwrap();
+            assert!(!o.status.success());
+            (String::from_utf8(o.stdout).unwrap().lines().count(), String::from_utf8(o.stderr).unwrap())
+        };
+        let want = said(&["build", "-O3", "d.bt", "-o", "d.exe"]);
+        let got = said(&["build", "--hypo", "memo", "d.bt", "-o", "d.exe"]);
+        assert!(want.1.contains("recursion is too deep") && got.1 == want.1, "{want:?} {got:?}");
+        // A bigger frame may cost some of the calls that fit, but remembering must not add any.
+        assert!(got.0 > 0 && got.0 <= want.0 + 1, "{want:?} {got:?}");
     }
 }
 

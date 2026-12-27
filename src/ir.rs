@@ -185,6 +185,9 @@ pub enum Inst {
     /// Hyper-O makes it, right before machine code is written.
     #[cfg(feature = "hypo")]
     Lanes(V, Box<Lanes>),
+    /// Where the stack was when this function was called. Made where `Lanes` is.
+    #[cfg(feature = "hypo")]
+    Entry(V),
 }
 
 /// What `Inst::Lanes` does. An operation is named by its place in `ops`.
@@ -274,7 +277,7 @@ impl Inst {
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d,
             Store(..) | Escape(..) => None,
             #[cfg(feature = "hypo")]
-            Lanes(d, _) => Some(*d),
+            Lanes(d, _) | Entry(d) => Some(*d),
         }
     }
 
@@ -286,7 +289,7 @@ impl Inst {
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d = Some(v),
             Store(..) | Escape(..) => {}
             #[cfg(feature = "hypo")]
-            Lanes(d, _) => *d = v,
+            Lanes(d, _) | Entry(d) => *d = v,
         }
     }
 
@@ -312,6 +315,8 @@ impl Inst {
             Escape(a) => f(a),
             #[cfg(feature = "hypo")]
             Lanes(_, l) => l.args.iter_mut().for_each(f),
+            #[cfg(feature = "hypo")]
+            Entry(_) => {}
             FuncAddr(..) | Data(..) | Bss(..) => {}
         }
     }

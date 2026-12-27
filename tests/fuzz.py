@@ -254,6 +254,37 @@ def lane_loops(seed):
         out += [f"work({lists}, a, b, h, k, {r.choice(['0', '0', '0', '1', '3'])}, {r.choice([str(n)] * 6 + ['5', str(n + 1), 'len(ys)'])})", show]
     return ("// bt: wrapping\n" if r.random() < 0.3 else "") + "\n".join(out) + "\n"
 
+def recursions(seed):
+    """Functions that only calculate and call themselves: some stop, some never repeat, some run on several cores."""
+    r = random.Random(seed)
+    out = []
+    names = []
+    for f in range(r.randrange(1, 4)):
+        n = r.randrange(1, 7)
+        ps = [f"p{i}" for i in range(n)]
+        def value(depth=0):
+            if depth > 1 or r.random() < 0.4:
+                return r.choice(ps + ["1", "3", "-2"] + (["4611686018427387904"] if r.random() < 0.05 else []))
+            return f"({value(depth + 1)} {r.choice(['+', '-', '*', '%', '&', '^'])} {value(depth + 1)})"
+        def call():
+            down = r.choice(["p0 - 1", "p0 - 1", "p0 - 2", "p0 / 2"])
+            return f"f{f}({', '.join([down] + [r.choice([p, p, value(), f'({value()}) % 5']) for p in ps[1:]])})"
+        out.append(f"fn f{f}({', '.join(p + ': int' for p in ps)}) -> int {{")
+        out.append(f"if p0 < {r.randrange(1, 4)} {{ return {value()} }}")
+        if r.random() < 0.3:
+            out.append(f"if {value()} == {r.randrange(9)} {{ return {call()} }}")
+        if r.random() < 0.3:
+            out.append(f"p0 = p0 - 1" if r.random() < 0.3 else f"t := 0\nfor i in 0..2 {{ t = (t + {call()}) % 1000 }}\nif t == 5 {{ return t }}")
+        join = r.choice(["+", "-", "^", "*"])
+        out.append(f"({call()} % {r.choice(['1000', '7', '4611686018427387904'])}) {join} {call()}")
+        out.append("}")
+        names.append((f"f{f}", n))
+    for _ in range(r.randrange(2, 6)):
+        name, n = r.choice(names)
+        rest = "".join(f", {r.randrange(-9, 30)}" for _ in range(n - 1))
+        out.append(f"print! {name}({r.randrange(0, 13)}{rest})" if r.random() < 0.7 else f"print! each i in 0..{r.choice([5, 200])} -> {name}(i % 12{rest})")
+    return ("// bt: wrapping\n" if r.random() < 0.3 else "") + "\n".join(out) + "\n"
+
 def fuzz_lists(first, count, make=list_loops, target=None):
     """-O0 against Hyper-O: output, message and exit code."""
     from concurrent.futures import ThreadPoolExecutor
@@ -265,6 +296,9 @@ def fuzz_lists(first, count, make=list_loops, target=None):
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
                 built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d)
                 said.append(run([exe], d) if built[0] == 0 else ("build", built[2]))
+            # When several threads stop at once, their messages mix in another way each time.
+            if "each i in" in make(seed) and said[0][0] not in (0, "build"):
+                said = [(s[0],) for s in said]
             return seed, said[0] == said[1] and said[0][0] != "build", said[0][0]
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(one, range(first, first + count)))
@@ -290,7 +324,7 @@ def main():
     failures = fuzz_lists(first, count * 10) if HYPO else 0
     for t in (targets if HYPO else []):
         if t != "wasm":
-            failures += fuzz_lists(first, count * 5, lane_loops, t)
+            failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 5, recursions, t)
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
             src = os.path.join(d, "p.bt")
