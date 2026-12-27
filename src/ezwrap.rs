@@ -194,7 +194,7 @@ fn translate_at(text: &str, folder: &Path, depth: u32) -> Option<(String, Vec<Ed
                 if (bang.contains(word) && !after_dot && named_here) || of_a_handle || (after_dot && in_module(&items, i, &modular)) {
                     edits.push(at(t, word.chars().count(), 0, "!"));
                 }
-                let binds = matches!(prev, Some(Tok::Ident(k)) if k == "for" || k == "each" || k == "with");
+                let binds = named_by_a_block(&items, i);
                 if starts_a_statement(&items, i) && !inner {
                     // `_` throws a value away: it is never a name that exists.
                     let new = |names: &[&str]| names.iter().all(|n| *n == "_" || !scopes.iter().skip(floor).any(|s| s.contains(n)));
@@ -342,8 +342,8 @@ fn functions(items: &[Item]) -> Vec<Func> {
                 break;
             }
         }
-        // Without a name, parameters that have no names are a type.
-        if name.is_empty() && !named && j - start > 2 {
+        // Without a name, parameters without types are those of a closure only if its body follows.
+        if name.is_empty() && !named && j - start > 2 && !body_follows(items, j) {
             continue;
         }
         while items.get(j).is_some_and(|x| !matches!(x.0.tok, Tok::Newline | Tok::Eof) && !is(Some(x), "{")) {
@@ -360,6 +360,38 @@ fn functions(items: &[Item]) -> Vec<Func> {
         out.push(Func { at: i, name, body: body.flatten() });
     }
     out
+}
+
+/// Is the name at `i` made by a `for`, `each` or `with`, also as the second of `for i, x in`?
+fn named_by_a_block(items: &[Item], i: usize) -> bool {
+    let word = |back: usize| match i.checked_sub(back).map(|k| &items[k].0.tok) {
+        Some(Tok::Ident(k)) => k.as_str(),
+        _ => "",
+    };
+    matches!(word(1), "for" | "each" | "with") || i > 0 && is(items.get(i - 1), ",") && word(3) == "for"
+}
+
+/// Does the `{` of a body follow the `)` before `j`, at once or after a result type? A type that takes a
+/// function, such as `[fn(int)]`, ends first.
+fn body_follows(items: &[Item], j: usize) -> bool {
+    if is(items.get(j), "{") {
+        return true;
+    }
+    let mut open = 0;
+    for x in items.get(j..).unwrap_or_default().iter().skip_while(|x| is(Some(x), "->")) {
+        match &x.0.tok {
+            Tok::Punct("(" | "[") => open += 1,
+            Tok::Punct(")" | "]") => open -= 1,
+            Tok::Punct("{") if open == 0 => return is(items.get(j), "->"),
+            Tok::Punct(",") if open == 0 => return false,
+            Tok::Newline | Tok::Eof => return false,
+            _ => {}
+        }
+        if open < 0 {
+            return false;
+        }
+    }
+    false
 }
 
 /// Is the name at `k`, after a `.`, a function of an imported file that does I/O (`tally.say`)?
@@ -413,8 +445,15 @@ fn effect_names(items: &[Item], funcs: &[Func], modular: &HashSet<(String, Strin
         }
         if let Tok::Ident(n) = &t.tok {
             let made = matches!(items.get(i + 1).map(|x| &x.0.tok), Some(Tok::Punct(":" | ":=")));
-            let looped = i > 0 && matches!(&items[i - 1].0.tok, Tok::Ident(k) if k == "for" || k == "each" || k == "with");
-            if made || looped {
+            if made || named_by_a_block(items, i) {
+                taken.insert(n);
+            }
+        }
+    }
+    // The parameters of a closure may have no `:` after them.
+    for f in funcs.iter().filter(|f| f.name.is_empty()) {
+        for (t, _) in items[f.at + 1..].iter().take_while(|x| !is(Some(x), ")")) {
+            if let Tok::Ident(n) = &t.tok {
                 taken.insert(n);
             }
         }

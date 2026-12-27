@@ -1,0 +1,3 @@
+short_fn_generic.bt:2:26: error: both sides must have the same type, found int and str (use float(), int() or str())
+  print! ch([1], fn(x) { x + "a" })
+                           ^

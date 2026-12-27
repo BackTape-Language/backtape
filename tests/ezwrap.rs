@@ -106,6 +106,25 @@ fn a_call_into_an_imported_file_gets_its_bang() {
 }
 
 /// `bt test` reads `.ez` files.
+/// Names that belong to a loop or to a closure without types are not variables of the code around them.
+#[test]
+fn names_of_loops_and_short_closures_stay_inside() {
+    let file = scratch("inside").join("p.ez");
+    for (ez, prints) in [
+        ("xs = [\"a\", \"b\"]\nfor i, x in xs { print \"{i} {x}\" }\nx = 5\ni = 6\nprint x, i\n", "0 a\n1 b\n5 6\n"),
+        ("for i, read in [\"a\"] { print read }\n", "a\n"),
+        ("xs = [3, 1, 2]\nsort(xs, fn(a, b) { a > b })\na = 7\nprint xs, a\n", "[3, 2, 1] 7\n"),
+        ("y = 100\nbig = filter([1, 2, 3], fn(x) {\n    y = x * 2\n    y > 2\n})\nprint big, y\n", "[2, 3] 100\n"),
+        ("y = 100\nbig = filter([1, 2, 3], fn(x) -> bool {\n    y = x * 2\n    y > 2\n})\nprint big, y\n", "[2, 3] 100\n"),
+        ("print filter([\"a\", \"b\"], fn(read) { read == \"a\" })\n", "[\"a\"]\n"),
+        ("fn go(fs: [fn(int) -> int], x: int) -> int { fs[0](x) }\nx = 2\nprint go([fn(a) { a * x }], 4)\n", "8\n"),
+    ] {
+        std::fs::write(&file, ez).unwrap();
+        let o = bt(&[Path::new("run"), &file]);
+        assert_eq!(stdout_of(&o), prints, "{ez}{}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
 #[test]
 fn bt_test_reads_ez_files() {
     let file = scratch("tools").join("sums.ez");
