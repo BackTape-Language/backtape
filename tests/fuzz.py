@@ -7,6 +7,8 @@ NODE = shutil.which("node")
 WASM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasm", "run.mjs")
 
 BT = os.path.abspath(os.environ.get("BT", "target/release/bt" + (".exe" if os.name == "nt" else "")))
+# BT_HYPO=1 also tests Hyper-O; BT must then be a bt with the hypo feature.
+HYPO = os.environ.get("BT_HYPO") == "1"
 INTS = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]
 CMPS = ["<", "<=", ">", ">=", "==", "!="]
 EDGE = [0, 1, -1, 2, 3, 7, 8, 63, 255, 4095, 4096, 65535, 65536, 2147483647, -2147483648,
@@ -186,9 +188,9 @@ def main():
                 if other[:2] != want[:2] and run([BT, "same", src, mutant], d)[0] == 0:
                     problems.append("bt same called two programs that print different things identical")
             # No optimisation level may change a result.
-            for level in ("-O0", "-O1", "-O3"):
+            for level in ("-O0", "-O1", "-O3") + (("--hypo=all",) if HYPO else ()):
                 lexe = os.path.join(d, "level" + (".exe" if os.name == "nt" else ""))
-                got = run([BT, "build", level, src, "--target", targets[0], "--strip", "-o", lexe], d)
+                got = run([BT, "build", *level.split("="), src, "--target", targets[0], "--strip", "-o", lexe], d)
                 if got[0] != 0:
                     problems.append(f"{level} build: {got[2][:300]}")
                     continue

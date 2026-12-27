@@ -92,6 +92,65 @@ mod with_the_feature {
         }
     }
 
+    /// Every choice this version has. A new part adds its combinations here.
+    const CHOICES: [&str; 1] = ["1"];
+
+    /// What the program prints, what it says when it stops, and its exit code.
+    type Said = (String, String, Option<i32>);
+
+    fn said(mut command: Command, dir: &Path) -> Said {
+        let o = command.current_dir(dir).output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), o.status.code())
+    }
+
+    /// Builds `source` with `flags`, natively and as a `.btb`, and runs both in `at`.
+    fn both(dir: &Path, source: &Path, flags: &[&str], at: &Path) -> [Said; 2] {
+        let (exe, btb) = (dir.join("n.exe"), dir.join("n.btb"));
+        for out in [&exe, &btb] {
+            ok(dir, &[&["build", source.to_str().unwrap(), "-o", out.to_str().unwrap()], flags].concat());
+        }
+        let mut interpreted = Command::new(BT);
+        interpreted.arg("run").arg("--interpret").arg(&btb);
+        [said(Command::new(&exe), at), said(interpreted, at)]
+    }
+
+    fn same_as_unoptimised(dir: &Path, source: &Path, at: &Path) -> Said {
+        let want = both(dir, source, &["-O0"], at);
+        for choice in CHOICES {
+            assert_eq!(both(dir, source, &["--hypo", choice], at), want, "{} with --hypo {choice}", source.display());
+        }
+        want.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn every_program_prints_the_same_with_every_choice() {
+        let dir = scratch("programs");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files: Vec<PathBuf> = ["tests/programs", "examples"]
+            .iter()
+            .flat_map(|folder| std::fs::read_dir(root.join(folder)).unwrap().map(|e| e.unwrap().path()))
+            .filter(|f| f.extension().is_some_and(|e| e == "bt"))
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        // Four at a time, each in a folder of its own: most of the time is spent starting programs.
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let (dir, files, next) = (dir.join(worker.to_string()), &files, &next);
+                std::fs::create_dir_all(&dir).unwrap();
+                scope.spawn(move || {
+                    while let Some(file) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let (out, _, _) = same_as_unoptimised(&dir, file, file.parent().unwrap());
+                        if let Ok(want) = std::fs::read_to_string(file.with_extension("out")) {
+                            assert_eq!(out.replace("\r\n", "\n"), want.replace("\r\n", "\n"), "{}", file.display());
+                        }
+                    }
+                });
+            }
+        });
+        let count = files.len();
+        assert!(count > 20, "only {count} programs were found");
+    }
+
     #[test]
     fn a_build_without_the_flag_has_no_record() {
         let dir = scratch("plain");
