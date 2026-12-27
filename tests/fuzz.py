@@ -183,6 +183,19 @@ def list_loops(seed):
         if r.random() < 0.08:
             lines.append(f"if len(xs) < 20 {{ xs.push(s) }}")
         return lines
+    # Loops that only push. The value may read the list that grows, or stop halfway.
+    def value(depth=0):
+        if depth > 1 or r.random() < 0.4:
+            return r.choice(["i", "i", "s", "k", "3", "xs[i]", "ys[i]", "zs[i % 5]", "xs[0]", "9223372036854775000", "0"])
+        return f"({value(depth + 1)} {r.choice(['+', '-', '*', '/', '%', '&', '^'])} {value(depth + 1)})"
+    for n in range(r.randrange(0, 4)):
+        to = r.choice(["xs", "ys", "zs", "bs"])
+        v = value() if to != "bs" else r.choice(["true", "false", "i % 3 == 0", "bs[i]", "bs[0]", "xs[i] > 3 and i > 2", f"{value()} < {value()}", "not bs[k]"])
+        out.append(f"for i in {r.choice(['0', '0', '-3', 'k', '9223372036854775800', '(-9223372036854775807)'])}..{r.choice(['0', '3', '40', '100', 'len(xs)', 's', '9223372036854775807']) if r.random() < 0.9 else '7'} {{ {to}.push({v}) }}")
+        # A range over nearly every number would never end.
+        if "9223372036854775807)" in out[-1] or "..9223372036854775807" in out[-1] and " 9223372036854775800.." not in out[-1] or "..s" in out[-1]:
+            out[-1] = out[-1].replace("(-9223372036854775807)..", "0..").replace("..9223372036854775807", "..70").replace("..s ", "..70 ")
+        out.append("print! len(xs), len(ys), len(bs)")
     for n in range(r.randrange(2, 5)):
         limit = r.choice([f"len({r.choice(['xs', 'ys', 'bs'])})", str(r.randrange(0, 16))] + ["min(min(len(xs), len(ys)), len(bs))"] * 4)
         if r.random() < 0.4:

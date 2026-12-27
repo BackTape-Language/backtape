@@ -127,6 +127,54 @@ enum Helper {
     Equal,
 }
 
+/// `for i in a..b { list.push(value) }`, where the value only computes with numbers and elements of lists.
+#[cfg(feature = "hypo")]
+struct Fill<'a> {
+    list: &'a Expr,
+    value: &'a Expr,
+    /// The lists the value takes elements of.
+    reads: Vec<&'a Expr>,
+    /// The value is the same on every trip.
+    steady: bool,
+}
+
+#[cfg(feature = "hypo")]
+impl<'a> Fill<'a> {
+    fn of(var: &str, body: &'a [Stmt]) -> Option<Fill<'a>> {
+        if crate::opt::hypo().0 & 1 == 0 {
+            return None;
+        }
+        let [Stmt::Expr(Expr { kind: ExprKind::Call(name, args), .. })] = body else { return None };
+        let [list, value] = args.as_slice() else { return None };
+        if name != "push" || !matches!(&list.kind, ExprKind::Var(l) if l != var) || !matches!(list.ty, Ty::List(_)) {
+            return None;
+        }
+        let mut fill = Fill { list, value, reads: Vec::new(), steady: true };
+        fill.plain(value, var).then_some(fill)
+    }
+
+    /// Whether `e` can be computed without changing anything or asking for memory.
+    fn plain(&mut self, e: &'a Expr, var: &str) -> bool {
+        if !matches!(e.ty, Ty::Int | Ty::Float | Ty::Bool) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Var(name) => {
+                self.steady &= name != var;
+                true
+            }
+            ExprKind::Unary(_, a) => self.plain(a, var),
+            ExprKind::Binary(_, a, b) => self.plain(a, var) && self.plain(b, var),
+            ExprKind::Index(list, i) if matches!(list.kind, ExprKind::Var(_)) && matches!(list.ty, Ty::List(_)) => {
+                self.reads.push(list);
+                self.plain(i, var)
+            }
+            _ => false,
+        }
+    }
+}
+
 pub struct Lowerer<'a> {
     prog: &'a Program,
     checked: &'a Checked,
@@ -355,6 +403,72 @@ impl<'a> Lowerer<'a> {
         }
         let off = cx.bin(BinK::Shl, i, Op::C(3));
         cx.bin(BinK::Add, data, off)
+    }
+
+    /// Hyper-O, part 1: a loop that only pushes. It asks once for each batch how many more fit, and grows
+    /// the list when and as `push` would, so running out of memory looks the same.
+    #[cfg(feature = "hypo")]
+    fn fill(&mut self, cx: &mut Cx, var: &str, from: &Expr, to: &Expr, fill: Fill) -> R<()> {
+        let bytes = fill.value.ty == Ty::Bool;
+        let (size, shift) = if bytes { (1, 0) } else { (8, 3) };
+        let from = self.expr(cx, from)?;
+        let i = cx.copy(from);
+        let to = self.expr(cx, to)?;
+        let to = Op::V(cx.copy(to));
+        let list = self.expr(cx, fill.list)?;
+        let (head, batch, done) = (cx.block(), cx.block(), cx.block());
+        // If the value reads the list that grows, under whatever name, each batch is one push.
+        let mut own = Op::C(0);
+        for other in &fill.reads {
+            let other = self.expr(cx, other)?;
+            let same = cx.bin(BinK::Eq, list, other);
+            own = cx.bin(BinK::Or, own, same);
+        }
+        cx.end(Term::Jmp(head), head);
+        let more = cx.bin(BinK::Lt, Op::V(i), to);
+        cx.end(Term::Br(more, batch, done), batch);
+        let room = self.call(cx, if bytes { "__list_broom" } else { "__list_room" }, vec![list], true)?;
+        let count = cx.copy(room);
+        // Unsigned: `to - i` may be more than the largest `int`.
+        let left = cx.bin(BinK::Sub, to, Op::V(i));
+        let (last, sized, single, ready) = (cx.block(), cx.block(), cx.block(), cx.block());
+        let fewer = cx.bin(BinK::ULt, left, room);
+        cx.end(Term::Br(fewer, last, sized), last);
+        cx.emit(Inst::Mov(count, left));
+        cx.end(Term::Jmp(sized), sized);
+        cx.end(Term::Br(own, single, ready), single);
+        cx.emit(Inst::Mov(count, Op::C(1)));
+        cx.end(Term::Jmp(ready), ready);
+        let length = cx.load(list, 8, 8);
+        let data = cx.load(list, 24, 8);
+        let start = cx.bin(BinK::Shl, length, Op::C(shift));
+        let start = cx.bin(BinK::Add, data, start);
+        cx.scopes.push(Vec::new());
+        if fill.steady {
+            let v = self.expr(cx, fill.value)?;
+            self.call(cx, if bytes { "__fill1" } else { "__fill8" }, vec![start, v, Op::V(count)], false)?;
+            cx.emit(Inst::Bin(BinK::Add, i, Op::V(i), Op::V(count)));
+        } else {
+            let x = cx.reg();
+            cx.declare(var, x, Ty::Int);
+            let at = cx.copy(start);
+            let stop = cx.bin(BinK::Add, Op::V(i), Op::V(count));
+            let (each, put, full) = (cx.block(), cx.block(), cx.block());
+            cx.end(Term::Jmp(each), each);
+            let more = cx.bin(BinK::Lt, Op::V(i), stop);
+            cx.end(Term::Br(more, put, full), put);
+            cx.emit(Inst::Mov(x, Op::V(i)));
+            let v = self.expr(cx, fill.value)?;
+            cx.emit(Inst::Store(Op::V(at), 0, v, size as u8));
+            cx.emit(Inst::Bin(BinK::Add, at, Op::V(at), Op::C(size)));
+            cx.emit(Inst::Bin(BinK::Add, i, Op::V(i), Op::C(1)));
+            cx.end(Term::Jmp(each), full);
+        }
+        cx.scopes.pop();
+        let length = cx.bin(BinK::Add, length, Op::V(count));
+        cx.emit(Inst::Store(list, 8, length, 8));
+        cx.end(Term::Jmp(head), done);
+        Ok(())
     }
 
     /// Copies a heap value into the arena at `depth` if it lives in a deeper one.
@@ -926,6 +1040,10 @@ impl<'a> Lowerer<'a> {
                 self.body_value(cx, body)?;
                 cx.loops.pop();
                 cx.end(Term::Jmp(head), done);
+            }
+            #[cfg(feature = "hypo")]
+            Stmt::For { place: None, var, iter: Iter::Range(a, b), body } if let Some(fill) = Fill::of(var, body) => {
+                self.fill(cx, var, a, b, fill)?;
             }
             Stmt::For { place, var, iter, body } => {
                 let x = cx.reg();

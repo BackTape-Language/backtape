@@ -280,30 +280,59 @@ fn __check_fill(n: int, place: int) {
 
 fn __list_filled(n: int, value: int) -> int {
     list := __list_sized(n)
-    data := peek64(list + 24)
-    i := 0
-    while i < n {
-        poke64(data + i * 8, value)
-        i += 1
-    }
+    __fill8(peek64(list + 24), value, n)
     list
 }
 
-// Eight at a time.
 fn __list_bfilled(n: int, value: int) -> int {
     list := __list_bsized(n)
-    data := peek64(list + 24)
+    __fill1(peek64(list + 24), value, n)
+    list
+}
+
+// Hyper-O fills a list in batches: how many more fit, which is at least one. Grows as push does.
+fn __list_room(list: int) -> int {
+    n := peek64(list + 8)
+    cap := peek64(list + 16)
+    if n < cap { return cap - n }
+    data := __alloc_at(peek64(list), cap * 16)
+    __move8(data, peek64(list + 24), n, cap * 8)
+    poke64(list + 16, cap * 2)
+    poke64(list + 24, data)
+    cap
+}
+
+fn __list_broom(list: int) -> int {
+    n := peek64(list + 8)
+    cap := peek64(list + 16)
+    if n < cap { return cap - n }
+    data := __alloc_at(peek64(list), cap * 2)
+    __move1(data, peek64(list + 24), n, cap)
+    poke64(list + 16, cap * 2)
+    poke64(list + 24, data)
+    cap
+}
+
+fn __fill8(at: int, value: int, n: int) {
+    i := 0
+    while i < n {
+        poke64(at + i * 8, value)
+        i += 1
+    }
+}
+
+// Eight at a time.
+fn __fill1(at: int, value: int, n: int) {
     word := value * 72340172838076673
     i := 0
     while i + 8 <= n {
-        poke64(data + i, word)
+        poke64(at + i, word)
         i += 8
     }
     while i < n {
-        poke8(data + i, value)
+        poke8(at + i, value)
         i += 1
     }
-    list
 }
 
 fn __list_push(list: int, value: int) {
