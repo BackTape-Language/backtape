@@ -114,6 +114,7 @@ const WASI: &[(&str, &[u8], Option<u8>)] = &[
     ("fd_fdstat_get", &[I32, I32], Some(I32)),
     ("fd_read", &[I32, I32, I32, I32], Some(I32)),
     ("fd_write", &[I32, I32, I32, I32], Some(I32)),
+    ("path_filestat_get", &[I32, I32, I32, I32, I32], Some(I32)),
     ("path_open", &[I32, I32, I32, I32, I32, I64, I64, I32, I32], Some(I32)),
     ("poll_oneoff", &[I32, I32, I32, I32], Some(I32)),
     ("proc_exit", &[I32], None),

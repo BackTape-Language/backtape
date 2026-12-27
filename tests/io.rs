@@ -396,3 +396,15 @@ fn a_word_that_is_not_a_number_is_reported_at_the_line_that_read_it() {
     let o = Command::new(BT).args(["run", "p.bt"]).current_dir(&dir).output().unwrap();
     assert_eq!(err(&o).trim(), "p.bt:1: not a number: 'abc'");
 }
+
+#[test]
+fn input_can_ask_and_exists_can_look() {
+    let ask = "name := input!(\"Name? \")\nage := input! \"Age? \"\nprint! \"{name} {age}\"\nprint! input!(\"More? \") + \".\"\n";
+    for flags in [&[][..], &["--interpret"][..]] {
+        assert_eq!(out(&go("ask", ask, flags, "Mo\n7\n")), "Name? Age? Mo 7\nMore? .\n");
+        // A file nobody may read is still there.
+        let look = "write!(\"a.txt\", \"x\")\nprint! exists!(\"a.txt\"), exists!(\"./a.txt\"), exists!(\".\"), exists!(\"b.txt\"), exists!(\"a.txt/b\")\n";
+        assert_eq!(out(&go("look", look, flags, "")), "true true true false false\n");
+    }
+    refused("look_pure", "fn there() -> bool { exists!(\"a\") }\nprint! there()\n", "touches the outside world");
+}

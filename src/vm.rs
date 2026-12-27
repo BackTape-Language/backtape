@@ -177,6 +177,12 @@ impl<'a> Vm<'a> {
                     Err(_) => -1,
                 }
             }
+            "exists" => {
+                if self.no_files {
+                    return fault("a fetched module cannot look for files while it is compiled");
+                }
+                std::path::Path::new(&self.path(arg(0))?).exists() as i64
+            }
             "close" => {
                 if let Some(f) = self.files.get_mut((arg(0) - 3).max(0) as usize) {
                     *f = None;

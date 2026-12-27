@@ -1521,6 +1521,10 @@ impl<'a> Lowerer<'a> {
         if matches!(name, "print!" | "show!") {
             return self.print(cx, name == "print!", args);
         }
+        if name == "input!" && !args.is_empty() {
+            self.print(cx, false, args)?;
+            return self.call(cx, "__input", vec![], true);
+        }
         if name == "__funcptr" {
             let ExprKind::Str(parts) = &args[0].kind else { return internal(e.line, "internal: __funcptr".into()) };
             let [StrPart::Lit(f)] = &parts[..] else { return internal(e.line, "internal: __funcptr".into()) };
@@ -1556,6 +1560,13 @@ impl<'a> Lowerer<'a> {
         let simple = |f: &str| -> Option<(&'static str, bool)> {
             Some(match f {
                 "input!" => ("__input", true),
+                "exists!" => ("__exists", true),
+                "replace" => ("__replace", true),
+                "starts_with" => ("__starts", true),
+                "ends_with" => ("__ends", true),
+                "reverse" if ty == Ty::Str => ("__str_reverse", true),
+                "reverse" if elem == Ty::Bool => ("__list_breverse", true),
+                "reverse" => ("__list_reverse", true),
                 "eof!" => ("__eof", true),
                 "args!" => ("__args", true),
                 "exit!" => ("__rt_exit", false),

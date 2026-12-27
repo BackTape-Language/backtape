@@ -2019,7 +2019,7 @@ impl Checker<'_> {
                 ("push" | "contains", 1, Some(Ty::List(t))) => Some((**t).clone()),
                 ("contains" | "get" | "remove", 1, Some(Ty::Map(k, _))) => Some((**k).clone()),
                 ("get", 2, Some(Ty::Map(_, v))) => Some((**v).clone()),
-                ("join" | "sort" | "copy" | "sum" | "len", 0, _) => want_list.clone(),
+                ("join" | "sort" | "copy" | "sum" | "len" | "reverse", 0, _) => want_list.clone(),
                 _ => None,
             };
             types.push(self.value(a, hint.as_ref())?);
@@ -2038,7 +2038,8 @@ impl Checker<'_> {
             ("__f_more!", [File]) => Bool,
             ("__f_line!", [File]) => Str,
             ("__f_chunk!", [File, Int]) => Str,
-            ("input!", []) => Str,
+            ("input!", [] | [Str]) => Str,
+            ("exists!", [Str]) => Bool,
             ("eof!", []) => Bool,
             ("args!", []) => list(Str),
             ("exit!", [Int]) => Never,
@@ -2074,7 +2075,10 @@ impl Checker<'_> {
             ("split", [Str, Str]) => list(Str),
             ("lines" | "words", [Str]) => list(Str),
             ("join", [List(a), Str]) if **a == Str => Str,
-            ("trim" | "upper" | "lower", [Str]) => Str,
+            ("trim" | "upper" | "lower" | "reverse", [Str]) => Str,
+            ("reverse", [t @ List(_)]) => t.clone(),
+            ("replace", [Str, Str, Str]) => Str,
+            ("starts_with" | "ends_with", [Str, Str]) => Bool,
             ("find", [Str, Str]) => Int,
             ("contains", [Str, Str]) => Bool,
             ("contains", [List(a), b]) if **a == *b && matches!(**a, Int | Bool | Str | Float) => Bool,
@@ -2111,7 +2115,7 @@ impl Checker<'_> {
                 if self.lookup(name).is_some() {
                     return fail(format!("'{name}' is a variable, not a function"));
                 }
-                let known = ["print!", "show!", "read!", "write!", "open!", "create!", "append!", "lines!", "chunks!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
+                let known = ["print!", "show!", "read!", "write!", "open!", "create!", "append!", "lines!", "chunks!", "input!", "exists!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter", "reverse", "replace", "starts_with", "ends_with"];
                 if known.contains(&name) {
                     let e = Error::new(line, col, format!("'{name}' does not work with ({})", given.join(", "))).len(name.chars().count());
                     return Err(match (name, types.first()) {
@@ -2383,7 +2387,7 @@ fn order_consts(consts: Vec<Stmt>, funcs: &[Func]) -> Vec<Stmt> {
 /// Builtins that only read: everything else that makes or changes data is listed by exclusion.
 const SHAREABLE: &[&str] = &[
     "len", "get", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan",
-    "atan2", "exp", "log", "log2", "log10", "pow", "int", "float", "find", "contains", "ord",
+    "atan2", "exp", "log", "log2", "log10", "pow", "int", "float", "find", "contains", "starts_with", "ends_with", "ord",
     "assert", "ushr", "udiv", "urem", "umulh", "mulh", "wadd", "wsub", "wmul", "ult", "ule", "bits", "frombits", "addr",
     "peek8", "peek16", "peek32", "peek64",
 ];

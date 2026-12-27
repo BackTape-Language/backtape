@@ -1,0 +1,30 @@
+// The small functions everybody expects.
+print! reverse([1, 2, 3]), reverse([true, false, false]), reverse(["a", "b"])
+xs := [1, 2, 3]
+ys := reverse(xs)
+ys[0] = 9
+print! xs, ys, len(reverse(xs))
+empty: [int] := []
+print! reverse(empty), len(reverse(empty))
+print! reverse("tape"), reverse("né€😀!"), "[" + reverse("") + "]"
+rows := reverse([[1], [2, 3]])
+print! rows
+
+print! replace("a-b-c", "-", "+"), replace("aaa", "aa", "b"), replace("tape", "x", "y")
+print! replace("tape", "", "!"), replace("tape", "tape", ""), replace("", "a", "b")
+print! replace("one two", "o", "oo"), replace("né né", "é", "e")
+
+print! starts_with("tape", "ta"), starts_with("tape", "ape"), starts_with("ta", "tape"), starts_with("", "")
+print! ends_with("tape.bt", ".bt"), ends_with("tape", "ta"), ends_with("bt", "tape"), ends_with("tape", "")
+print! "tape".starts_with("t"), "tape".replace("t", "c").reverse()
+
+print! exists!("scores.txt"), exists!("modules"), exists!("nothing here"), exists!("")
+
+upped := each w in ["b.x", "c.y"] where ends_with(w, "x") -> replace(w, ".", "!")
+print! upped
+CONST := $ reverse([1, 2])
+print! CONST
+
+// A program's own function wins.
+fn repeat_twice(s: str) -> str { replace(s, s, s + s) }
+print! repeat_twice("ab")

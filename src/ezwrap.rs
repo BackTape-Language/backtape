@@ -16,7 +16,7 @@ use std::sync::Mutex;
 
 /// Names that do I/O. `lines` is left out: `lines(text)` is pure and `lines!(file)` is not, and a name
 /// alone cannot tell them apart, so it keeps its `!`.
-const EFFECTS: &[&str] = &["print", "show", "read", "write", "open", "create", "append", "chunks", "input", "eof", "args", "exit", "clock", "sleep", "random"];
+const EFFECTS: &[&str] = &["print", "show", "read", "write", "open", "create", "append", "chunks", "input", "exists", "eof", "args", "exit", "clock", "sleep", "random"];
 
 /// One change to the text: `old` characters from column `col` (1-based, in characters) of line `line`
 /// become `text`. An insertion has `old == 0`.
