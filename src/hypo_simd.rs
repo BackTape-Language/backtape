@@ -247,7 +247,7 @@ fn lanes(f: &mut Func, header: usize, body: &[bool], uses: &[u32], elements: &[b
 }
 
 /// For each block, the registers whose value it or what follows still reads.
-fn live_in(f: &mut Func) -> Vec<Vec<u64>> {
+pub fn live_in(f: &mut Func) -> Vec<Vec<u64>> {
     let words = (f.nvregs as usize).div_ceil(64).max(1);
     let mut live = vec![vec![0u64; words]; f.blocks.len()];
     loop {

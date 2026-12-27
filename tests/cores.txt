@@ -1,0 +1,118 @@
+//// plain: 1 shared
+t := 0
+for i in 0..3000000 { t += i % 1009 }
+print! t
+//// best: 1 shared
+b := 0
+w := -1
+for i in 0..3000000 { v := i * 7919 % 100003
+ if v > b { b = v
+ w = i } }
+print! b, w
+//// last_best: 0 shared
+b := 0
+w := -1
+for i in 0..3000000 { v := i % 1000
+ if v >= b { b = v
+ w = i } }
+print! b, w
+//// smallest: 1 shared
+b := 5
+w := -1
+for i in 0..3000000 { v := (i * 7919 + 5) % 100003 - 50000
+ if v < b { b = v
+ w = i } }
+print! b, w
+//// part_too_big: 1 shared
+fn go(n: int, h: int) -> int {
+ t := 4611686018427387899
+ for i in 0..n { if i >= 2000000 { if i % 2 == 0 { t += h } else { t -= h } } }
+ t }
+print! go(3000000, 4611686018427387914)
+print! go(2000000, 1)
+//// start_too_big: 1 shared
+fn go(n: int, h: int) -> int {
+ t := 9223372036854774807
+ for i in 0..n { if i % 2 == 0 { t += h } else { t -= h } }
+ t }
+print! go(3000000, 900)
+print! go(3000000, 2000)
+//// middle_too_big: 1 shared
+fn go(n: int, h: int) -> int {
+ t := 4611686018427387899
+ for i in 0..n { if i >= 2000000 { t += h
+ t -= h } }
+ t }
+print! go(2000000, 4611686018427387914)
+print! go(3000000, 4611686018427387914)
+//// total_kept: 0 shared
+t := 0
+b := 0
+w := 0
+for i in 0..3000000 { t += 3
+ v := i * 7919 % 100003
+ if v > b { b = v
+ w = t ^ 3 } }
+print! t, b, w
+//// total_in_itself: 0 shared
+t := 1
+for i in 0..3000000 { t += (t & 7) + 1 }
+print! t
+//// best_read: 0 shared
+b := 0
+c := 0
+for i in 0..3000000 { v := i % 100
+ if i == 5 { v = 5000 }
+ if v > b { b = v }
+ if b > 500 { c += 1 } }
+print! b, c
+//// counter_inside: 0 shared
+t := 0
+i := 0
+while i < 30000000 { j := 0
+ while j < 7 { i += 1
+ j += 1 }
+ t += i % 10 }
+print! i, t
+//// stop: 1 shared
+xs := [1, 2, 3]
+t := 0
+for i in 0..3000000 { t += i % 5
+ if i > 2900000 { t += xs[i - 2900000] } }
+print! t
+//// first_stop: 1 shared
+t := 0
+for i in 0..3000000 { if i == 1500000 { t += 1 / (i - 1500000) }
+ if i == 2500000 { t += 9223372036854775807
+ t += 9223372036854775807 }
+ t += 1 }
+print! t
+//// endless_after_a_stop: 1 shared
+t := 0
+for i in 0..3000000 { if i == 2000000 { t += 1 / (i - 2000000) }
+ x := i
+ while i > 2500000 and x > 0 { x = x % 7 + 1 }
+ t += 1 }
+print! t
+//// wrapping: 1 shared
+// bt: wrapping
+t := 5
+for i in 0..3000000 { t += i * i * i * 31337 }
+print! t
+//// decimals: 0 shared
+d := 0.1
+for i in 0..3000000 { d += float(i % 7) / 3.0 }
+print! d
+//// edges: 1 shared
+fn go(lo: int, hi: int) -> int {
+ t := 0
+ for i in lo..hi { t += i & 15 }
+ t }
+print! go(5, 5), go(5, 4), go(5, 6), go(9223372036850775807, 9223372036854775807), go(-9223372036854775807, -9223372036850775807)
+//// inside_each: 2 shared
+fn work(n: int) -> int {
+ t := 0
+ for i in 0..3000000 { t += i * n % 1009 }
+ t }
+print! each k in 0..20 -> work(k)
+print! work(3)
