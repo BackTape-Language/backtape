@@ -2,7 +2,20 @@
 
 The newest section is the notes of the next release.
 
-## 2.1.0 (not released yet)
+## 2.2.0 (not released yet)
+
+### Changed
+
+- **Calls that return early cost less.** A function such as `fib`, which often returns straight away, used to
+  save registers and set up its stack space before looking at anything. Now it does that only when it gets
+  past the early return. `fib` takes 25% fewer processor cycles at `-O3` on Apple Silicon (128 to 96
+  million); the other comparison programs are unchanged.
+- **`bt build -O3` is faster** where a program has many loops: `examples/grep.bt` compiles in 845 million
+  cycles instead of 2,782 million. The programs it makes are the same, byte for byte.
+
+## 2.1.0 (2026-12-27)
+
+**Released early.** 2.1.0 was planned for 1 January 2027. It is ready now, so it is out five days sooner.
 
 ### Added
 
