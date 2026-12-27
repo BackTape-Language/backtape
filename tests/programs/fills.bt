@@ -1,0 +1,42 @@
+// Loops that only push, which Hyper-O fills in batches.
+xs: [int] := []
+for i in 0..100 { xs.push(i * 3) }
+for i in 0..5 { xs.push(7) }
+for i in 5..5 { xs.push(1 / 0) }
+for i in 9..2 { xs.push(8) }
+print! len(xs), sum(xs), xs[99..]
+
+// The value reads the list that grows, also under another name.
+ys := [1, 2]
+same := ys
+for i in 0..40 { ys.push(ys[i] + same[i + 1]) }
+print! len(ys), ys[38..], len(same)
+for i in 0..3 { ys.push(ys[len(ys) - 1] + 1) }
+print! ys[40..]
+
+bs: [bool] := []
+for i in 0..37 { bs.push(true) }
+for i in 0..3 { bs.push(false) }
+for i in 0..20 { bs.push(i % 3 == 0) }
+for i in 0..60 { bs.push(not bs[i]) }
+print! len(bs), len(filter(bs, fn(b) { b })), bs[35..45]
+fs: [float] := []
+half := 0.5
+for i in 0..20 { fs.push(half * 3.0) }
+for i in 0..3 { fs.push(float(i)) }
+print! sum(fs), len(fs)
+
+// Up to the last number there is, and across the whole range.
+big := 9223372036854775807
+ends: [int] := []
+for i in big - 20..big { ends.push(i) }
+print! len(ends), ends[0], ends[19]
+
+fn made(n: int, v: int) -> [int] {
+    out: [int] := []
+    for i in 0..n { out.push(v - i) }
+    out
+}
+kept: [[int]] := []
+for n in 0..4 { kept.push([< made(n * 10, n) >]) }
+print! each k in kept -> len(k), kept[3][27..]

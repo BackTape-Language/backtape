@@ -22,6 +22,9 @@ The newest section is the notes of the next release.
   as `1+2`, or `all`; `hypero` is accepted for `hypo`. This step is the way in: choosing parts, the download, and
   `bt inspect` and `bt verify` for what was built. Only part 1 can be chosen so far. Its first pass moves range
   checks and list lookups out of loops: 17 to 18% fewer cycles for adding up or copying a list on an M5. A `.btb` built this way still runs on a `bt` without the feature.
+- **Hyper-O fills lists in batches.** `for i in a..b { xs.push(v) }`, where `v` only computes with numbers and
+  elements of lists, asks once for each batch how many more fit instead of on every trip. Filling a list of `bool`
+  takes a seventh of the cycles of `-O3`, one of `int` half, and `sieve` as a whole 31% fewer (Apple M5).
 - **The Vulkan backend.** A `gpu each`
   body is now also written as a *kernel*, a postfix list of operations (`src/kernel.rs`), from the same checked
   expression as the Metal and WGSL text, so the three agree on what is allowed. `src/spirv.rs` turns a kernel
