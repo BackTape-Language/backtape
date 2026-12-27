@@ -1,6 +1,8 @@
 # Hyper-O: slower builds, faster programs
 
-Status: approved by the owner, 2026-12-27. Nothing in this document is built yet.
+Status: approved by the owner, 2026-12-27. Parts 4 to 8 were added the same day: the owner approved the list and
+the order, and this text describes them for a last check. Built so far: the flag, the install, and the first pass
+of part 1.
 
 ## Intent
 
@@ -22,9 +24,14 @@ bt build --hypo all FILE -- ARGS < INPUT     everything
 | 1 | Deeper optimiser | Stronger passes over the whole program |
 | 2 | Learn from a run | Runs the program on a sample, then builds it around what it saw |
 | 3 | Search | Tries very many instruction combinations for small, busy pieces |
+| 4 | `simd` | One instruction works on several numbers at once |
+| 5 | `threads` | Splits a loop over all processor cores |
+| 6 | `memo` | A function that only calculates remembers its answers |
+| 7 | `ahead` | Runs what needs no input while building, and stores the result |
+| 8 | `cpu` | Adds versions for newer processors and picks one when the program starts |
 
 - **Names.** `hypo` and `hypero` both work, for the feature and for the flag. Messages and documents say `hypo`.
-- **Choosing parts.** Any combination, in any order: `1`, `2`, `3`, `1+2`, `1+3`, `2+3`, `1+2+3` or `all`.
+- **Choosing parts.** Any combination, in any order, by number or by name: `1`, `4+5`, `simd+threads`, `1+memo` or `all`. Parts 1 to 3 have names too: `deep`, `learn` and `search`.
 - **`&` needs quotes.** In a shell, `&` means "run this in the background". Typed without quotes, `--hypo 1&2 FILE` runs `bt build --hypo 1` with no file, then a command called `2`. So the documents use `+`. `"1&2"` in quotes is accepted, and the error for a missing file after `--hypo` mentions the quotes.
 - **A choice is required.** `--hypo` with no parts is an error that lists them.
 - **Starts from `-O3`.** `--hypo` with an `-O` flag is an error.
@@ -37,6 +44,7 @@ bt build --hypo all FILE -- ARGS < INPUT     everything
 - **No LLVM and no dependencies.** All of it is our own Rust. The sources in `Reference/` are read for ideas; no code is copied.
 - **The same build twice gives the same bytes.** `bt verify` rebuilds a program and compares it. Every limit in Hyper-O is therefore a count of steps, never a time, or a slower computer would build a different program.
 - **Normal builds do not change**, in speed or in output.
+- **Memory may grow, within a fixed limit.** Parts 5 and 6 use more memory. The limit is a constant in the program, not a share of the computer's memory.
 - arm64 and x64 behave the same, and the six CI jobs pass.
 
 ## Goals
@@ -59,12 +67,30 @@ zero, while the BackTape program fills its list with 20 million calls of `push`.
 
 **Parts 2 and 3 have no goal yet, because their ceilings are not measured.** Four of six estimates in phase 1 of the speed work were wrong, so each part starts with a hand-made experiment that shows what it could gain. If the experiment shows little, the result is reported to the owner before the part is built.
 
+### Parts 4 to 7, and filling a list
+
+Measured on 2026-12-27 on an M5, best of five runs. The bold versions were written by hand in C and print the same
+answers. Starting a program takes about 6 ms of every time below.
+
+| Program | `bt -O3` | Bold version | Uses |
+|---|---|---|---|
+| `mandel` | 112 ms | 24 ms | `simd` |
+| `mandel` | 112 ms | 9.5 ms | `simd+threads` |
+| `collatz` | 163 ms | 30 ms | `threads` |
+| copying between lists | 55 ms | 17 ms | `simd` |
+| adding up a list | 36 ms | 28 ms | `simd` |
+| `fib` | 22 ms | 7 ms | `memo` |
+| `sieve` | 64 ms | 39 ms | filling a list at once, in part 1 |
+
+These are ceilings. The goal for each part is half of the saving on the programs it is meant for. `collatz` without
+its unpredictable jump was 10% slower, so that idea is dropped. Part 8 is not measured yet.
+
 Build time for a program the size of the benchmarks: part 1 under a second; part 2 adds the practice run; part 3 up to about a minute.
 
 ## Not goals
 
-- Running loops on several values at once (vector instructions), a rewrite of the whole middle end to SSA form, or a just-in-time compiler.
-- Using instructions that only the building computer has. The program must run on every computer of its target.
+- A rewrite of the whole middle end to SSA form, or a just-in-time compiler.
+- A program that only runs on the computer that built it. It must run on every computer of its target, so part 8 always keeps a version for the oldest one.
 - Failure even if it works: a faster program whose output or stop message changed.
 
 ## Approaches
@@ -79,11 +105,14 @@ The recommendation was A for 2.2 and B in 2.3. The owner chose all three, as par
 
 In this order, each measured by itself:
 
-1. **Range checks out of loops.** Prove once, before the loop, what is now checked on every trip. (Was item 8 of the 2.2 design; its rule about counters that go up by one still applies.)
-2. **Unrolling with a count known only at run time.** (Was item 9.)
+1. **Range checks out of loops.** Prove once, before the loop, what is now checked on every trip. Built.
+2. **Filling a list at once.** A loop that only pushes one unchanging value a known number of times becomes one reservation and one fill. It must stop in the same way when memory runs out.
 3. **Recursion into loops**, only where it is proven that the program stops in exactly the same cases. (Was item 7.)
 4. **Many equal forms.** Keep every equivalent form of a calculation side by side and pick the cheapest at the end. This is the idea of an e-graph, from egg and Cranelift.
 5. **Better instruction order and register choice.**
+
+Dropped: unrolling with a count known only at run time. By hand it took the inner loop of `sieve` from 86 to 83
+million cycles together with better jumps and held constants, and four trips at a time added nothing.
 
 Read: LLVM, Polly, Cranelift, regalloc2, egg, egglog.
 
@@ -110,9 +139,51 @@ Souper and Alive2 hand the proof to an outside solver. BackTape has no dependenc
 
 Read: Souper, Alive2.
 
+## Part 4: `simd`
+
+- It uses only what every computer of the target has: NEON on arm64 and SSE2 on x64. That is two whole numbers or two decimals at a time, and more for smaller values. WebAssembly keeps its normal loops.
+- **Loops.** Innermost loops over lists that calculate each element by itself, and loops that add up, count, or find the smallest or largest whole number.
+- **Whole numbers can overflow.** The loop does a batch, collects "something overflowed" along the way, and looks once at the end of the batch. If something did, it does that batch again one by one, so the program stops at the same line with the same values. A batch therefore must not change a list that it reads from.
+- **Decimals.** Each number is calculated with the same operations in the same order. Adding up a list of decimals stays one by one, because another order gives other last digits.
+- **`while` loops in a loop**, as in `mandel`: several outer trips run side by side until all are finished. This is the hardest case, so it comes last.
+
+Read: LLVM's loop vectoriser.
+
+## Part 5: `threads`
+
+- BackTape already runs `each` on all cores. This part does the same for a plain `for` loop when it can prove that no trip needs another trip.
+- **Allowed:** calculating, reading lists nobody changes, writing element `i` of a list on trip `i`, and one total, count, smallest or largest whole number, put together in order at the end. "The best so far and where it was", as in `collatz`, counts as one of these; the first one found wins, as today.
+- **Not allowed:** printing, files, changing a map, `push`, or `break`. Such a loop stays as it is.
+- **Stopping.** If trips on several cores would stop the program, the one that comes first in the normal order decides the message.
+- **Small loops** stay on one core. The program decides from the number of trips, because starting threads costs more than a short loop.
+- It uses more processor time in total: `collatz` finished 5.5 times sooner with 24% more cycles.
+
+## Part 6: `memo`
+
+- For a function that only calculates with numbers, and calls itself at least twice. Others gain too rarely.
+- The answers go into a table of a fixed size. A full table forgets old answers. A function that seldom finds its answer there stops looking after a fixed number of calls.
+- **Stopping.** A program that runs out of stack must still do so. Remembering must not make a function use more stack than before.
+- In a loop on several cores, each core has its own table.
+- A patent on a related idea (US 9207923) is shown by Google Patents as expired for unpaid fees.
+
+## Part 7: `ahead`
+
+- While building, `bt` runs the program in its interpreter until the first thing it cannot know: input, arguments, files, the clock, random numbers or the network. What was printed and what is in memory at that point is stored, and the program starts from there.
+- The first version handles a program that never asks for anything: it becomes its output and its exit code. Starting in the middle, with lists and maps already filled, is the second step.
+- **A limit on steps**, about ten seconds of work on this Mac, and a limit on the size of the output and memory. A program that reaches a limit is built normally, and `bt` says so.
+- **A program that stops with an error** stops with the same message, line and exit code.
+- C, C++ or Rust inside a program cannot be run ahead, so such a program is built normally.
+- `bt inspect` says that the result was worked out while building. Benchmarks of programs built this way say so too, because they measure nothing but starting.
+
+## Part 8: `cpu`
+
+- Busy loops from part 4 get extra versions. On x64 that is AVX2, for four numbers at a time. The program asks the processor once when it starts and picks a version.
+- All versions give the same results, so no version uses fused multiply-add.
+- The experiment needs an Intel or AMD computer; the CI runners are the first place to try. If AVX2 gains little there, the part is reported and dropped.
+
 ## Order when parts are combined
 
-Practice run (2), then the deeper optimiser using its counts (1), then search on what is left (3), then the layout of busy paths (2).
+Run ahead (7), then the practice run (2), the deeper optimiser using its counts (1), remembered answers (6), loops over cores (5), loops over several numbers (4 and 8), search on what is left (3), and last the layout of busy paths (2).
 
 ## Shipping
 
@@ -125,20 +196,21 @@ Practice run (2), then the deeper optimiser using its counts (1), then search on
 
 ## Testing
 
-- Every example, test and benchmark program is built with all seven combinations and must print and stop exactly as at `-O0`.
+- Every example, test and benchmark program is built with each part alone, with `all`, and with a changing sample of the other combinations, and must print and stop exactly as at `-O0`.
 - The fuzzers run with the combinations too, and arithmetic is tested at the smallest and largest numbers.
 - The prover is tested with wrong rewrites that it must refuse.
-- One test builds the same program twice and compares the bytes; one runs `bt verify` on each combination.
+- One test builds the same program twice and compares the bytes; one runs `bt verify` on each part and on `all`.
+- Loops on several cores run with one core, two cores and all cores, many times, and must give the same result. Overflow is placed at every position of a batch.
 - In CI the added checks take about a minute, split over jobs. Longer runs go to the nightly.
 
 ## Order and dates
 
-Part 1, then part 2, then part 3, each as its own pull requests into `main`. The dates of the 2.2 design stand: beta on 15 January, stable on 1 February. The 28 January rule stands too: a part that is not safe by then moves to 2.3. In that case choosing it says that this version does not have it, and `all` means every part the version has.
+Filling a list, `simd` (4), `memo` (6), `ahead` (7), `threads` (5), `cpu` (8), the rest of part 1, then parts 2 and 3. The language changes of 2.2 come before all of these. Each is its own pull request into `main`. The first few are meant for 2.2 and the others for 2.3. The dates of the 2.2 design stand: beta on 15 January, stable on 1 February. The 28 January rule stands too: a part that is not safe by then moves to 2.3. In that case choosing it says that this version does not have it, and `all` means every part the version has.
 
 This document replaces phase 2 (items 7 to 9) of the 2.2 design, and its speed goals.
 
 ## Left to the builder
 
 - Where the parts and the counts are stored in a built file.
-- The size of each step limit, set from the build times above.
+- The size of each step limit, set from the build times above, and of the tables in part 6.
 - How the prover works, within the rule that anything unproven is thrown away.
