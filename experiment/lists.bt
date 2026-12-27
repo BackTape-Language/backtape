@@ -1,0 +1,42 @@
+fn whole!(d: [int], a: [int], b: [int], times: int) {
+    for k in 0..times { for i in 0..len(d) { d[i] = a[i] + b[i] } }
+}
+fn less!(d: [int], a: [int], b: [int], times: int) {
+    for k in 0..times { for i in 0..len(d) { d[i] = a[i] - b[i] + 3 } }
+}
+fn decimals!(d: [float], a: [float], b: [float], times: int) {
+    for k in 0..times { for i in 0..len(d) { d[i] = a[i] * b[i] + 0.5 } }
+}
+fn copy!(d: [int], a: [int], times: int) {
+    for k in 0..times { for i in 0..len(d) { d[i] = a[i] } }
+}
+for n in [1000, 20000, 1000000] {
+    a: [int] := []
+    b: [int] := []
+    d: [int] := []
+    x: [float] := []
+    y: [float] := []
+    z: [float] := []
+    for i in 0..n { a.push(i * 7)
+        b.push(0 - i)
+        d.push(0)
+        x.push(float(i) * 0.25)
+        y.push(1.0 / float(i + 1))
+        z.push(0.0) }
+    times := 60000000 / n
+    best := [1.0e9, 1.0e9, 1.0e9, 1.0e9]
+    for r in 0..9 {
+        t0 := clock!()
+        whole!(d, a, b, times)
+        t1 := clock!()
+        less!(d, a, b, times)
+        t2 := clock!()
+        decimals!(z, x, y, times)
+        t3 := clock!()
+        copy!(d, a, times)
+        t4 := clock!()
+        now := [float(t1 - t0), float(t2 - t1), float(t3 - t2), float(t4 - t3)]
+        for j in 0..4 { if now[j] < best[j] { best[j] = now[j] } }
+    }
+    print! n, best
+}
