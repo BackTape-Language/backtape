@@ -1,0 +1,26 @@
+// match on text
+fn kind(s: str) -> str {
+    match s {
+        "add", "+" => "plus"
+        "" => "nothing"
+        "né" => "accent"
+        "\{x\}" => "braces"
+        else => "other"
+    }
+}
+for s in ["add", "+", "", "né", "\{x\}", "Add", "adds", "ad"] { print! kind(s) }
+fn say!(s: str) { match s { "hi" => print! "hello"  "bye" => { print! "see you" } } }
+say! "hi"
+say! "bye"
+say! "what"
+n := 0
+fn next(s: str) -> str { s + "!" }
+r := match next("go") { "go" => 1  "go!" => 2  else => 3 }
+print! r, match "b" { "a" => "x"  "b" => match "c" { "c" => "deep"  else => "no" }  else => "y" }
+while true {
+    n += 1
+    match str(n) { "2" => continue  "4" => break  else => print! n }
+}
+print! each w in ["a", "b"] -> match w { "a" => 1  else => 2 }
+CONST := $ match "x" { "x" => 5  else => 6 }
+print! CONST

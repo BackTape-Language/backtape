@@ -98,7 +98,8 @@ pub enum ExprKind {
     /// field holding a closure. The checker turns this into `Call` or `Invoke`.
     Method { name: String, full: String, args: Vec<Expr> },
     /// `fn(...) { ... }`. The checker fills in `captures`: the outer variables the body uses.
-    Lambda { params: Vec<(String, TyExpr)>, ret: Option<TyExpr>, body: Vec<Stmt>, captures: Vec<(String, Ty)> },
+    /// A parameter without a type gets it from where the closure is used.
+    Lambda { params: Vec<(String, Option<TyExpr>)>, ret: Option<TyExpr>, body: Vec<Stmt>, captures: Vec<(String, Ty)> },
     Index(Box<Expr>, Box<Expr>),
     Field(Box<Expr>, String),
     List(Vec<Expr>),
@@ -161,7 +162,8 @@ pub enum Stmt {
     Assign { target: Expr, op: Option<BinOp>, value: Expr, line: u32 },
     Expr(Expr),
     While { cond: Expr, body: Vec<Stmt> },
-    For { var: String, iter: Iter, body: Vec<Stmt> },
+    /// `for var in iter`, or `for place, var in iter`, where `place` is the position or a map's key.
+    For { place: Option<String>, var: String, iter: Iter, body: Vec<Stmt> },
     Break(u32),
     Continue(u32),
     Return(Option<Expr>, u32),

@@ -1,0 +1,56 @@
+// Loops with two names.
+xs := ["a", "b", "c"]
+for i, x in xs { print! i, x }
+flags := [true, false]
+for i, on in flags { print! i, on }
+plays := {"Hiss": 3, "Hum": 0}
+for title, n in plays { print! "{title}: {n}" }
+sizes := {4: true, 2: false}
+for k, v in sizes { print! k, v }
+for at, c in "né€!" { print! at, c, "né€!"[at] }
+empty: [int] := []
+for i, x in empty { print! i, x }
+for i, c in "" { print! i, c }
+
+// Changing the names changes nothing outside this trip, and continue goes on.
+for i, x in [10, 20, 30] {
+    if i == 1 { continue }
+    show! "{i}/{x} "
+    i = 100
+    x = 7
+}
+for at, c in "ab" {
+    show! "{at}{c} "
+    c = "much longer"
+    at = 50
+}
+print! ""
+
+// The list grows, the map changes: the same as in a loop with one name.
+grow := [1]
+for i, x in grow { if i < 3 { grow.push(x * 2) } }
+print! grow
+for title, n in plays {
+    remove(plays, "Hum")
+    plays["{title}!"] = n + 1
+}
+print! plays
+
+// Nested, in a function, in a closure, and with a list made on the spot.
+fn table(rows: [[int]]) -> int {
+    sum := 0
+    for r, row in rows { for c, x in row { sum += (r + 1) * (c + 1) * x } }
+    sum
+}
+print! table([[1, 2], [3], [], [4, 5, 6]])
+first := fn(words: [str], want: str) -> int {
+    for i, w in words { if w == want { return i } }
+    -1
+}
+print! first(xs, "c"), first(xs, "z")
+for i, p in [(1, "x"), (2, "y")] {
+    n, name := p
+    print! i, n, name
+}
+for i, w in split("to be or", " ") { if i == 2 { break } else { show! "{w}. " } }
+print! ""

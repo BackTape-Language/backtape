@@ -809,10 +809,25 @@ impl Checker<'_> {
             return fail(format!("'{}' takes {}, given {}", t.name, values(t.params.len()), args.len()));
         }
         let mut bound = HashMap::new();
-        for (a, (_, want)) in args.iter_mut().zip(&t.params) {
+        // A closure without its types comes last: the other values say what they are.
+        let (late, first): (Vec<_>, Vec<_>) =
+            args.iter_mut().zip(&t.params).partition(|(a, _)| matches!(&a.kind, ExprKind::Lambda { params, .. } if params.iter().any(|p| p.1.is_none())));
+        for (a, (_, want)) in first.into_iter().chain(late) {
             // While it has a type parameter nothing has decided, this value decides it.
             if t.generics.iter().any(|g| !bound.contains_key(g) && mentions(want, g)) {
-                let got = self.value(a, None)?;
+                let hint = match (&a.kind, want) {
+                    (ExprKind::Lambda { .. }, TyExpr::Fn(params, ret, _)) => {
+                        let mut known = |w: &TyExpr| {
+                            let open = t.generics.iter().any(|g| !bound.contains_key(g) && mentions(w, g));
+                            if open { Ok(Ty::Unknown) } else { self.types.resolve(w, &bound) }
+                        };
+                        let params = params.iter().map(&mut known).collect::<R<Vec<_>>>()?;
+                        let ret = ret.as_deref().map_or(Ok(Ty::Unit), &mut known)?;
+                        Some(Ty::Fn(params, Box::new(ret)))
+                    }
+                    _ => None,
+                };
+                let got = self.value(a, hint.as_ref())?;
                 if got != Ty::Never && !self.types.unify(want, &got, &t.generics, &mut bound)? {
                     return err(a, format!("expected {}, found {}", written(want), self.name_of(&got)));
                 }
@@ -998,9 +1013,24 @@ impl Checker<'_> {
                 self.block(body, None)?;
                 self.loops -= 1;
             }
-            Stmt::For { var, iter, body, .. } => {
-                let ty = self.iter(iter)?;
-                self.scopes.push(Scope::one(Var { name: var.clone(), ty, constant: false, shared: false, at: (0, 0) }));
+            Stmt::For { place, var, iter, body } => {
+                let mut ty = self.iter(iter)?;
+                let new = |name: &String, ty: Ty| Var { name: name.clone(), ty, constant: false, shared: false, at: (0, 0) };
+                let mut names = Vec::new();
+                if let Some(place) = place {
+                    let mut place_ty = Ty::Int;
+                    // `iter` has put the map inside a call for its keys.
+                    if let Iter::List(e) = iter
+                        && let ExprKind::Call(_, args) = &e.kind
+                        && let Some(Ty::Map(_, value)) = args.first().map(|a| &a.ty)
+                        && matches!(&e.kind, ExprKind::Call(n, _) if n == "__keys")
+                    {
+                        place_ty = std::mem::replace(&mut ty, (**value).clone());
+                    }
+                    names.push(new(place, place_ty));
+                }
+                names.push(new(var, ty));
+                self.scopes.push(names.into_iter().collect());
                 self.loops += 1;
                 self.block(body, None)?;
                 self.loops -= 1;
@@ -1035,6 +1065,8 @@ impl Checker<'_> {
                     Some(v) if self.ret == Ty::Unit => {
                         return err(v, "this function gives nothing back; add '-> type' to it");
                     }
+                    // In a closure whose result nobody has named yet, this names it.
+                    Some(v) if self.ret == Ty::Unknown => self.ret = self.value(v, None)?,
                     Some(v) => {
                         let want = self.ret.clone();
                         self.expect(v, &want)?;
@@ -1763,18 +1795,43 @@ impl Checker<'_> {
                 if let Some(name) = twice(params.iter().map(|p| p.0.as_str())) {
                     return fail(format!("'{name}' is a parameter twice"));
                 }
-                let params_ty = params.iter().map(|p| self.types.resolve(&p.1, &self.bindings)).collect::<R<Vec<_>>>()?;
+                // Types left out come from the place the closure goes to.
+                let (known, known_ret) = match want {
+                    Some(Ty::Fn(p, r)) => (Some(p), Some(&**r)),
+                    _ => (None, None),
+                };
+                if let Some(k) = known
+                    && k.len() != params.len()
+                    && params.iter().any(|p| p.1.is_none())
+                {
+                    return fail(format!("this closure takes {}, but it is given {}", values(params.len()), k.len()));
+                }
+                let mut params_ty = Vec::new();
+                for (i, (name, ty)) in params.iter().enumerate() {
+                    params_ty.push(match (ty, known.and_then(|k| k.get(i))) {
+                        (Some(t), _) => self.types.resolve(t, &self.bindings)?,
+                        (None, Some(t)) if *t != Ty::Unknown => t.clone(),
+                        _ => return Err(Error::new(line, col, format!("nothing here says what '{name}' is")).len(2).help(format!("write its type, as in {name}: int"))),
+                    });
+                }
+                // `Unknown` until the body, or the first 'return', says it.
                 let ret_ty = match ret {
                     Some(r) => self.types.resolve(r, &self.bindings)?,
-                    None => Ty::Unit,
+                    None => known_ret.cloned().unwrap_or(Ty::Unit),
                 };
                 let saved = (std::mem::replace(&mut self.ret, ret_ty.clone()), self.effects, self.loops, self.each_floor);
                 (self.effects, self.loops, self.each_floor) = (false, 0, 0);
                 let own = params.iter().zip(&params_ty).map(|(p, ty)| Var { name: p.0.clone(), ty: ty.clone(), constant: false, shared: false, at: (0, 0) });
                 self.scopes.push(own.collect());
                 self.lambdas.push((self.scopes.len() - 1, Vec::new()));
-                let wanted = (ret_ty != Ty::Unit).then(|| ret_ty.clone());
+                let wanted = (ret_ty != Ty::Unit && ret_ty != Ty::Unknown).then(|| ret_ty.clone());
                 let got = self.block(body, wanted.as_ref())?;
+                let found = self.ret.clone();
+                let (ret_ty, wanted) = match (ret_ty, found) {
+                    (Ty::Unknown, Ty::Unknown) => (if got == Ty::Never { Ty::Unit } else { got.clone() }, None),
+                    (Ty::Unknown, said) => (said.clone(), Some(said).filter(|t| *t != Ty::Unit)),
+                    (known, _) => (known, wanted),
+                };
                 if let Some(w) = &wanted
                     && got != *w
                     && got != Ty::Never
@@ -2004,6 +2061,20 @@ impl Checker<'_> {
             });
         }
 
+        // `[value; n]`
+        if name == "__filled" {
+            let [value, n] = args else { return fail("internal: filled list".into()) };
+            let elem = match want {
+                Some(Ty::List(t)) => {
+                    self.expect(value, t)?;
+                    (**t).clone()
+                }
+                _ => self.value(value, None)?,
+            };
+            self.expect(n, &Ty::Int)?;
+            return Ok(Ty::List(Box::new(elem)));
+        }
+
         let want_list = match want {
             Some(t @ Ty::List(_)) => Some(t.clone()),
             _ => None,
@@ -2019,6 +2090,8 @@ impl Checker<'_> {
                 ("push" | "contains", 1, Some(Ty::List(t))) => Some((**t).clone()),
                 ("contains" | "get" | "remove", 1, Some(Ty::Map(k, _))) => Some((**k).clone()),
                 ("get", 2, Some(Ty::Map(_, v))) => Some((**v).clone()),
+                ("sort", 1, Some(Ty::List(t))) => Some(Ty::Fn(vec![(**t).clone(), (**t).clone()], Box::new(Ty::Bool))),
+                ("filter", 1, Some(Ty::List(t))) => Some(Ty::Fn(vec![(**t).clone()], Box::new(Ty::Bool))),
                 ("join" | "sort" | "copy" | "sum" | "len" | "reverse", 0, _) => want_list.clone(),
                 _ => None,
             };
@@ -2083,6 +2156,14 @@ impl Checker<'_> {
             ("contains", [Str, Str]) => Bool,
             ("contains", [List(a), b]) if **a == *b && matches!(**a, Int | Bool | Str | Float) => Bool,
             ("slice", [t @ (Str | List(_)), Int, Int]) => t.clone(),
+            ("__slice", [t @ (Str | List(_)), Int] | [t @ (Str | List(_)), Int, Int]) => t.clone(),
+            ("__slice", [Str | List(_), ..]) => {
+                let bad = args[1..].iter().find(|a| a.ty != Int).unwrap_or(&args[0]);
+                return err(bad, format!("expected int, found {}", self.name_of(&bad.ty)));
+            }
+            ("__slice", [t, ..]) => return fail(format!("only a list or text has slices, not {}", self.name_of(t))),
+            ("__text_arm", [Str | Never, ..]) => Int,
+            ("__text_arm", [t, ..]) => return err(&args[0], format!("the arms are text, but this is {}", self.name_of(t))),
             ("repeat", [Str, Int]) => Str,
             ("chr", [Int]) => Str,
             ("ord", [Str]) => Int,
@@ -2319,7 +2400,8 @@ pub fn const_reads(e: &Expr, module: &str, funcs: &[Func], known: &HashSet<&str>
                 _ => {}
             },
             &mut |s| match s {
-                Stmt::Let { name, .. } | Stmt::For { var: name, .. } | Stmt::With { var: name, .. } => declared.borrow_mut().push(name.clone()),
+                Stmt::For { place, var, .. } => declared.borrow_mut().extend(place.iter().chain([var]).cloned()),
+                Stmt::Let { name, .. } | Stmt::With { var: name, .. } => declared.borrow_mut().push(name.clone()),
                 Stmt::Unpack { targets, declare: true, .. } => {
                     for t in targets {
                         if let ExprKind::Var(n) = &t.kind {
@@ -2387,7 +2469,7 @@ fn order_consts(consts: Vec<Stmt>, funcs: &[Func]) -> Vec<Stmt> {
 /// Builtins that only read: everything else that makes or changes data is listed by exclusion.
 const SHAREABLE: &[&str] = &[
     "len", "get", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan",
-    "atan2", "exp", "log", "log2", "log10", "pow", "int", "float", "find", "contains", "starts_with", "ends_with", "ord",
+    "atan2", "exp", "log", "log2", "log10", "pow", "int", "float", "find", "contains", "starts_with", "ends_with", "ord", "__text_arm",
     "assert", "ushr", "udiv", "urem", "umulh", "mulh", "wadd", "wsub", "wmul", "ult", "ule", "bits", "frombits", "addr",
     "peek8", "peek16", "peek32", "peek64",
 ];

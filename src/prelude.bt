@@ -271,6 +271,41 @@ fn __list_sized(n: int) -> int {
     list
 }
 
+fn __check_fill(n: int, place: int) {
+    if n < 0 { __fail(place, __str_concat("a list cannot have a length of ", __str_int(n))) }
+    // Some systems promise any amount of memory and then swap until the computer stops, so a length that
+    // is surely a mistake never gets as far as asking.
+    if n > 4294967296 { __die("out of memory") }
+}
+
+fn __list_filled(n: int, value: int) -> int {
+    list := __list_sized(n)
+    data := peek64(list + 24)
+    i := 0
+    while i < n {
+        poke64(data + i * 8, value)
+        i += 1
+    }
+    list
+}
+
+// Eight at a time.
+fn __list_bfilled(n: int, value: int) -> int {
+    list := __list_bsized(n)
+    data := peek64(list + 24)
+    word := value * 72340172838076673
+    i := 0
+    while i + 8 <= n {
+        poke64(data + i, word)
+        i += 8
+    }
+    while i < n {
+        poke8(data + i, value)
+        i += 1
+    }
+    list
+}
+
 fn __list_push(list: int, value: int) {
     n := peek64(list + 8)
     cap := peek64(list + 16)

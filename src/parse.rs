@@ -330,7 +330,8 @@ impl Parser {
         let name = self.full(name);
         let generics = self.type_params()?;
         self.names.generics = generics.clone();
-        let (params, ret, body) = self.signature_and_body()?;
+        let (params, ret, body) = self.signature_and_body(true)?;
+        let params = params.into_iter().filter_map(|(name, ty)| Some((name, ty?))).collect();
         self.names.generics.clear();
         let module = self.names.module.clone();
         Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false, module, generics })
@@ -338,14 +339,19 @@ impl Parser {
 
     /// `(a: int) -> int { ... }`, for functions and closures.
     #[allow(clippy::type_complexity)]
-    fn signature_and_body(&mut self) -> R<(Vec<(String, TyExpr)>, Option<TyExpr>, Vec<Stmt>)> {
+    #[allow(clippy::type_complexity)]
+    fn signature_and_body(&mut self, typed: bool) -> R<(Vec<(String, Option<TyExpr>)>, Option<TyExpr>, Vec<Stmt>)> {
         self.expect("(")?;
         let mut params = Vec::new();
         while !self.eat(")") {
             self.skip_newlines();
             let p = self.variable("a parameter name")?;
-            self.expect(":")?;
-            params.push((p, self.type_expr()?));
+            if self.is(":") || typed {
+                self.expect(":").map_err(|e| e.help(format!("say what '{p}' is, as in {p}: int")))?;
+                params.push((p, Some(self.type_expr()?)));
+            } else {
+                params.push((p, None));
+            }
             self.skip_newlines();
             if !self.eat(",") {
                 self.expect(")")?;
@@ -669,11 +675,29 @@ impl Parser {
             return Ok(Stmt::While { cond, body: self.braces()? });
         }
         if self.eat_kw("for") {
-            let var = self.variable("a loop variable")?;
+            let mut var = self.variable("a loop variable")?;
+            let mut place = None;
+            if self.eat(",") {
+                let second = self.variable("a second loop variable")?;
+                if second == var {
+                    return self.err(format!("the loop needs two different names, not '{var}' twice"));
+                }
+                place = Some(std::mem::replace(&mut var, second));
+            }
             if !self.eat_kw("in") {
                 return self.err("expected 'in'");
             }
             let iter = self.iter()?;
+            if place.is_some() {
+                let one = match &iter {
+                    Iter::Range(..) => Some("a range"),
+                    Iter::List(e) if matches!(&e.kind, ExprKind::Call(n, _) if n == "lines!" || n == "chunks!") => Some("a file"),
+                    Iter::List(_) => None,
+                };
+                if let Some(what) = one {
+                    return Err(Error::new(line, col, format!("a loop over {what} has one name")).len(3).help("two names are for lists and text (position, value) and maps (key, value)"));
+                }
+            }
             if let Iter::List(e) = &iter
                 && let ExprKind::Call(name, args) = &e.kind
                 && (name == "lines!" && args.len() == 1 || name == "chunks!" && args.len() == 2)
@@ -693,7 +717,7 @@ impl Parser {
                 let body = vec![Stmt::Expr(Expr::new(ExprKind::Rewind(once), line, col))];
                 return Ok(Stmt::While { cond, body });
             }
-            return Ok(Stmt::For { var, iter, body: self.braces()? });
+            return Ok(Stmt::For { place, var, iter, body: self.braces()? });
         }
         if self.eat_kw("with") {
             let var = self.variable("a name for the file")?;
@@ -754,7 +778,9 @@ impl Parser {
         };
         self.bump();
         if !matches!(e.kind, ExprKind::Var(_) | ExprKind::Index(..) | ExprKind::Field(..)) {
-            return Err(Error::new(e.line, e.col, "cannot assign to this".into()));
+            let slice = matches!(&e.kind, ExprKind::Call(n, _) if n == "__slice");
+            let e = Error::new(e.line, e.col, "cannot assign to this".into());
+            return Err(if slice { e.help("a slice is a copy; change the list one element at a time") } else { e });
         }
         Ok(Stmt::Assign { target: e, op, value: self.expr()?, line })
     }
@@ -928,8 +954,20 @@ impl Parser {
             if self.is("[") && !self.spaced() {
                 self.bump();
                 self.skip_newlines();
-                let i = self.expr()?;
+                let i = if self.is("..") { Expr::new(ExprKind::Int(0), line, col) } else { self.expr()? };
                 self.skip_newlines();
+                // `xs[a..b]`, where either end may be left out.
+                if self.eat("..") {
+                    let mut args = vec![e, i];
+                    self.skip_newlines();
+                    if !self.is("]") {
+                        args.push(self.expr()?);
+                        self.skip_newlines();
+                    }
+                    self.expect("]")?;
+                    e = Expr::new(ExprKind::Call("__slice".into(), args), line, col);
+                    continue;
+                }
                 self.expect("]")?;
                 e = Expr::new(ExprKind::Index(Box::new(e), Box::new(i)), line, col);
             } else if self.is(".") {
@@ -1062,6 +1100,14 @@ impl Parser {
                         break;
                     }
                     items.push(self.expr()?);
+                    // `[value; n]`
+                    if items.len() == 1 && self.eat(";") {
+                        self.skip_newlines();
+                        items.push(self.expr()?);
+                        self.skip_newlines();
+                        self.expect("]")?;
+                        return at(ExprKind::Call("__filled".into(), items));
+                    }
                     self.skip_newlines();
                     if !self.eat(",") {
                         self.expect("]")?;
@@ -1108,7 +1154,7 @@ impl Parser {
                 "match" => self.match_(),
                 "fn" => {
                     self.bump();
-                    let (params, ret, body) = self.signature_and_body()?;
+                    let (params, ret, body) = self.signature_and_body(false)?;
                     at(ExprKind::Lambda { params, ret, body, captures: Vec::new() })
                 }
                 k if KEYWORDS.contains(&k) => self.err(format!("unexpected '{k}'")),
@@ -1237,6 +1283,9 @@ impl Parser {
         self.skip_newlines();
         self.expect("{")?;
         let mut arms = Vec::new();
+        // The text of all arms, in order: an arm's keys are then positions in this list.
+        let mut texts: Vec<Expr> = Vec::new();
+        let mut numbers = false;
         let mut cases: Vec<Case> = Vec::new();
         let mut other = None;
         loop {
@@ -1268,10 +1317,25 @@ impl Parser {
                 case = Some((name, binds));
             }
             while !is_else && case.is_none() {
+                let (l, c) = self.here();
                 let neg = self.eat("-");
                 match self.bump() {
-                    Tok::Int(v) => keys.push(if neg { v.wrapping_neg() } else { v }),
-                    _ => return self.err("match arms are whole numbers, variant names or 'else'"),
+                    Tok::Int(v) => {
+                        numbers = true;
+                        keys.push(if neg { v.wrapping_neg() } else { v });
+                    }
+                    Tok::Str(parts) if !neg => {
+                        let [Part::Lit(text)] = &parts[..] else {
+                            return Err(Error::new(l, c, "the text of a match arm is fixed; it cannot hold {...}".into()).help("compare with 'if' instead"));
+                        };
+                        let same = |t: &Expr| matches!(&t.kind, ExprKind::Str(p) if matches!(&p[..], [StrPart::Lit(old)] if old == text));
+                        if texts.iter().any(same) {
+                            return Err(Error::new(l, c, format!("\"{text}\" already has an arm")));
+                        }
+                        keys.push(texts.len() as i64);
+                        texts.push(Expr::new(ExprKind::Str(vec![StrPart::Lit(text.clone())]), l, c));
+                    }
+                    _ => return Err(Error::new(l, c, "match arms are whole numbers, text, variant names or 'else'".into())),
                 }
                 if !self.eat(",") {
                     break;
@@ -1290,12 +1354,18 @@ impl Parser {
                 arms.push((keys, body));
             }
         }
+        if usize::from(numbers) + usize::from(!texts.is_empty()) + usize::from(!cases.is_empty()) > 1 {
+            return Err(Error::new(line, col, "a 'match' is over numbers, over text or over names, not a mix".into()));
+        }
         if cases.is_empty() {
+            let value = if texts.is_empty() {
+                value
+            } else {
+                texts.insert(0, value);
+                Expr::new(ExprKind::Call("__text_arm".into(), texts), line, col)
+            };
             let other = other.unwrap_or_default();
             return Ok(Expr::new(ExprKind::Match(Box::new(value), arms, other), line, col));
-        }
-        if !arms.is_empty() {
-            return Err(Error::new(line, col, "a 'match' is over numbers or over names, not both".into()));
         }
         Ok(Expr::new(ExprKind::Cases(Box::new(value), cases, other), line, col))
     }

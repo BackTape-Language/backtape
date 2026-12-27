@@ -1,0 +1,1 @@
+with f := open! "x" { for i, line in lines!(f) { print! line } }

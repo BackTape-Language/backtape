@@ -1,0 +1,32 @@
+// Closures without their types, where the types are known.
+xs := [3, 1, 2]
+sort(xs, fn(a, b) { a > b })
+print! xs, filter(xs, fn(x) { x > 1 }), xs.filter(fn(x) { x != 2 })
+names := ["pear", "fig", "banana"]
+names.sort(fn(a, b) { len(a) < len(b) })
+print! names
+fn twice(f: fn(int) -> int, x: int) -> int { f(f(x)) }
+print! twice(fn(x) { x * 3 }, 2), twice(fn(x: int) { x + 1 }, 2), twice(fn(x) -> int { x - 1 }, 2)
+fn run_it(f: fn(str)) { f("a") }
+run_it(fn(s) { assert(s == "a") })
+fn change<T, U>(xs: [T], f: fn(T) -> U) -> [U] { each x in xs -> f(x) }
+print! change([1, 2], fn(x) { "n{x}" }), change(["a"], fn(s) { s == "a" }), change([1], fn(x: int) -> float { float(x) })
+fn fold<T, U>(xs: [T], start: U, f: fn(U, T) -> U) -> U {
+    out := start
+    for x in xs { out = f(out, x) }
+    out
+}
+print! fold([1, 2, 3], 10, fn(sum, x) { sum + x }), fold(["a", "b"], "", fn(s, x) { x + s })
+type Button { name: str, press: fn(int) -> int }
+by := 5
+b := Button { name: "add", press: fn(n) { n + by } }
+print! b.press(1)
+f: fn(int) -> bool := fn(n) { n > 3 }
+print! f(4), f(3)
+steps: [fn(int) -> int] := [fn(n) { n + 1 }, fn(n) { n * n }]
+print! steps[1](7)
+fn adder(n: int) -> fn(int) -> int { fn(x) { x + n } }
+print! adder(2)(3)
+early := filter([1, 2, 3, 4], fn(n) { if n == 2 { return false }
+    n < 4 })
+print! early
