@@ -162,6 +162,82 @@ mod with_the_feature {
         assert!(count > 20, "only {count} programs were found");
     }
 
+    /// Loops whose checks may move, at every edge where a wrong move would show.
+    #[test]
+    fn loops_stop_where_they_did() {
+        const MAX: &str = "9223372036854775807";
+        let dir = scratch("loops");
+        let list = "xs: [int] := []\nfor i in 0..10 { xs.push(i * 3) }\n";
+        let mut programs = Vec::new();
+        // The limit below, at, just past and far past the length; every start and step that matters.
+        for limit in ["0", "9", "10", "11", "50", MAX] {
+            for (start, step) in [("0", "3"), ("0", "1"), ("9", "1"), ("-1", "1"), ("0", "4611686018427387904")] {
+                programs.push(format!(
+                    "{list}fn go!(xs: [int], j0: int, n: int, step: int) {{\n j := j0\n while j < n {{ show! \"\"\n xs[j] = j\n j += step }}\n print! j\n}}\n\
+                     fn quiet(xs: [int], j0: int, n: int, step: int) -> int {{\n j := j0\n while j < n {{ xs[j] = j\n j += step }}\n j\n}}\n\
+                     print! xs\nprint! quiet(xs, {start}, min({limit}, 10), {step}), xs\ngo!(xs, {start}, {limit}, {step})\n"
+                ));
+                programs.push(format!(
+                    "{list}fn quiet(xs: [int], j0: int, n: int, step: int) -> int {{\n j := j0\n while j <= n {{ xs[j] += 1\n j += step }}\n j\n}}\n\
+                     print! quiet(xs, {start}, {limit}, {step}), xs\n"
+                ));
+            }
+        }
+        // What was stored before the stop is seen: the list is printed by the caller's own test run.
+        for body in [
+            "s := 0\nfor i in 0..12 { s += xs[i] }\nprint! s",
+            "s := 0\nfor i in 0..len(xs) { s += xs[i] }\nprint! s",
+            "s := 0\nfor x in xs { s += x }\nprint! s",
+            "i := 0\nwhile i < len(xs) { xs[i] = i * i\n i += 1 }\nprint! xs, i",
+            // A step of zero, or down, with a way out.
+            "i := 0\nk := 0\nstep := len(xs) - 10\nwhile i < 10 { xs[i] += 1\n i += step\n k += 1\n if k > 5 { break } }\nprint! xs, i",
+            "i := 5\nk := 0\nstep := 9 - len(xs)\nwhile i < 10 { xs[i] += 1\n i += step\n k += 1\n if k > 9 { break } }\nprint! xs, i",
+            // The list grows, here and in a function.
+            "for i in 0..10 { if xs[i] < 9 { xs.push(xs[i]) } }\nprint! xs",
+            "fn more(xs: [int]) { xs.push(1) }\ni := 0\nwhile i < 15 { xs[i] += 1\n more(xs)\n i += 1 }\nprint! xs",
+            "for x in xs { if len(xs) < 20 { xs.push(x + 1) } }\nprint! xs",
+            // Two lists, one of them shorter; one list under two names.
+            "ys := [1, 2, 3]\nfor i in 0..10 { xs[i] = ys[i] }",
+            "ys := slice(xs, 0, 10)\nfor i in 0..10 { ys[i] = xs[i] + 1 }\nprint! xs, ys",
+            "ys := xs\nfor i in 0..10 { ys[i] = xs[i] + 1 }\nprint! xs, ys",
+            // Lists of lists, a list picked again on every trip, text, bools, and an index of its own.
+            "g := [[1, 2, 3], [4, 5], [6, 7, 8]]\nfor r in g { t := 0\n for i in 0..3 { t += r[i] }\n print! t }",
+            "g := [[1, 2, 3], [4, 5, 6]]\nfor i in 0..3 { g[i % 2][i] = i }\nprint! g",
+            "g := [[1, 2], [3, 4]]\nfor i in 0..2 { g[i] = [i] }\nprint! g",
+            "t := \"hello\"\ns := 0\nfor i in 0..6 { s += t[i] }\nprint! s",
+            "b := [true, false, true]\nfor i in 0..3 { b[i] = not b[i] }\nprint! b",
+            "for i in 0..9 { xs[i + 1] = xs[i] }\nprint! xs",
+            "for i in 0..10 { xs[9 - i] = i }\nprint! xs\nfor i in 0..11 { xs[9 - i] = i }",
+            // The check is not on every trip, and the value stops the program first.
+            "for i in 0..20 { if i < 10 { xs[i] = 1 } }\nprint! xs",
+            "for i in 0..20 { if i % 7 == 6 { xs[i] = 1 } }\nprint! xs",
+            "for i in 0..12 { xs[i] = 10 / (5 - i) }",
+            // Never runs, over nothing.
+            "none_: [int] := []\nfor i in 0..0 { none_[i] = 1 }\nfor x in none_ { print! x }\nprint! none_",
+            // A list that may be missing.
+            "m: [int]? := none\nfor i in 0..3 { match m { none => exit!(4)  p => print! p[i] } }",
+            "m: [int]? := none\ns := 0\nfor i in 0..3 { match m { none => { s += 1 }  p => { s += p[i] } } }\nprint! s",
+        ] {
+            programs.push(format!("{list}{body}\n"));
+        }
+        programs.push(format!("// bt: wrapping\n{list}i := {MAX} - 1\nk := 0\nwhile i <= {MAX} {{ k += 1\n if k > 3 {{ break }}\n i += 1\n if i < 0 {{ print! xs[i] }} }}\nprint! k\n"));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let (dir, programs, next) = (dir.join(worker.to_string()), &programs, &next);
+                std::fs::create_dir_all(&dir).unwrap();
+                scope.spawn(move || {
+                    while let Some(text) = programs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let file = dir.join("loop.bt");
+                        std::fs::write(&file, text).unwrap();
+                        let first = std::panic::catch_unwind(|| same_as_unoptimised(&dir, &file, &dir));
+                        assert!(first.is_ok(), "{text}");
+                    }
+                });
+            }
+        });
+    }
+
     #[test]
     fn a_build_without_the_flag_has_no_record() {
         let dir = scratch("plain");

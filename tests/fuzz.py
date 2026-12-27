@@ -152,6 +152,61 @@ class Gen:
         # These programs test what the machine does when whole numbers wrap.
         return "// bt: wrapping\n" + "\n".join(out) + "\n"
 
+def list_loops(seed):
+    """A program of loops over lists whose limits and steps are often wrong, so that some of them stop."""
+    r = random.Random(seed)
+    out = ["xs: [int] := []", "ys: [int] := []", "bs: [bool] := []"]
+    out.append(f"for i in 0..{r.choice([0, 1, 9, 12, 13, 14])} {{ xs.push(i * 7 - 20) }}")
+    out.append(f"for i in 0..{r.choice([5, 9, 12, 13, 14])} {{ ys.push(i) }}")
+    out.append(f"for i in 0..{r.choice([5, 9, 12, 13, 14])} {{ bs.push(i % 3 == 0) }}")
+    out += ["zs := xs", "s := 0", "k := 0"]
+    def index():
+        return r.choice(["i"] * 30 + ["i + 1", "i - 1", "i % 5", "k"])
+    def body():
+        lines = []
+        for _ in range(r.randrange(1, 4)):
+            a, b, c = r.choice(["xs", "ys", "zs"]), r.choice(["xs", "ys", "zs"]), r.choice(["s", "i", "k", "3"])
+            line = r.choice([
+                f"{a}[{index()}] = {c}", f"{a}[{index()}] += {b}[{index()}] % 100", f"s += {a}[{index()}] % 1000",
+                f"bs[{index()}] = {a}[{index()}] > {c}", f"if bs[{index()}] {{ s += 1 }}", f"{a}[{index()}] = {b}[{index()}]",
+                f"if s % 3 == 1 {{ {a}[{index()}] = {c} }}", "k = (k + 1) % 7", f"if s > {r.randrange(5, 5000)} {{ break }}"])
+            lines.append(line)
+        if r.random() < 0.08:
+            lines.append(f"if len(xs) < 20 {{ xs.push(s) }}")
+        return lines
+    for n in range(r.randrange(2, 5)):
+        limit = r.choice([f"len({r.choice(['xs', 'ys', 'bs'])})", str(r.randrange(0, 16))] + ["min(min(len(xs), len(ys)), len(bs))"] * 4)
+        if r.random() < 0.4:
+            out.append(f"for i in {r.choice(['0'] * 9 + ['1', '-1'])}..{limit} {{")
+            out += body() + ["}"]
+        elif r.random() < 0.3:
+            out += [f"for i in {r.choice(['xs', 'ys'])} {{", "s += i % 50", f"if s > {r.randrange(5, 5000)} {{ s -= {r.choice(['xs', 'zs'])}[0] }}", "}"]
+        else:
+            step = r.choice(["1", "1", "2", "3", "7"] * 3 + ["len(ys) - 5", "9223372036854775000"])
+            out += [f"n{n} := {limit}", f"d{n} := {step}", f"t{n} := 0", f"i{n} := {r.choice(['0'] * 9 + ['1', '-1'])}",
+                    f"while i{n} {r.choice(['<'] * 7 + ['<='])} {r.choice([f'n{n}', limit])} {{", f"i := i{n}"]
+            out += body() + [f"i{n} += d{n}", f"t{n} += 1", f"if t{n} > 40 {{ break }}", "}"]
+        out.append("print! xs, ys, bs, s, k")
+    return "\n".join(out) + "\n"
+
+def fuzz_lists(first, count):
+    """-O0 against Hyper-O: output, message and exit code."""
+    from concurrent.futures import ThreadPoolExecutor
+    def one(seed):
+        with tempfile.TemporaryDirectory() as d:
+            src, said = os.path.join(d, "p.bt"), []
+            open(src, "w").write(list_loops(seed))
+            for flags in (["-O0"], ["--hypo", "all"]):
+                exe = os.path.join(d, flags[0].strip("-") + ".exe")
+                built = run([BT, "build", *flags, src, "-o", exe], d)
+                said.append(run([exe], d) if built[0] == 0 else ("build", built[2]))
+            return seed, said[0] == said[1] and said[0][0] != "build", said[0][0]
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(one, range(first, first + count)))
+    bad = [r[0] for r in results if not r[1]]
+    print(f"{count} programs of list loops, {sum(r[2] != 0 for r in results)} of them stop, {len(bad)} failing" + (f": seeds {bad[:10]}" if bad else ""))
+    return len(bad)
+
 def run(cmd, cwd):
     p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=60)
     return p.returncode, p.stdout, p.stderr
@@ -167,7 +222,7 @@ def main():
         else:
             print("skipped: programs for Intel Macs, which need Rosetta")
     targets += ["wasm"] if NODE else []
-    failures = 0
+    failures = fuzz_lists(first, count * 10) if HYPO else 0
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
             src = os.path.join(d, "p.bt")
