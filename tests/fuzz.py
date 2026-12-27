@@ -292,14 +292,14 @@ def fuzz_lists(first, count, make=list_loops, target=None):
         with tempfile.TemporaryDirectory() as d:
             src, said = os.path.join(d, "p.bt"), []
             open(src, "w").write(make(seed))
-            for flags in (["-O0"], ["--hypo", "all"]):
+            for flags in (["-O0"], ["--hypo", "1+4+6"], ["--hypo", "ahead"]):
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
                 built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d)
                 said.append(run([exe], d) if built[0] == 0 else ("build", built[2]))
             # When several threads stop at once, their messages mix in another way each time.
             if "each i in" in make(seed) and said[0][0] not in (0, "build"):
                 said = [(s[0],) for s in said]
-            return seed, said[0] == said[1] and said[0][0] != "build", said[0][0]
+            return seed, all(s == said[0] for s in said) and said[0][0] != "build", said[0][0]
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(one, range(first, first + count)))
     bad = [r[0] for r in results if not r[1]]
@@ -345,7 +345,7 @@ def main():
                 if other[:2] != want[:2] and run([BT, "same", src, mutant], d)[0] == 0:
                     problems.append("bt same called two programs that print different things identical")
             # No optimisation level may change a result.
-            for level in ("-O0", "-O1", "-O3") + (("--hypo=all",) if HYPO else ()):
+            for level in ("-O0", "-O1", "-O3") + (("--hypo=1+4+6", "--hypo=ahead") if HYPO else ()):
                 lexe = os.path.join(d, "level" + (".exe" if os.name == "nt" else ""))
                 got = run([BT, "build", *level.split("="), src, "--target", targets[0], "--strip", "-o", lexe], d)
                 if got[0] != 0:

@@ -61,6 +61,9 @@ pub fn inspect(file: &[u8]) -> Result<String, String> {
         out += &format!(", Hyper-O {parts}");
     }
     out += "\n";
+    if hypo::ran_ahead(file) {
+        out += "result: worked out while it was built, so running it measures nothing but starting\n";
+    }
     let source = if btb::is_btb(file) { btb::decode(file).and_then(|b| b.source) } else { btb::embedded_source(file) };
     out += &match source {
         Some(s) if m.mirrored => format!("source: mirrored, {} bytes inside\n", s.len()),

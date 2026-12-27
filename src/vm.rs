@@ -12,6 +12,34 @@ const CODE: u64 = 1 << 56;
 const MEMORY_LIMIT: usize = 2 << 30;
 const FRAME_LIMIT: usize = 500_000;
 
+/// For running a program while it is built: what it wrote so far, and what it may still use.
+#[cfg(feature = "hypo")]
+pub struct Ahead {
+    pub said: Vec<(i64, Vec<u8>)>,
+    /// The limit that was reached.
+    pub limit: Option<&'static str>,
+    steps: u64,
+    room: usize,
+}
+
+#[cfg(feature = "hypo")]
+impl Default for Ahead {
+    fn default() -> Ahead {
+        Ahead { said: Vec::new(), limit: None, steps: AHEAD_STEPS, room: AHEAD_OUTPUT }
+    }
+}
+
+/// Five to ten seconds on an Apple M5.
+#[cfg(feature = "hypo")]
+const AHEAD_STEPS: u64 = 3_000_000_000;
+#[cfg(feature = "hypo")]
+const AHEAD_OUTPUT: usize = 1 << 20;
+#[cfg(feature = "hypo")]
+const AHEAD_MEMORY: usize = 256 << 20;
+/// Far less than any thread of a compiled program has, so that one never runs out where this did not.
+#[cfg(feature = "hypo")]
+const AHEAD_STACK: usize = 1 << 20;
+
 #[derive(Debug)]
 pub enum Stop {
     Exit(i32),
@@ -39,6 +67,8 @@ pub struct Vm<'a> {
     /// Set while a fetched module's `$` runs: it may not open anything.
     pub no_files: bool,
     start: std::time::Instant,
+    #[cfg(feature = "hypo")]
+    pub ahead: Option<Ahead>,
 }
 
 fn fault<T>(msg: &str) -> Result<T, Stop> {
@@ -60,6 +90,8 @@ impl<'a> Vm<'a> {
             dir: PathBuf::new(),
             no_files: false,
             start: std::time::Instant::now(),
+            #[cfg(feature = "hypo")]
+            ahead: None,
         };
         // argv: an array of pointers to C strings, as an operating system would give it.
         let mut ptrs = Vec::new();
@@ -95,6 +127,11 @@ impl<'a> Vm<'a> {
 
     pub fn load(&self, addr: i64, size: u8) -> Result<i64, Stop> {
         let at = self.range(addr, size as usize)?;
+        // Words 1 and 2 are the arguments.
+        #[cfg(feature = "hypo")]
+        if self.ahead.is_some() && (8..24).contains(&(addr as u64).wrapping_sub(self.bss_at)) {
+            return fault("the arguments are not known yet");
+        }
         let mut b = [0u8; 8];
         b[..size as usize].copy_from_slice(&self.mem[at..at + size as usize]);
         Ok(i64::from_le_bytes(b))
@@ -121,8 +158,37 @@ impl<'a> Vm<'a> {
         Ok(self.dir.join(String::from_utf8_lossy(&self.mem[at..at + end]).as_ref()))
     }
 
+    /// Stops a program that runs while it is built.
+    #[cfg(feature = "hypo")]
+    fn reached<T>(&mut self, limit: &'static str) -> Result<T, Stop> {
+        self.ahead.as_mut().unwrap().limit = Some(limit);
+        fault(limit)
+    }
+
     fn system(&mut self, name: &str, a: &[i64]) -> Result<i64, Stop> {
         let arg = |i: usize| a.get(i).copied().unwrap_or(0);
+        #[cfg(feature = "hypo")]
+        if self.ahead.is_some() {
+            match name {
+                "write" => {
+                    let bytes = self.bytes(arg(1), arg(2))?.to_vec();
+                    let ahead = self.ahead.as_mut().unwrap();
+                    let Some(left) = ahead.room.checked_sub(bytes.len()) else { return self.reached("it prints more than 1 MB") };
+                    ahead.room = left;
+                    match ahead.said.last_mut() {
+                        Some((to, said)) if *to == arg(0) => said.extend(bytes),
+                        _ => ahead.said.push((arg(0), bytes)),
+                    }
+                    return Ok(arg(2));
+                }
+                "alloc" if self.mem.len().saturating_add(arg(0).max(0) as usize) > AHEAD_MEMORY => {
+                    return self.reached("it uses more than 256 MB of memory");
+                }
+                "isatty" => return Ok(0),
+                "alloc" | "exit" | "ncpu" | "spawn" | "join" => {}
+                _ => return fault("not known yet"),
+            }
+        }
         Ok(match name {
             "write" => {
                 let bytes = self.bytes(arg(1), arg(2))?.to_vec();
@@ -266,6 +332,10 @@ impl<'a> Vm<'a> {
                             if depth >= FRAME_LIMIT {
                                 return fault("recursion is too deep");
                             }
+                            #[cfg(feature = "hypo")]
+                            if self.ahead.is_some() && regs.len() * 8 + depth * 256 > AHEAD_STACK {
+                                return self.reached("it calls itself too deeply");
+                            }
                             let vals: Vec<i64> = args.iter().map(|a| get!(*a)).collect();
                             let new_base = regs.len();
                             regs.resize(new_base + (g.nvregs as usize).max(vals.len()), 0);
@@ -294,6 +364,13 @@ impl<'a> Vm<'a> {
                         Inst::Syscall(..) | Inst::Clone(..) => {
                             return fault("syscall! only works in compiled Linux programs");
                         }
+                    }
+                }
+                #[cfg(feature = "hypo")]
+                if let Some(ahead) = &mut self.ahead {
+                    match ahead.steps.checked_sub(block.insts.len() as u64 + 1) {
+                        Some(left) => ahead.steps = left,
+                        None => return self.reached("it takes more than 3 billion steps"),
                     }
                 }
                 match block.term {
