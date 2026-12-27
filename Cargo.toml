@@ -1,6 +1,6 @@
 [package]
 name = "backtape"
-version = "2.0.1"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "BSD-3-Clause"
@@ -9,7 +9,7 @@ repository = "https://github.com/BackTape-Language/backtape"
 readme = "README.md"
 keywords = ["esolang", "compiler", "decompiler", "language"]
 categories = ["compilers", "command-line-utilities"]
-exclude = ["/.github", "/dist", "/benches", "/docs", "/assets", "/web"]
+exclude = ["/.circleci", "/.github", "/dist", "/benches", "/docs", "/assets", "/web"]
 
 [[bin]]
 name = "bt"

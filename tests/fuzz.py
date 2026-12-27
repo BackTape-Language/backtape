@@ -158,7 +158,12 @@ def main():
     first, count = int(sys.argv[1]) if len(sys.argv) > 1 else 0, int(sys.argv[2]) if len(sys.argv) > 2 else 200
     host = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
     cpu = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
-    targets = [f"{host}-{cpu}"] + (["macos-x64"] if host == "macos" and cpu == "arm64" else [])
+    targets = [f"{host}-{cpu}"]
+    if host == "macos" and cpu == "arm64":
+        if subprocess.run(["arch", "-x86_64", "/usr/bin/true"], stderr=subprocess.DEVNULL).returncode == 0:
+            targets.append("macos-x64")
+        else:
+            print("skipped: programs for Intel Macs, which need Rosetta")
     targets += ["wasm"] if NODE else []
     failures = 0
     with tempfile.TemporaryDirectory() as d:

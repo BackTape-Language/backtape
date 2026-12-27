@@ -1,0 +1,28 @@
+// x * c for constant c, at the edges where the product still fits.
+max := 9223372036854775807
+min := -max - 1
+x1 := max / 2
+print! x1 * 2
+x2 := min / 2
+print! x2 * 2
+x3 := max / 3
+print! x3 * 3
+x4 := min / 3
+print! x4 * 3
+x5 := max / 7
+print! x5 * 7
+x6 := min / 7
+print! x6 * 7
+x7 := max / 10
+print! x7 * 10
+x8 := min / 10
+print! x8 * 10
+x9 := max / 1000003
+print! x9 * 1000003
+x10 := min / 1000003
+print! x10 * 1000003
+x11 := max / -3
+print! x11 * -3
+x12 := min / -3
+print! x12 * -3
+print! max * -1

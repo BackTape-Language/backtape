@@ -854,8 +854,26 @@ impl Asm {
         self.word(0);
     }
 
+    /// Saves the frame pointer and the registers the function keeps, and makes room below them.
+    fn prologue(&mut self, frame: &Frame, size: u32) {
+        self.push(RBP);
+        self.mov(RBP, RSP);
+        for &r in &frame.alloc.saved {
+            self.push(r);
+        }
+        // Touch each page in turn so that the guard page can grow the stack.
+        for _ in 0..size / 4096 {
+            self.arith(0x2B, 5, RSP, Src::Imm(4096));
+            self.bytes(&[0x48, 0x85, 0x04, 0x24]); // test [rsp], rax
+        }
+        if !size.is_multiple_of(4096) {
+            self.arith(0x2B, 5, RSP, Src::Imm((size % 4096) as i32));
+        }
+    }
+
     fn function(&mut self, func: &mut Func) {
         let abi = self.abi;
+        let delay = delay_frame(func);
         let alloc = allocate(func, &abi.regs);
         let most_args = func
             .blocks
@@ -872,21 +890,31 @@ impl Asm {
         let size = (8 * saved + 8 * alloc.spills + out).next_multiple_of(16) - 8 * saved;
         let frame = Frame { alloc };
 
-        self.push(RBP);
-        self.mov(RBP, RSP);
-        for &r in &frame.alloc.saved {
-            self.push(r);
-        }
-        // Touch each page in turn so that the guard page can grow the stack.
-        for _ in 0..size / 4096 {
-            self.arith(0x2B, 5, RSP, Src::Imm(4096));
-            self.bytes(&[0x48, 0x85, 0x04, 0x24]); // test [rsp], rax
-        }
-        if !size.is_multiple_of(4096) {
-            self.arith(0x2B, 5, RSP, Src::Imm((size % 4096) as i32));
+        // The frame-free blocks must get by on caller-saved registers, with no spills and no stack parameters.
+        let windows = abi.shadow != 0;
+        let delay = delay.filter(|d| {
+            let ok = |v: V| match frame.alloc.loc[v as usize] {
+                Loc::Reg(r) => abi.regs.caller.contains(&r),
+                Loc::Fp(r) => abi.regs.fp_caller.contains(&r),
+                Loc::Spill(_) => false,
+            };
+            let mut seen: Vec<V> = (0..func.params).collect();
+            for b in (0..func.blocks.len()).filter(|&b| d.early[b]) {
+                let block = &mut func.blocks[b];
+                for i in &mut block.insts {
+                    seen.extend(i.def());
+                    i.each_use(&mut |op| seen.extend(if let Op::V(v) = *op { Some(v) } else { None }));
+                }
+                block.term.each_use(&mut |op| seen.extend(if let Op::V(v) = *op { Some(v) } else { None }));
+            }
+            let on_stack = places(func.params as usize, self.own.0, abi.args.len(), if windows { 4 } else { 8 }, windows).iter().any(|p| matches!(p, Place::Stack(_)));
+            !on_stack && seen.into_iter().all(ok)
+        });
+
+        if delay.is_none() {
+            self.prologue(&frame, size);
         }
 
-        let windows = abi.shadow != 0;
         let places = places(func.params as usize, self.own.0, abi.args.len(), if windows { 4 } else { 8 }, windows);
         // Argument registers may be some value's home, so they all go to the stack first.
         let mut in_registers = Vec::new();
@@ -924,6 +952,9 @@ impl Asm {
         let mut pending: Vec<(usize, usize)> = Vec::new();
         for (oi, &b) in order.iter().enumerate() {
             starts[b] = self.text.len();
+            if delay.as_ref().is_some_and(|d| d.entry[b]) {
+                self.prologue(&frame, size);
+            }
             let next = order.get(oi + 1).copied();
             let block = &func.blocks[b];
             // An addition or subtraction and the test that it did not overflow become one instruction
@@ -988,12 +1019,14 @@ impl Asm {
                     if self.own.1 {
                         self.movq_to(0, RAX);
                     }
-                    // lea rsp, [rbp - 8 * saved]
-                    self.rm(true, &[0x8D], RSP, RBP, -8 * saved as i32);
-                    for &r in frame.alloc.saved.iter().rev() {
-                        self.pop(r);
+                    if !delay.as_ref().is_some_and(|d| d.early[b]) {
+                        // lea rsp, [rbp - 8 * saved]
+                        self.rm(true, &[0x8D], RSP, RBP, -8 * saved as i32);
+                        for &r in frame.alloc.saved.iter().rev() {
+                            self.pop(r);
+                        }
+                        self.pop(RBP);
                     }
-                    self.pop(RBP);
                     self.byte(0xC3);
                 }
                 Term::Trap => self.bytes(&[0x0F, 0x0B]),
@@ -1096,5 +1129,44 @@ pub fn relocate(code: &mut Code, layout: &Layout) {
     for r in &code.relocs {
         let delta = layout.address(r.sym) as i64 - (layout.text + r.at as u64 + 4) as i64;
         code.text[r.at..r.at + 4].copy_from_slice(&(delta as i32).to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `fib(n)`: it tests `n` first, and a small `n` is returned as it is.
+    fn fib_module() -> Module {
+        let rec = vec![
+            Inst::Bin(BinK::Sub, 2, Op::V(0), Op::C(1)),
+            Inst::Call(Some(3), 0, vec![Op::V(2)]),
+            Inst::Bin(BinK::Sub, 4, Op::V(0), Op::C(2)),
+            Inst::Call(Some(5), 0, vec![Op::V(4)]),
+            Inst::Bin(BinK::Add, 6, Op::V(3), Op::V(5)),
+        ];
+        let fib = Func {
+            name: "fib".into(),
+            params: 1,
+            nvregs: 7,
+            blocks: vec![
+                Block { insts: vec![Inst::Bin(BinK::Lt, 1, Op::V(0), Op::C(2))], term: Term::Br(Op::V(1), 1, 2) },
+                Block { insts: vec![], term: Term::Ret(Op::V(0)) },
+                Block { insts: rec, term: Term::Ret(Op::V(6)) },
+            ],
+        };
+        Module { funcs: vec![fib], main: 0, guard: vec![false], ..Default::default() }
+    }
+
+    #[test]
+    fn an_early_return_runs_without_a_frame() {
+        for target in [Target::LinuxX64, Target::WindowsX64] {
+            let code = generate(&fib_module(), target);
+            let text = &code.text[code.starts[0]..];
+            // push rbp; mov rbp, rsp comes after the test and the early return, not before.
+            let frame = text.windows(4).position(|w| w == [0x55, 0x48, 0x89, 0xE5]).expect("a frame is built somewhere");
+            let ret = text.iter().position(|&b| b == 0xC3).expect("a return");
+            assert!(ret < frame, "{target:?}: the early ret ({ret}) must come before the frame ({frame}): {text:02x?}");
+        }
     }
 }

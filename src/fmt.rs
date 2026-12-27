@@ -111,7 +111,8 @@ fn pieces(src: &str, foreign: &[(usize, usize)]) -> Result<Vec<Piece>, Failure> 
             at += p.len();
             Kind::Punct
         } else {
-            return Err(bad(line, col, &format!("unexpected character '{c}'")));
+            let shown = if c.is_control() { format!("{c:?}") } else { format!("'{c}'") };
+            return Err(bad(line, col, &format!("unexpected character {shown}")));
         };
         let text: String = chars[start..at].iter().collect();
         out.push(Piece { kind, text: text.trim_end().to_string(), space, col });
