@@ -16,6 +16,8 @@ mod hypo;
 #[cfg(feature = "hypo")]
 mod hypo_loops;
 #[cfg(feature = "hypo")]
+mod hypo_memo;
+#[cfg(feature = "hypo")]
 mod hypo_simd;
 mod image;
 mod inline;
@@ -438,6 +440,10 @@ fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> R
     label(&mut module, keep_source.then_some(source), path);
     if target == Target::Wasm {
         return wasm::write(&module, wasm::Kind::Program).map_err(|why| format!("{}: {why}", path.display()));
+    }
+    #[cfg(feature = "hypo")]
+    if opt::hypo().0 & hypo::Parts::MEMO != 0 {
+        hypo_memo::run(&mut module, target);
     }
     let arm = target.arm();
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };

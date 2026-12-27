@@ -82,6 +82,9 @@ struct Asm {
     /// The same for the function being written, when C calls it with floats.
     own: (u32, bool),
     abi: &'static Abi,
+    /// The block being written runs before the frame is built.
+    #[cfg(feature = "hypo")]
+    early: bool,
 }
 
 struct Frame {
@@ -685,6 +688,14 @@ impl Asm {
         match i {
             #[cfg(feature = "hypo")]
             Inst::Lanes(d, l) => self.lanes(f, *d, l),
+            #[cfg(feature = "hypo")]
+            Inst::Entry(d) => {
+                let rd = Self::dest(f, *d);
+                // Above the saved rbp, once there is a frame.
+                let (base, up) = if self.early { (RSP, 0) } else { (RBP, 8) };
+                self.rm(true, &[0x8D], rd, base, up);
+                self.done(f, *d, rd);
+            }
             Inst::Mov(d, s) => {
                 if let Loc::Fp(home) = f.alloc.loc[*d as usize] {
                     let x = self.fget(f, *s, home);
@@ -1060,6 +1071,10 @@ impl Asm {
             if delay.as_ref().is_some_and(|d| d.entry[b]) {
                 self.prologue(&frame, size);
             }
+            #[cfg(feature = "hypo")]
+            {
+                self.early = delay.as_ref().is_some_and(|d| d.early[b]);
+            }
             let next = order.get(oi + 1).copied();
             let block = &func.blocks[b];
             // An addition or subtraction and the test that it did not overflow become one instruction
@@ -1177,7 +1192,7 @@ impl Asm {
 
 pub fn generate(module: &Module, target: Target) -> Code {
     let abi = if target == Target::WindowsX64 { &WIN } else { &SYSV };
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), abi };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), abi, #[cfg(feature = "hypo")] early: false };
     // Entry: record the arguments, then run main, which never returns. A library has none.
     if module.exports.is_empty() {
         match target {

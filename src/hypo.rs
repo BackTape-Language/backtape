@@ -13,11 +13,13 @@ const NAMES: [&str; 8] = ["deep", "learn", "search", "simd", "threads", "memo", 
 impl Parts {
     pub const NONE: Parts = Parts(0);
     /// What this version has.
-    pub const READY: Parts = Parts(Self::DEEP | Self::SIMD);
+    pub const READY: Parts = Parts(Self::DEEP | Self::SIMD | Self::MEMO);
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
     pub const DEEP: u8 = 1;
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
     pub const SIMD: u8 = 1 << 3;
+    #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
+    pub const MEMO: u8 = 1 << 5;
 }
 
 impl fmt::Display for Parts {
@@ -97,8 +99,8 @@ mod tests {
     #[test]
     fn all_means_what_this_version_has() {
         assert_eq!(parse_any("all").and_then(ready).unwrap(), Parts::READY);
-        assert_eq!(ready(Parts(2)).unwrap_err(), "this version of Hyper-O does not have part 2 yet; it has 1+4");
-        assert_eq!(ready(Parts(7)).unwrap_err(), "this version of Hyper-O does not have parts 2+3 yet; it has 1+4");
+        assert_eq!(ready(Parts(2)).unwrap_err(), "this version of Hyper-O does not have part 2 yet; it has 1+4+6");
+        assert_eq!(ready(Parts(7)).unwrap_err(), "this version of Hyper-O does not have parts 2+3 yet; it has 1+4+6");
     }
 
     #[test]
