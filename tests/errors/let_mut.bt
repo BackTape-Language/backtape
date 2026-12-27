@@ -1,0 +1,2 @@
+let mut total: int = 5
+total += 1

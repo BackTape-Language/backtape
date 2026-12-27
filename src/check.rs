@@ -145,24 +145,42 @@ fn values(n: usize) -> String {
     format!("{n} value{}", if n == 1 { "" } else { "s" })
 }
 
-/// How many single-letter changes turn `a` into `b`.
+/// How many single-letter changes turn `a` into `b`. Two neighbours that swapped places are one.
 fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (diagonal + usize::from(x != *y)).min(row[j] + 1).min(above + 1);
-            diagonal = above;
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut before: Vec<usize> = Vec::new();
+    let mut last: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let mut d = (last[j - 1] + usize::from(a[i - 1] != b[j - 1])).min(row[j - 1] + 1).min(last[j] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(before[j - 2] + 1);
+            }
+            row.push(d);
         }
+        before = std::mem::replace(&mut last, row);
     }
-    row[b.len()]
+    last[b.len()]
+}
+
+/// How BackTape writes a value that other languages name differently.
+fn elsewhere(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "null" | "NULL" | "nil" | "None" | "undefined" => "a missing value is written 'none'",
+        "True" | "TRUE" => "write 'true'",
+        "False" | "FALSE" => "write 'false'",
+        _ => return None,
+    })
+}
+
+/// `xs.length` and its relatives.
+fn asks_length(name: &str) -> bool {
+    matches!(name, "length" | "len" | "size" | "count")
 }
 
 /// The name nearest to `word`, when it is near enough to be a slip of the fingers.
-fn closest<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+pub fn closest<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let limit = (word.chars().count() / 3).clamp(1, 2);
     names.into_iter().filter(|n| *n != word && !n.starts_with("__")).map(|n| (distance(word, n), n)).filter(|(d, _)| *d <= limit).min_by_key(|(d, n)| (*d, n.len(), *n)).map(|(_, n)| n)
 }
@@ -1039,7 +1057,12 @@ impl Checker<'_> {
                 if self.poisoned.contains(name) {
                     return Err(Error::new(0, 0, String::new()));
                 }
-                return err(target, format!("'{name}' does not exist; use ':=' to create it"));
+                let e = Error::new(target.line, target.col, format!("'{name}' does not exist; use ':=' to create it")).len(name.chars().count());
+                let near = closest(name, self.scopes.iter().flat_map(Scope::iter).map(|v| v.name.as_str()));
+                return Err(match near {
+                    Some(n) => e.help(format!("did you mean '{n}'?")),
+                    None => e,
+                });
             };
             if var.constant {
                 return err(target, format!("'{name}' is a $ constant and cannot change"));
@@ -1444,6 +1467,8 @@ impl Checker<'_> {
                             format!("'{name}' is a value of '{owner}': write {owner}.{name}")
                         } else if self.top_names.contains(name) {
                             "a function cannot see a variable made outside it: pass it in as a parameter, or make it a constant with '$'".to_string()
+                        } else if let Some(help) = elsewhere(name) {
+                            help.to_string()
                         } else {
                             closest(name, names).map_or_else(|| format!("make it first with '{name} := ...'"), |n| format!("did you mean '{n}'?"))
                         };
@@ -1544,7 +1569,11 @@ impl Checker<'_> {
                         });
                     }
                 },
-                t => return fail(format!("{} has no field '{field}'", self.name_of(&t))),
+                t => {
+                    let e = Error::new(line, col, format!("{} has no field '{field}'", self.name_of(&t))).len(field.chars().count());
+                    let long = asks_length(field) && matches!(t, Ty::Str | Ty::List(_) | Ty::Map(..));
+                    return Err(if long { e.help("write 'len(...)' around it") } else { e });
+                }
             },
             ExprKind::Tuple(items) => {
                 let wanted = match want {
@@ -2090,12 +2119,18 @@ impl Checker<'_> {
                         _ => e,
                     });
                 }
+                let e = Error::new(line, col, format!("unknown function '{name}'")).len(name.chars().count());
+                if asks_length(name) && matches!(types[..], [Str | List(_) | Map(..)]) {
+                    return Err(e.help("did you mean 'len'?"));
+                }
+                if matches!((name, &types[..]), ("append" | "add", [List(_), _])) {
+                    return Err(e.help("did you mean 'push'?"));
+                }
                 let bang = format!("{name}!");
                 if known.contains(&bang.as_str()) || self.sigs.contains_key(&bang) {
                     return fail(format!("'{name}' touches the outside world; write it as '{bang}'"));
                 }
                 let near = closest(name, known.iter().copied().chain(self.sigs.keys().map(String::as_str)).chain(self.templates.keys().map(String::as_str)));
-                let e = Error::new(line, col, format!("unknown function '{name}'")).len(name.chars().count());
                 return Err(match near {
                     Some(n) => e.help(format!("did you mean '{n}'?")),
                     None => e,

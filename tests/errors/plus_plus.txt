@@ -1,0 +1,9 @@
+plus_plus.bt:2:2: error: BackTape has no '++'
+  n++
+   ^^
+  help: write 'n += 1'
+plus_plus.bt:3:2: error: BackTape has no '--'
+  n--
+   ^^
+  help: write 'n -= 1'
+2 mistakes

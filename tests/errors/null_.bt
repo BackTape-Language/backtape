@@ -1,0 +1,3 @@
+x := null
+y := None
+print! 1

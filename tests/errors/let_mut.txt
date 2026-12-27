@@ -1,0 +1,4 @@
+let_mut.bt:1:1: error: BackTape has no 'let'
+  let mut total: int = 5
+  ^^^
+  help: write 'total := ...' to make a variable

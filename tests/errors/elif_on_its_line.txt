@@ -1,0 +1,4 @@
+elif_on_its_line.bt:3:1: error: BackTape has no 'elif'
+  elif n > 2 { print! "some" }
+  ^^^^
+  help: write 'else if'

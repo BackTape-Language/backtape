@@ -1,0 +1,5 @@
+xs := [1, 2]
+print! xs.length
+print! "abc".len
+print! xs.length()
+xs.append(3)

@@ -588,6 +588,7 @@ impl Parser {
     /// Note a mistake and move to where the next statement can start: the end of the line the bad
     /// one began on, or of the braces it opened. Gives up after enough of them.
     fn skip_over(&mut self, start: usize, e: Error) -> R<()> {
+        let e = self.habit(start, e);
         self.errors.push(e);
         if self.errors.len() >= crate::MOST_ERRORS {
             return Err(self.errors.remove(0));
@@ -628,6 +629,37 @@ impl Parser {
         }
         self.pos = i.max(start + 1).min(self.toks.len() - 1);
         Ok(())
+    }
+
+    /// A mistake in the statement at `start` that comes from the habits of another language says how
+    /// BackTape writes it. Only asked when something is wrong, so no working program can meet it.
+    fn habit(&self, start: usize, e: Error) -> Error {
+        let tok = |i: usize| &self.toks[i.min(self.toks.len() - 1)];
+        let word = |i: usize| if let Tok::Ident(w) = &tok(i).tok { w.as_str() } else { "" };
+        let is = |i: usize, p: &str| matches!(tok(i).tok, Tok::Punct(x) if x == p);
+        let say = |i: usize, len: usize, msg: String, help: &str| Error::new(tok(i).line, tok(i).col, msg).len(len).help(help);
+        let first = word(start);
+        let name = if word(start + 1) == "mut" { start + 2 } else { start + 1 };
+        if matches!(first, "let" | "const" | "var") && !word(name).is_empty() && (is(name + 1, "=") || is(name + 1, ":") || is(name + 1, ":=")) {
+            return say(start, first.len(), format!("BackTape has no '{first}'"), &format!("write '{} := ...' to make a variable", word(name)));
+        }
+        if matches!(first, "def" | "func" | "function" | "fun") && !word(start + 1).is_empty() && is(start + 2, "(") {
+            return say(start, first.len(), format!("BackTape has no '{first}'"), &format!("write 'fn {}(a: int) -> int {{ ... }}'", word(start + 1)));
+        }
+        // Where the mistake was found, or the start of the statement.
+        let at = self.toks.iter().position(|t| (t.line, t.col) == (e.line, e.col)).unwrap_or(start);
+        if let Some(i) = [start, at].into_iter().find(|i| matches!(word(*i), "elif" | "elsif" | "elseif")) {
+            return say(i, word(i).len(), format!("BackTape has no '{}'", word(i)), "write 'else if'");
+        }
+        for sign in ["+", "-"] {
+            if !first.is_empty() && is(start + 1, sign) && is(start + 2, sign) && !tok(start + 2).space && (at == start + 2 || at == start + 3) {
+                return say(start + 1, 2, format!("BackTape has no '{sign}{sign}'"), &format!("write '{first} {sign}= 1'"));
+            }
+        }
+        if is(at, ":") && e.msg.starts_with("expected '{'") {
+            return e.help_if_none("a block goes between '{' and '}'");
+        }
+        e
     }
 
     fn stmt(&mut self) -> R<Stmt> {

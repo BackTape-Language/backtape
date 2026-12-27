@@ -1,0 +1,4 @@
+let_.bt:1:1: error: BackTape has no 'let'
+  let x = 5
+  ^^^
+  help: write 'x := ...' to make a variable

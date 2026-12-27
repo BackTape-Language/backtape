@@ -1,0 +1,4 @@
+if_colon.bt:1:8: error: expected '{', found ':'
+  if true:
+         ^
+  help: a block goes between '{' and '}'

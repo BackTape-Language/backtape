@@ -1279,3 +1279,15 @@ fn a_damaged_btb_is_refused() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_mistyped_command_is_answered_shortly() {
+    let run = |command: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_bt")).args([command, "x.bt"]).env("NO_COLOR", "1").output().unwrap();
+        assert!(!o.status.success());
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let said = run("biuld");
+    assert!(said.contains("did you mean 'build'?") && said.lines().count() <= 3, "{said}");
+    assert!(!run("zzzzzz").contains("did you mean"));
+}

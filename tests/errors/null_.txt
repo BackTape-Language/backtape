@@ -1,0 +1,9 @@
+null_.bt:1:6: error: 'null' does not exist
+  x := null
+       ^^^^
+  help: a missing value is written 'none'
+null_.bt:2:6: error: 'None' does not exist
+  y := None
+       ^^^^
+  help: a missing value is written 'none'
+2 mistakes

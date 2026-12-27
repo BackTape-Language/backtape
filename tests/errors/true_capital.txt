@@ -1,0 +1,9 @@
+true_capital.bt:1:9: error: 'True' does not exist
+  done := True
+          ^^^^
+  help: write 'true'
+true_capital.bt:2:8: error: 'False' does not exist
+  print! False
+         ^^^^^
+  help: write 'false'
+2 mistakes

@@ -1,0 +1,4 @@
+elif_.bt:4:3: error: BackTape has no 'elif'
+  } elif n > 2 {
+    ^^^^
+  help: write 'else if'

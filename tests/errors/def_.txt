@@ -1,0 +1,4 @@
+def_.bt:1:1: error: BackTape has no 'def'
+  def add(a, b):
+  ^^^
+  help: write 'fn add(a: int) -> int { ... }'
