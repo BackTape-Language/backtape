@@ -46,6 +46,8 @@ fn release(dir: &Path, name: &str) -> PathBuf {
     let built = match name {
         "rust" => env!("CARGO_BIN_EXE_bt-feature-rust"),
         "vulkan" => env!("CARGO_BIN_EXE_bt-feature-vulkan"),
+        // A `bt` under another name; it says the name it was given.
+        "hypo" => BT,
         _ => env!("CARGO_BIN_EXE_bt-feature-cpp"),
     };
     std::fs::copy(built, pack.join(exe(name))).unwrap();
@@ -104,6 +106,23 @@ fn a_feature_is_downloaded_checked_and_listed() {
     // The feature answers for itself, with this version.
     let said = Command::new(path.trim()).arg("--version").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), format!("bt-feature-rust {VERSION}"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn hyper_o_answers_to_both_of_its_names() {
+    let dir = scratch("hypo-names");
+    let release = release(&dir, "hypo");
+    for name in ["hypo", "hypero"] {
+        let home = dir.join(name);
+        let (out, err) = text(&bt(&home, Some(&release), &["feature", "add", name]));
+        assert!(out.contains("installed the hypo feature"), "{out}{err}");
+        assert!(has(&home, "hypo"));
+        let listed = text(&bt(&home, None, &["feature", "list"])).0;
+        assert_eq!(listed.lines().filter(|l| l.starts_with("hyp")).count(), 1, "{listed}");
+        assert!(text(&bt(&home, None, &["feature", "remove", name])).0.contains("removed the hypo feature"));
+        assert!(!has(&home, "hypo"));
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -245,10 +264,11 @@ fn has(home: &Path, name: &str) -> bool {
     home.join("features").join(VERSION).join(name).join(exe(name)).is_file()
 }
 
-/// A release with the rust, cpp and vulkan features in it. The windows-arm64 download is not made, so asking for it fails.
+/// A release with the rust, cpp, vulkan and hypo features in it. The windows-arm64 download is not made, so asking for it fails.
 fn two(dir: &Path) -> PathBuf {
     release(dir, "rust");
     release(dir, "cpp");
+    release(dir, "hypo");
     release(dir, "vulkan")
 }
 
@@ -282,8 +302,8 @@ fn setup_without_a_flag_and_without_a_terminal_says_how_and_does_not_wait() {
 fn setup_asks_a_or_b_and_b_asks_for_each_one() {
     let dir = scratch("setup-ask");
     let (release, home) = (two(&dir), dir.join("home"));
-    // b: yes to rust, no to cpp and vulkan (and no to windows-arm64 where it is asked).
-    let custom = setup(&home, Some(&release), &[], Some("b\ny\nn\nn\nn\n"), true);
+    // b: yes to rust, no to cpp, vulkan and hypo (and no to windows-arm64 where it is asked).
+    let custom = setup(&home, Some(&release), &[], Some("b\ny\nn\nn\nn\nn\n"), true);
     let (out, err) = text(&custom);
     assert!(custom.status.success(), "{out}{err}");
     assert!(out.contains("[a] Default") && out.contains("[b] Custom"), "{out}");

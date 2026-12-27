@@ -7,9 +7,11 @@ use crate::sha256::sha256;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-pub const NAMES: [&str; 4] = ["rust", "cpp", "vulkan", WINDOWS_ARM];
+pub const NAMES: [&str; 5] = ["rust", "cpp", "vulkan", HYPO, WINDOWS_ARM];
 /// Not a translator: a whole `bt` with this target switched on, which `bt` hands the build to.
 pub const WINDOWS_ARM: &str = "windows-arm64";
+/// The same for Hyper-O. That copy can build for Windows on arm64 too, so one is enough for both.
+pub const HYPO: &str = "hypo";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/BackTape-Language/backtape/releases/download";
 
@@ -20,6 +22,20 @@ pub fn check_name(name: &str) -> Result<(), String> {
 /// Whether this `bt` can build for Windows on arm64 by itself.
 pub fn windows_arm_built_in() -> bool {
     cfg!(any(feature = "windows-arm64", all(windows, target_arch = "aarch64")))
+}
+
+/// Whether this `bt` has the feature inside, so that there is nothing to install.
+pub fn built_in(name: &str) -> bool {
+    match name {
+        WINDOWS_ARM => windows_arm_built_in(),
+        HYPO => cfg!(feature = "hypo"),
+        _ => false,
+    }
+}
+
+/// Hyper-O answers to both of its names.
+pub fn canonical(name: &str) -> &str {
+    if name == "hypero" { HYPO } else { name }
 }
 
 /// `~/.bt`, or `%USERPROFILE%\.bt`, or whatever `BT_HOME` says.
@@ -221,8 +237,8 @@ pub fn remove(name: &str) -> Result<String, String> {
 pub fn list() -> Result<String, String> {
     let mut out = String::new();
     for name in NAMES {
-        if name == WINDOWS_ARM && windows_arm_built_in() {
-            out.push_str(&format!("{name} built in\n"));
+        if built_in(name) {
+            out.push_str(&format!("{name:<13} built in\n"));
             continue;
         }
         match installed(name)? {
@@ -237,9 +253,10 @@ pub fn list() -> Result<String, String> {
 }
 
 pub fn cli(args: &[String]) -> Result<i32, String> {
-    let usage = "usage: bt feature add NAME | remove NAME | list | path NAME   (NAME is rust, cpp, vulkan or windows-arm64)";
-    match args {
-        [c, name] if c != "list" && name == WINDOWS_ARM && windows_arm_built_in() => println!("{name} is built into this bt"),
+    let usage = "usage: bt feature add NAME | remove NAME | list | path NAME   (NAME is rust, cpp, vulkan, hypo or windows-arm64)";
+    let args: Vec<&str> = args.iter().map(|a| canonical(a)).collect();
+    match args[..] {
+        [c, name] if c != "list" && built_in(name) => println!("{name} is built into this bt"),
         [c, name] if c == "add" => {
             add(name)?;
             println!("installed the {name} feature for bt {VERSION}");

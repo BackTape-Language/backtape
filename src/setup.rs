@@ -2,21 +2,21 @@
 //! command for one feature; this one asks once, skips what is there, and never waits for a key when
 //! nobody is at the keyboard.
 
-use crate::feature::{self, NAMES, WINDOWS_ARM};
+use crate::feature::{self, NAMES};
 use std::io::{BufRead, IsTerminal, Write};
 
 const USAGE: &str = "usage: bt setup toolchain [--default | --only NAME,NAME | --list | --carry-over]\n       bt setup tryout beta|nightly | list | remove beta|nightly";
 
 /// What a script has to say, since it cannot be asked.
 const NOT_A_TERMINAL: &str = "bt setup toolchain asks questions, and nobody is there to answer. Say what you want:
-  bt setup toolchain --default          install rust, cpp, vulkan and windows-arm64
+  bt setup toolchain --default          install rust, cpp, vulkan, hypo and windows-arm64
   bt setup toolchain --only rust,cpp    install the ones you name
   bt setup toolchain --carry-over       install what the bt you had before had
   bt setup toolchain --list             show what is installed and how big each download is";
 
 /// The features this `bt` can still be given: all but one it already has built in.
 fn offered() -> Vec<&'static str> {
-    NAMES.iter().copied().filter(|n| !(*n == WINDOWS_ARM && feature::windows_arm_built_in())).collect()
+    NAMES.iter().copied().filter(|n| !feature::built_in(n)).collect()
 }
 
 fn megabytes(name: &str) -> String {
@@ -45,7 +45,7 @@ fn list() -> Result<(), String> {
 fn install(names: &[&str]) -> Result<i32, String> {
     let (mut added, mut there, mut failed) = (0, 0, 0);
     for name in names {
-        if *name == WINDOWS_ARM && feature::windows_arm_built_in() {
+        if feature::built_in(name) {
             println!("{name}: built into this bt");
             there += 1;
         } else if feature::installed(name)?.is_some() {
@@ -138,7 +138,7 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
         [f] if f == "--default" => install(&offered()),
         [f] if f == "--list" => list().map(|()| 0),
         [f, names] if f == "--only" => {
-            let names: Vec<&str> = names.split(',').filter(|n| !n.is_empty()).collect();
+            let names: Vec<&str> = names.split(',').filter(|n| !n.is_empty()).map(feature::canonical).collect();
             if names.is_empty() {
                 return Err(USAGE.into());
             }

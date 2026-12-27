@@ -90,6 +90,12 @@ jobs:
       - name: With the windows-arm64 feature
         if: matrix.os == 'ubuntu-latest'
         run: cargo test --release --no-fail-fast --features windows-arm64 --test cli --test library
+      # In a folder of its own: the steps after this one use the normal bt in target/release.
+      - name: With the hypo feature
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest'
+        run: |
+          cargo test --release --features hypo --target-dir target/hypo --test hypo
+          BT=target/hypo/release/bt BT_HYPO=1 python3 tests/fuzz.py 60 30
       - name: Random programs, interpreter against compiled and translated
         shell: bash
         run: |

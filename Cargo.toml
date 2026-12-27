@@ -33,6 +33,9 @@ path = "features/vulkan/main.rs"
 # Building for Windows on arm64. Releases carry a `bt` with it on as `bt-feature-windows-arm64`,
 # which `bt feature add windows-arm64` installs; a bt that runs there always has it.
 windows-arm64 = []
+# The passes of `bt build --hypo`. Released as `bt-feature-hypo`, a second `bt` with it on, which
+# `bt feature add hypo` installs, so that the normal `bt` stays small.
+hypo = []
 
 [dependencies]
 

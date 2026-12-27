@@ -3,6 +3,7 @@
 
     python3 run.py                 table of best-of-3 time and peak memory
     python3 run.py --levels        only check that bt -O0..-O3 print the same as each other and as Rust
+    python3 run.py --hypo          a column more: built with bt --hypo all (needs a bt with that feature)
 BT=path/to/bt picks the compiler; set NAME=a,b to run only some programs.
 """
 import os, re, subprocess, sys, tempfile, time
@@ -11,6 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BT = os.environ.get("BT", os.path.join(HERE, "..", "..", "target", "release", "bt"))
 NAMES = os.environ.get("NAME", "fib,sieve,mandel,strings,collatz,words,lines").split(",")
 LEVELS = "--levels" in sys.argv
+HYPO = "--hypo" in sys.argv
 timer = ["/usr/bin/time", "-l"] if sys.platform == "darwin" else ["/usr/bin/time", "-v"]
 
 def make_big(path):
@@ -50,17 +52,18 @@ def run(cmd, cwd):
 work = tempfile.mkdtemp(prefix="bt-compare-")
 make_big(os.path.join(work, "big.txt"))
 levels = ["-O0", "-O1", "-O2", "-O3"] if LEVELS else ["-O3"]
-print(f"{'program':9}" + "".join(f"{c:>26}" for c in ["bt -O3", "rust -O", "C -O2", "python"]) + "  outputs")
+if HYPO: levels.append("--hypo all")
+print(f"{'program':9}" + "".join(f"{c:>26}" for c in ["bt -O3"] + ["bt --hypo all"] * HYPO + ["rust -O", "C -O2", "python"]) + "  outputs")
 bad = False
 for name in NAMES:
     src = lambda ext: os.path.join(HERE, f"{name}.{ext}")
     row, outs = [], {}
     for lv in levels:
-        exe = os.path.join(work, f"{name}{lv}")
-        sh([BT, "build", lv, src("bt"), "-o", exe], work)
+        exe = os.path.join(work, f"{name}{lv.replace(' ', '')}")
+        sh([BT, "build", *lv.split(), src("bt"), "-o", exe], work)
         t, m, o, cy = run([exe], work)
         outs[f"bt{lv}"] = o
-        if lv == "-O3": row.append((t, m, cy))
+        if lv in ("-O3", "--hypo all"): row.append((t, m, cy))
     for label, ext, build in [("rust", "rs", lambda e: ["rustc", "-O", "-o", e, src("rs")]), ("c", "c", lambda e: ["clang", "-O2", "-o", e, src("c")])]:
         if not os.path.exists(src(ext)): row.append(None); continue
         exe = os.path.join(work, f"{name}.{label}")

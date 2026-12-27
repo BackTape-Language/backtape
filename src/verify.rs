@@ -1,7 +1,7 @@
 //! `bt verify`: does this file match what the source builds? The marker only says how it was built.
 
 use crate::compile::Target;
-use crate::{btb, inspect, opt};
+use crate::{btb, hypo, inspect, opt};
 use std::path::Path;
 
 pub enum Verdict {
@@ -27,6 +27,14 @@ pub fn verify(file: &[u8], file_name: &str, given: Option<&str>) -> Verdict {
     };
     let Some(kind) = inspect::detect(file) else { return CannotVerify("not a program, library or .btb file".into()) };
     opt::set_level(marker.level);
+    let parts = hypo::recorded(file);
+    if parts != hypo::Parts::NONE && !cfg!(feature = "hypo") {
+        return CannotVerify(format!("built with Hyper-O {parts}. {}", hypo::NOT_INSTALLED));
+    }
+    match hypo::ready(parts) {
+        Ok(parts) => opt::set_hypo(parts),
+        Err(why) => return CannotVerify(why),
+    }
     let path = Path::new(&marker.name);
     let named = |why: String| CannotVerify(format!("the source does not build here: {why}"));
     let stem = file_name.split('.').next().unwrap_or(file_name);
@@ -37,7 +45,10 @@ pub fn verify(file: &[u8], file_name: &str, given: Option<&str>) -> Verdict {
     };
     let rebuilt: Result<Vec<Vec<u8>>, String> = match kind.kind {
         "btb" => crate::build_module(&source, path, Target::Vm)
-            .map(|m| vec![btb::encode(&m, marker.mirrored.then_some(source.as_str()), marker.level, &marker.name)]),
+            .map(|mut m| {
+                m.data.extend(hypo::record(parts));
+                vec![btb::encode(&m, marker.mirrored.then_some(source.as_str()), marker.level, &marker.name)]
+            }),
         "program" => crate::executable(&source, path, kind.target, marker.mirrored).map(|b| vec![b]),
         "python module" => crate::python_module(&source, path, kind.target, stem, marker.mirrored).map(|b| vec![b]),
         "library" => library(kind.target).map(|b| vec![b]),

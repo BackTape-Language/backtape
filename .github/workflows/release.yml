@@ -75,6 +75,16 @@ jobs:
           cp "$built/bt${{ runner.os == 'Windows' && '.exe' || '' }}" "target/bt-feature-windows-arm64${{ runner.os == 'Windows' && '.exe' || '' }}"
         env:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+      # Another second bt, with the passes of `bt build --hypo`, installed by `bt feature add hypo`. It has
+      # Windows on arm64 as well, so that one copy can do both.
+      - name: Build the hypo feature
+        shell: bash
+        run: |
+          cargo build --release --target ${{ matrix.target }} --features hypo,windows-arm64 --bin bt --target-dir target/hypo
+          built=target/hypo/${{ matrix.target }}/release
+          cp "$built/bt${{ runner.os == 'Windows' && '.exe' || '' }}" "target/bt-feature-hypo${{ runner.os == 'Windows' && '.exe' || '' }}"
+        env:
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
       - name: Package (Unix)
         if: runner.os != 'Windows'
         run: |
@@ -82,7 +92,9 @@ jobs:
           for f in rust cpp vulkan; do
             tar -czf bt-feature-$f-${NAME#bt-}.tar.gz -C target/${{ matrix.target }}/release bt-feature-$f
           done
-          tar -czf bt-feature-windows-arm64-${NAME#bt-}.tar.gz -C target bt-feature-windows-arm64
+          for f in hypo windows-arm64; do
+            tar -czf bt-feature-$f-${NAME#bt-}.tar.gz -C target bt-feature-$f
+          done
         env:
           NAME: ${{ matrix.name }}
       - name: Package (Windows)
@@ -94,6 +106,7 @@ jobs:
           foreach ($f in "rust", "cpp", "vulkan") {
             Compress-Archive -Path "target/${{ matrix.target }}/release/bt-feature-$f.exe" -DestinationPath "bt-feature-$f-$suffix.zip"
           }
+          Compress-Archive -Path target/bt-feature-hypo.exe -DestinationPath "bt-feature-hypo-$suffix.zip"
           if (Test-Path target/bt-feature-windows-arm64.exe) {
             Compress-Archive -Path target/bt-feature-windows-arm64.exe -DestinationPath "bt-feature-windows-arm64-$suffix.zip"
           }
