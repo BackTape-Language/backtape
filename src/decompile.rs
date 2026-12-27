@@ -228,6 +228,8 @@ fn statement(m: &Module, i: &Inst, prefix: &str) -> String {
     let more = |a: &[Op]| a.iter().map(|o| format!(", {}", operand(*o))).collect::<String>();
     let assign = |d: &Option<V>, call: String| d.map_or(call.clone(), |d| format!("v{d} = {call}"));
     match i {
+        #[cfg(feature = "hypo")]
+        Inst::Lanes(..) => unreachable!("only made right before machine code"),
         Inst::Mov(d, a) => format!("v{d} = {}", operand(*a)),
         Inst::Bin(k, d, a, b) => format!("v{d} = {}", binary(*k, *a, *b)),
         Inst::Un(k, d, a) => format!("v{d} = {}", unary(*k, *a)),

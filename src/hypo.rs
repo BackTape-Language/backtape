@@ -3,40 +3,45 @@
 
 use std::fmt;
 
-/// Bit 0 is part 1 (deeper optimiser), bit 1 part 2 (learn from a run), bit 2 part 3 (search).
+/// Bit 0 is part 1, bit 1 part 2, and so on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Parts(pub u8);
+
+/// Part 1 first.
+const NAMES: [&str; 8] = ["deep", "learn", "search", "simd", "threads", "memo", "ahead", "cpu"];
 
 impl Parts {
     pub const NONE: Parts = Parts(0);
     /// What this version has.
-    pub const READY: Parts = Parts(1);
+    pub const READY: Parts = Parts(Self::DEEP | Self::SIMD);
+    #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
+    pub const DEEP: u8 = 1;
+    #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
+    pub const SIMD: u8 = 1 << 3;
 }
 
 impl fmt::Display for Parts {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let names: Vec<&str> = [(1, "1"), (2, "2"), (4, "3")].iter().filter(|p| self.0 & p.0 != 0).map(|p| p.1).collect();
-        f.write_str(&names.join("+"))
+        let numbers: Vec<String> = (0..8).filter(|b| self.0 >> b & 1 != 0).map(|b| (b + 1).to_string()).collect();
+        f.write_str(&numbers.join("+"))
     }
 }
 
-pub const NEEDS_CHOICE: &str = "--hypo needs a choice: 1, 2, 3, several such as 1+2, or all";
+pub const NEEDS_CHOICE: &str = "--hypo needs a choice: all, or parts by number or name, such as 1 or 1+4: \
+1 deep, 2 learn, 3 search, 4 simd, 5 threads, 6 memo, 7 ahead, 8 cpu";
 
 pub const NOT_INSTALLED: &str = "Hyper-O is an optional feature: run `bt feature add hypo` to install it";
 
-/// `1`, `2+3`, `1&3` or `all`, in any order.
+/// `1`, `simd`, `2+3`, `1&3` or `all`, in any order.
 pub fn parse_any(text: &str) -> Result<Parts, String> {
     if text == "all" {
         return Ok(Parts::READY);
     }
     let mut bits = 0;
     for part in text.split(['+', '&']) {
-        bits |= match part.trim() {
-            "1" => 1,
-            "2" => 2,
-            "3" => 4,
-            _ => return Err(NEEDS_CHOICE.into()),
-        };
+        let part = part.trim();
+        let at = (0..8).find(|n| part == NAMES[*n] || part == (n + 1).to_string()).ok_or(NEEDS_CHOICE)?;
+        bits |= 1 << at;
     }
     Ok(Parts(bits))
 }
@@ -70,8 +75,8 @@ pub fn recorded(file: &[u8]) -> Parts {
 fn find(data: &[u8]) -> Parts {
     let after = data.windows(MARK.len()).rposition(|w| w == MARK).and_then(|at| data.get(at + MARK.len()));
     match after {
-        Some(&bits @ 1..=7) => Parts(bits),
-        _ => Parts::NONE,
+        Some(&bits) => Parts(bits),
+        None => Parts::NONE,
     }
 }
 
@@ -81,10 +86,10 @@ mod tests {
 
     #[test]
     fn parts_are_read_in_any_order() {
-        for (text, bits) in [("1", 1), ("2", 2), ("3", 4), ("1+2", 3), ("2+1", 3), ("1&3", 5), ("1 & 3", 5), ("3+2+1", 7), ("1+1", 1)] {
+        for (text, bits) in [("1", 1), ("2", 2), ("3", 4), ("1+2", 3), ("2+1", 3), ("1&3", 5), ("1 & 3", 5), ("3+2+1", 7), ("1+1", 1), ("simd", 8), ("deep+4", 9), ("cpu+threads", 144)] {
             assert_eq!(parse_any(text).unwrap().0, bits, "{text}");
         }
-        for text in ["", "0", "4", "12", "1+", "+", "ALL?", "a.bt"] {
+        for text in ["", "0", "9", "12", "1+", "+", "ALL?", "a.bt"] {
             assert!(parse_any(text).is_err(), "{text}");
         }
     }
@@ -92,17 +97,16 @@ mod tests {
     #[test]
     fn all_means_what_this_version_has() {
         assert_eq!(parse_any("all").and_then(ready).unwrap(), Parts::READY);
-        assert_eq!(ready(Parts(2)).unwrap_err(), "this version of Hyper-O does not have part 2 yet; it has 1");
-        assert_eq!(ready(Parts(7)).unwrap_err(), "this version of Hyper-O does not have parts 2+3 yet; it has 1");
+        assert_eq!(ready(Parts(2)).unwrap_err(), "this version of Hyper-O does not have part 2 yet; it has 1+4");
+        assert_eq!(ready(Parts(7)).unwrap_err(), "this version of Hyper-O does not have parts 2+3 yet; it has 1+4");
     }
 
     #[test]
-    fn a_record_is_found_again_and_damage_is_not_a_choice() {
+    fn a_record_is_found_again() {
         let mut file = b"code".to_vec();
         file.extend(record(Parts(1)));
         assert_eq!(recorded(&file), Parts(1));
-        *file.last_mut().unwrap() = 0xFF;
-        assert_eq!(recorded(&file), Parts::NONE);
+        assert_eq!(recorded(b"code"), Parts::NONE);
         assert_eq!(record(Parts::NONE), b"");
     }
 }

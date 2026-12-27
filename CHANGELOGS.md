@@ -17,11 +17,17 @@ The newest section is the notes of the next release.
 - **Messages that say what to write instead**, for habits from other languages: `let`, `const`, `def`, `elif`, `n++`,
   `null`, `True`, `'text'`, `xs.length`, `if x:`. A mistyped variable or command gets "did you mean".
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
-- **Hyper-O, first step: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs,
-  as an optional feature. `PARTS` is `1` (a deeper optimiser), `2` (learn from a run), `3` (search), several such
-  as `1+2`, or `all`; `hypero` is accepted for `hypo`. This step is the way in: choosing parts, the download, and
-  `bt inspect` and `bt verify` for what was built. Only part 1 can be chosen so far. Its first pass moves range
-  checks and list lookups out of loops: 17 to 18% fewer cycles for adding up or copying a list on an M5. A `.btb` built this way still runs on a `bt` without the feature.
+- **Hyper-O: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs, as an optional
+  feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+4`, or `all`; `hypero` is accepted for `hypo`.
+  This version has part 1, `deep`, and part 4, `simd`. `bt inspect` and `bt verify` know what was built. A `.btb`
+  built this way still runs on a `bt` without the feature.
+- **Hyper-O part 1, `deep`,** moves range checks and list lookups out of loops: 17 to 18% fewer cycles for adding up or
+  copying a list on an M5.
+- **Hyper-O part 4, `simd`.** Loops that calculate each element of a list by itself, such as
+  `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
+  lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
+  that overflows still stops the program at the same trip. WebAssembly and `.btb` files keep their normal loops.
+  `bt decompile` cannot translate these loops back from a program built with `--strip`, and says where.
 - **Hyper-O fills lists in batches.** `for i in a..b { xs.push(v) }`, where `v` only computes with numbers and
   elements of lists, asks once for each batch how many more fit instead of on every trip. Filling a list of `bool`
   takes a seventh of the cycles of `-O3`, one of `int` half, and `sieve` as a whole 31% fewer (Apple M5).

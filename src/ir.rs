@@ -181,6 +181,36 @@ pub enum Inst {
     Protect(V, Op, Op, Op, Op),
     /// Goes back to the `Protect` that filled `area`. Does not return.
     Escape(Op),
+    /// Does whole batches of trips of a loop, two numbers at a time, and gives how many trips it did. Only
+    /// Hyper-O makes it, right before machine code is written.
+    #[cfg(feature = "hypo")]
+    Lanes(V, Box<Lanes>),
+}
+
+/// What `Inst::Lanes` does. An operation is named by its place in `ops`.
+#[cfg(feature = "hypo")]
+#[derive(Clone, Debug)]
+pub struct Lanes {
+    /// The trips that are left, then the pointers, then the values that stay the same.
+    pub args: Vec<Op>,
+    pub pointers: usize,
+    pub ops: Vec<LaneOp>,
+}
+
+#[cfg(feature = "hypo")]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LaneOp {
+    /// The next numbers at a pointer.
+    Load(usize),
+    /// A value that stays the same.
+    Same(usize),
+    Bin(BinK, usize, usize),
+    Shift(BinK, usize, u8),
+    Sqrt(usize),
+    /// Ends the work before this batch if the operation gave a negative number.
+    Check(usize),
+    /// Pointer, operation.
+    Store(usize, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -243,6 +273,8 @@ impl Inst {
             | Data(d, _) | Bss(d, _) | Clone(d, ..) | Protect(d, ..) => Some(*d),
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d,
             Store(..) | Escape(..) => None,
+            #[cfg(feature = "hypo")]
+            Lanes(d, _) => Some(*d),
         }
     }
 
@@ -253,6 +285,8 @@ impl Inst {
             | Data(d, _) | Bss(d, _) | Clone(d, ..) | Protect(d, ..) => *d = v,
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d = Some(v),
             Store(..) | Escape(..) => {}
+            #[cfg(feature = "hypo")]
+            Lanes(d, _) => *d = v,
         }
     }
 
@@ -276,8 +310,18 @@ impl Inst {
                 f(d);
             }
             Escape(a) => f(a),
+            #[cfg(feature = "hypo")]
+            Lanes(_, l) => l.args.iter_mut().for_each(f),
             FuncAddr(..) | Data(..) | Bss(..) => {}
         }
+    }
+
+    /// Changes the vector registers that a called function may change.
+    pub fn is_lanes(&self) -> bool {
+        #[cfg(feature = "hypo")]
+        return matches!(self, Inst::Lanes(..));
+        #[cfg(not(feature = "hypo"))]
+        false
     }
 
     pub fn is_call(&self) -> bool {

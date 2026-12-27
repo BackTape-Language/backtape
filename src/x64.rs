@@ -44,6 +44,7 @@ const SYSV: Abi = Abi {
         callee: &[RBX, 12, 13, 14, 15],
         fp_caller: &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
         fp_callee: &[],
+        lanes_change_ints: true,
     },
     shadow: 0,
 };
@@ -56,9 +57,16 @@ const WIN: Abi = Abi {
         callee: &[RBX, RSI, RDI, 12, 13, 14, 15],
         fp_caller: &[2, 3, 4, 5],
         fp_callee: &[],
+        lanes_change_ints: true,
     },
     shadow: 32,
 };
+
+/// The vector registers that a call may change.
+#[cfg(feature = "hypo")]
+fn vectors(abi: &Abi) -> &'static [u8] {
+    if abi.shadow == 0 { &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] } else { &[0, 1, 2, 3, 4, 5] }
+}
 
 /// Thread block fields describing the stack: where it starts, where it ends, and where it was
 /// allocated from.
@@ -578,8 +586,105 @@ impl Asm {
         self.rel32(sym);
     }
 
+    /// rax counts the trips done and rcx those left. All arguments are pushed first, because some may be
+    /// in the registers that are used here.
+    #[cfg(feature = "hypo")]
+    fn lanes(&mut self, f: &Frame, d: V, l: &Lanes) {
+        use crate::hypo_simd::{Step, plan};
+        const POINTERS: [u8; 4] = [RDX, R8, R9, R10];
+        let plan = plan(&l.ops, vectors(self.abi)).expect("planned before");
+        for a in &l.args {
+            self.push_op(f, *a);
+        }
+        for arg in (0..l.args.len() - 1 - l.pointers).rev() {
+            self.pop(RDX);
+            for &(x, _) in plan.same.iter().filter(|s| s.1 == arg) {
+                self.movq_to(x, RDX);
+                self.packed(0x6C, x, x); // punpcklqdq
+            }
+        }
+        for p in (0..l.pointers).rev() {
+            self.pop(POINTERS[p]);
+        }
+        self.pop(RCX);
+        self.imm(RAX, 0);
+        let mut out = Vec::new();
+        self.rr(true, &[0x83], 7, RCX); // cmp rcx, trips
+        self.byte(plan.trips as u8);
+        self.bytes(&[0x0F, 0x80 | L]);
+        out.push(self.text.len());
+        self.word(0);
+        let top = self.text.len();
+        for step in &plan.steps {
+            match *step {
+                Step::Load { d, pointer, offset } => {
+                    self.byte(0x66);
+                    self.rm(false, &[0x0F, 0x10], d, POINTERS[pointer], offset as i32); // movupd
+                }
+                Step::Store { s, pointer, offset } => {
+                    self.byte(0x66);
+                    self.rm(false, &[0x0F, 0x11], s, POINTERS[pointer], offset as i32);
+                }
+                Step::Bin { k, d, a, b } => {
+                    self.movaps(d, a);
+                    let op = match k {
+                        BinK::Add => 0xD4,
+                        BinK::Sub => 0xFB,
+                        BinK::And => 0xDB,
+                        BinK::Or => 0xEB,
+                        BinK::Xor => 0xEF,
+                        BinK::FAdd => 0x58,
+                        BinK::FSub => 0x5C,
+                        BinK::FMul => 0x59,
+                        BinK::FDiv => 0x5E,
+                        _ => unreachable!("not a lane operation"),
+                    };
+                    self.packed(op, d, b);
+                }
+                Step::Shift { k, d, a, by } => {
+                    self.movaps(d, a);
+                    self.packed(0x73, if k == BinK::Shl { 6 } else { 2 }, d);
+                    self.byte(by);
+                }
+                Step::Sqrt { d, a } => self.packed(0x51, d, a),
+                Step::Check { a } => {
+                    self.packed(0x50, R11, a); // movmskpd: the two signs
+                    self.rr(false, &[0x85], R11, R11);
+                    self.bytes(&[0x0F, 0x80 | NE]);
+                    out.push(self.text.len());
+                    self.word(0);
+                }
+            }
+        }
+        for &p in &POINTERS[..l.pointers] {
+            self.rr(true, &[0x83], 0, p);
+            self.byte(plan.trips as u8 * 8);
+        }
+        self.rr(true, &[0x83], 0, RAX);
+        self.byte(plan.trips as u8);
+        self.rr(true, &[0x83], 5, RCX);
+        self.byte(plan.trips as u8);
+        self.rr(true, &[0x83], 7, RCX);
+        self.byte(plan.trips as u8);
+        self.bytes(&[0x0F, 0x80 | L ^ 1]);
+        self.word((top as i64 - self.text.len() as i64 - 4) as i32);
+        for at in out {
+            self.land(at);
+        }
+        self.done(f, d, RAX);
+    }
+
+    /// An instruction on two packed numbers.
+    #[cfg(feature = "hypo")]
+    fn packed(&mut self, op: u8, d: u8, s: u8) {
+        self.byte(0x66);
+        self.rr(false, &[0x0F, op], d, s);
+    }
+
     fn inst(&mut self, f: &Frame, i: &Inst) {
         match i {
+            #[cfg(feature = "hypo")]
+            Inst::Lanes(d, l) => self.lanes(f, *d, l),
             Inst::Mov(d, s) => {
                 if let Loc::Fp(home) = f.alloc.loc[*d as usize] {
                     let x = self.fget(f, *s, home);
@@ -1113,6 +1218,10 @@ pub fn generate(module: &Module, target: Target) -> Code {
             asm.guard(overflow);
         }
         let mut f = f.clone();
+        #[cfg(feature = "hypo")]
+        if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
+            crate::hypo_simd::run(&mut f, vectors(asm.abi));
+        }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();
         asm.function(&mut f);

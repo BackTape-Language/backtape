@@ -211,22 +211,65 @@ def list_loops(seed):
         out.append("print! xs, ys, bs, s, k")
     return "\n".join(out) + "\n"
 
-def fuzz_lists(first, count):
+def lane_loops(seed):
+    """Loops that calculate each element by itself: around the size of a batch, with overflows and odd decimals anywhere."""
+    r = random.Random(seed)
+    big = 9223372036854775807
+    out = []
+    n = r.choice([0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 33, 40])
+    whole = [0, 1, -1, 5, 1000, -77, big, -big, big - 1, big // 2]
+    odd = r.random() < 0.5
+    for name in ("xs", "ys", "zs"):
+        size = max(0, n + r.choice([0] * 12 + [1, 5, -1]))
+        out.append(f"{name}: [int] := [{', '.join(str(r.choice(whole) if odd and r.random() < 0.1 else r.randrange(-99, 99)) for _ in range(size))}]")
+    out += ["inf := 1.0 / 0.0", "nan := inf - inf"]
+    for name in ("fs", "gs"):
+        size = max(0, n + r.choice([0] * 12 + [1, -1]))
+        out.append(f"{name}: [float] := [{', '.join(r.choice(['inf', 'nan', '-inf', '-0.0', '1.0e308', '1.0e-310']) if r.random() < 0.1 else str(r.randrange(-99, 99) / 8) for _ in range(size))}]")
+    out += [f"a := {r.choice(whole if odd else [3, -8, 0])}", f"b := {r.randrange(-50, 50)}", "h := 0.1", "k := 3.5"]
+    def ints(names, depth=0):
+        if depth > 2 or r.random() < 0.35:
+            return r.choice([f"{x}[i]" for x in names] * 2 + ["a", "b", "7", "-3"])
+        x, y = ints(names, depth + 1), ints(names, depth + 1)
+        return r.choice([f"({x} + {y})", f"({x} - {y})", f"({x} & {y})", f"({x} | {y})", f"({x} ^ {y})", f"({x} << {r.randrange(1, 9)})", f"ushr({x}, {r.randrange(1, 60)})", f"(~{x})", f"({x} * 2)"])
+    def decimals(names, depth=0):
+        if depth > 2 or r.random() < 0.3:
+            return r.choice([f"{x}[i]" for x in names] * 2 + ["h", "k", "2.0"])
+        x, y = decimals(names, depth + 1), decimals(names, depth + 1)
+        return r.choice([f"({x} + {y})", f"({x} - {y})", f"({x} * {y})", f"({x} / {y})", f"sqrt({x})", f"abs({x})", f"(-{x})"])
+    # In a function a list may have two names, and the compiler cannot know.
+    out.append("fn work(xs: [int], ys: [int], zs: [int], fs: [float], gs: [float], a: int, b: int, h: float, k: float, from: int, to: int) {")
+    for _ in range(r.randrange(1, 4)):
+        out.append(f"for i in from..{r.choice(['to', 'to', 'len(xs)', 'len(fs)'])} {{")
+        for _ in range(r.randrange(1, 4)):
+            if r.random() < 0.6:
+                out.append(f"{r.choice(['xs', 'ys', 'zs'])}[i] = {ints(['xs', 'ys', 'zs'])}")
+            else:
+                out.append(f"{r.choice(['fs', 'gs'])}[i] = {decimals(['fs', 'gs'])}")
+        out.append("}")
+    out.append("}")
+    show = "print! xs, ys, zs, each f in fs -> if f == f { bits(f) } else { 1 }, each f in gs -> if f == f { bits(f) } else { 1 }"
+    for _ in range(r.randrange(1, 4)):
+        lists = ", ".join([r.choice(["xs", "ys", "zs"]) if r.random() < 0.3 else x for x in ("xs", "ys", "zs")] + [r.choice(["fs", "gs"]) if r.random() < 0.3 else x for x in ("fs", "gs")])
+        out += [f"work({lists}, a, b, h, k, {r.choice(['0', '0', '0', '1', '3'])}, {r.choice([str(n)] * 6 + ['5', str(n + 1), 'len(ys)'])})", show]
+    return ("// bt: wrapping\n" if r.random() < 0.3 else "") + "\n".join(out) + "\n"
+
+def fuzz_lists(first, count, make=list_loops, target=None):
     """-O0 against Hyper-O: output, message and exit code."""
     from concurrent.futures import ThreadPoolExecutor
     def one(seed):
         with tempfile.TemporaryDirectory() as d:
             src, said = os.path.join(d, "p.bt"), []
-            open(src, "w").write(list_loops(seed))
+            open(src, "w").write(make(seed))
             for flags in (["-O0"], ["--hypo", "all"]):
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
-                built = run([BT, "build", *flags, src, "-o", exe], d)
+                built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d)
                 said.append(run([exe], d) if built[0] == 0 else ("build", built[2]))
             return seed, said[0] == said[1] and said[0][0] != "build", said[0][0]
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(one, range(first, first + count)))
     bad = [r[0] for r in results if not r[1]]
-    print(f"{count} programs of list loops, {sum(r[2] != 0 for r in results)} of them stop, {len(bad)} failing" + (f": seeds {bad[:10]}" if bad else ""))
+    print(f"{count} programs of {make.__name__}, {sum(r[2] != 0 for r in results)} of them stop, {len(bad)} failing" + (f": seeds {bad[:10]}" if bad else ""))
     return len(bad)
 
 def run(cmd, cwd):
@@ -245,6 +288,9 @@ def main():
             print("skipped: programs for Intel Macs, which need Rosetta")
     targets += ["wasm"] if NODE else []
     failures = fuzz_lists(first, count * 10) if HYPO else 0
+    for t in (targets if HYPO else []):
+        if t != "wasm":
+            failures += fuzz_lists(first, count * 5, lane_loops, t)
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
             src = os.path.join(d, "p.bt")

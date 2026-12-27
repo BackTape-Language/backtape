@@ -282,6 +282,8 @@ impl Writer<'_> {
 
     fn instruction(&mut self, out: &mut Vec<u8>, i: &Inst) {
         match i {
+            #[cfg(feature = "hypo")]
+            Inst::Lanes(..) => unreachable!("only made right before machine code"),
             Inst::Mov(d, a) => {
                 self.get(out, *a);
                 Self::set(out, *d);

@@ -30,7 +30,7 @@ fn fails(dir: &Path, args: &[&str]) -> String {
 fn a_missing_choice_or_file_is_explained() {
     let dir = scratch("explained");
     let cases: [(&[&str], &str); 6] = [
-        (&["build", "--hypo"], "--hypo needs a choice: 1, 2, 3, several such as 1+2, or all"),
+        (&["build", "--hypo"], "--hypo needs a choice: all, or parts by number or name, such as 1 or 1+4: 1 deep, 2 learn, 3 search, 4 simd"),
         (&["build", "--hypo", "p.bt"], "--hypo needs a choice"),
         (&["build", "--hypo", "1"], "put quotes around \"1&2\", or write 1+2"),
         (&["build", "--hypo", "1", "-O2", "p.bt"], "--hypo starts from -O3 and cannot be combined with -O2"),
@@ -249,7 +249,35 @@ mod with_the_feature {
     fn a_part_that_is_not_there_yet_is_refused() {
         let dir = scratch("later");
         let said = fails(&dir, &["build", "--hypo", "1+3", "p.bt", "-o", "p"]);
-        assert!(said.contains("does not have part 3 yet; it has 1"), "{said}");
+        assert!(said.contains("does not have part 3 yet; it has 1+4"), "{said}");
+    }
+
+    /// Whatever the place in a batch: the trips before an overflow are done, that trip stops.
+    #[test]
+    fn an_overflow_stops_at_its_own_trip() {
+        let dir = scratch("overflow-place");
+        for (k, op) in [("+", "9223372036854775807"), ("-", "(-9223372036854775807)")] {
+            let source = format!(
+                "fn go(xs: [int], ys: [int], k: int) {{ for i in 0..len(xs) {{ ys[i] = xs[i] {k} k }} }}\n\
+                 at := int(read!(\"at\"))\nxs := each i in 0..21 -> if i == at {{ {op} }} else {{ i }}\nys := [0; 21]\n\
+                 go(xs, ys, 0)\nprint! ys[20], ys[at] == xs[at]\ngo(xs, ys, 7)\nprint! ys\n"
+            );
+            std::fs::write(dir.join("o.bt"), source).unwrap();
+            for (flag, exe) in [("-O0", "a.exe"), ("simd", "b.exe")] {
+                let args: &[&str] = if flag == "-O0" { &["build", "-O0", "o.bt", "-o", exe] } else { &["build", "--hypo", flag, "o.bt", "-o", exe] };
+                assert!(bt(&dir, args).status.success());
+            }
+            for at in 0..21 {
+                std::fs::write(dir.join("at"), at.to_string()).unwrap();
+                let run = |exe: &str| {
+                    let o = Command::new(dir.join(exe)).current_dir(&dir).output().unwrap();
+                    (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+                };
+                let (want, got) = (run("a.exe"), run("b.exe"));
+                assert!(want.0 != Some(0) && want.2.contains("o.bt:1"), "{want:?}");
+                assert_eq!(got, want, "{k} at {at}");
+            }
+        }
     }
 }
 
