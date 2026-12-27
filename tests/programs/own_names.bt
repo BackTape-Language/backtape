@@ -1,0 +1,6 @@
+// Programs written before these were built in keep their own.
+fn reverse(n: int) -> int { -n }
+fn replace(a: int, b: int) -> int { a * 10 + b }
+fn starts_with(xs: [int], x: int) -> bool { xs[0] == x }
+fn exists!(n: int) -> bool { n > 0 }
+print! reverse(4), replace(1, 2), starts_with([7], 7), exists!(3)

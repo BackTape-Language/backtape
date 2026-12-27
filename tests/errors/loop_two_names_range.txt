@@ -1,0 +1,4 @@
+loop_two_names_range.bt:1:1: error: a loop over a range has one name
+  for i, n in 5..9 { print! n }
+  ^^^
+  help: two names are for lists and text (position, value) and maps (key, value)

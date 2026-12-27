@@ -1,0 +1,1 @@
+for i, n in 5..9 { print! n }

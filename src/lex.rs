@@ -85,6 +85,9 @@ pub fn lex(src: &str, line: u32, col: u32) -> Result<Vec<Token>, Error> {
                     }
                     push(Tok::Punct(p));
                 }
+                None if c == '\'' => {
+                    return Err(Error::new(line, col, "text goes between double quotes".into()).help("write \"tape\", not 'tape'"));
+                }
                 None => {
                     let hint = if c == '!' { ": write 'not x' to negate ('!' only ends effect names)" } else { "" };
                     let shown = if c.is_control() { format!("{c:?}") } else { format!("'{c}'") };

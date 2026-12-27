@@ -927,10 +927,14 @@ impl<'a> Lowerer<'a> {
                 cx.loops.pop();
                 cx.end(Term::Jmp(head), done);
             }
-            Stmt::For { var, iter, body, .. } => {
+            Stmt::For { place, var, iter, body } => {
                 let x = cx.reg();
                 cx.scopes.push(Vec::new());
                 let (head, inner, step, done) = (cx.block(), cx.block(), cx.block(), cx.block());
+                // With two names over a map: its keys, walked beside its values.
+                let mut keys = None;
+                // With two names over text: where the next character starts.
+                let mut next = None;
                 let (i, end, list, ty) = match iter {
                     Iter::Range(a, b) => {
                         let a = self.expr(cx, a)?;
@@ -943,12 +947,39 @@ impl<'a> Lowerer<'a> {
                             Ty::List(t) => (**t).clone(),
                             _ => Ty::Int,
                         };
-                        let l = self.expr(cx, l)?;
+                        let (l, ty) = match (&l.kind, place) {
+                            (ExprKind::Call(name, args), Some(_)) if name == "__keys" && matches!(args[0].ty, Ty::Map(..)) => {
+                                let Ty::Map(_, value) = &args[0].ty else { unreachable!() };
+                                let map = self.expr(cx, &args[0])?;
+                                let map = Op::V(cx.copy(map));
+                                let k = self.call(cx, "__map_keys", vec![map], true)?;
+                                keys = Some(Op::V(cx.copy(k)));
+                                let f = if **value == Ty::Bool { "__map_bvalues" } else { "__map_values" };
+                                (self.call(cx, f, vec![map], true)?, (**value).clone())
+                            }
+                            (kind, _) => {
+                                if place.is_some() && matches!(kind, ExprKind::Call(name, _) if name == "__chars") {
+                                    next = Some(cx.copy(Op::C(0)));
+                                }
+                                (self.expr(cx, l)?, ty)
+                            }
+                        };
                         let l = Op::V(cx.copy(l));
                         (cx.copy(Op::C(0)), None, Some(l), ty)
                     }
                 };
                 let bytes = ty == Ty::Bool;
+                let at = cx.reg();
+                if let Some(place) = place {
+                    let ty = match (&keys, iter) {
+                        (Some(_), Iter::List(l)) => match &l.ty {
+                            Ty::List(t) => (**t).clone(),
+                            _ => Ty::Int,
+                        },
+                        _ => Ty::Int,
+                    };
+                    cx.declare(place, at, ty);
+                }
                 cx.declare(var, x, ty);
                 cx.end(Term::Jmp(head), head);
                 // A list may grow while we walk it, so its length is read every time.
@@ -966,6 +997,20 @@ impl<'a> Lowerer<'a> {
                         cx.emit(Inst::Load(x, at, 0, if bytes { 1 } else { 8 }));
                     }
                     None => cx.emit(Inst::Mov(x, Op::V(i))),
+                }
+                match (keys, next) {
+                    _ if place.is_none() => {}
+                    (Some(keys), _) => {
+                        let data = cx.load(keys, 24, 8);
+                        let from = self.element(cx, data, Op::V(i), false);
+                        cx.emit(Inst::Load(at, from, 0, 8));
+                    }
+                    (None, Some(next)) => {
+                        cx.emit(Inst::Mov(at, Op::V(next)));
+                        let len = cx.load(Op::V(x), 8, 8);
+                        cx.emit(Inst::Bin(BinK::Add, next, Op::V(next), len));
+                    }
+                    (None, None) => cx.emit(Inst::Mov(at, Op::V(i))),
                 }
                 cx.loops.push((step, done, cx.level));
                 self.body_value(cx, body)?;
@@ -1484,6 +1529,38 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// `[value; n]`: the value is worked out for every place, unless once is the same.
+    fn filled(&mut self, cx: &mut Cx, e: &Expr, value: &Expr, n: &Expr) -> R<Op> {
+        let bytes = value.ty == Ty::Bool;
+        let place = self.place(cx, e.line);
+        let n = self.expr(cx, n)?;
+        let n = Op::V(cx.copy(n));
+        self.call(cx, "__check_fill", vec![n, place], false)?;
+        let once = match &value.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) => true,
+            ExprKind::Str(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),
+            ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+            _ => false,
+        };
+        if once {
+            let v = self.expr(cx, value)?;
+            return self.call(cx, if bytes { "__list_bfilled" } else { "__list_filled" }, vec![n, v], true);
+        }
+        let (new, push) = if bytes { ("__list_bnew", "__list_bpush") } else { ("__list_new", "__list_push") };
+        let list = self.call(cx, new, vec![n], true)?;
+        let list = Op::V(cx.copy(list));
+        let i = cx.copy(Op::C(0));
+        let (head, inner, done) = (cx.block(), cx.block(), cx.block());
+        cx.end(Term::Jmp(head), head);
+        let more = cx.bin(BinK::Lt, Op::V(i), n);
+        cx.end(Term::Br(more, inner, done), inner);
+        let v = self.expr(cx, value)?;
+        self.call(cx, push, vec![list, v], false)?;
+        cx.emit(Inst::Bin(BinK::Add, i, Op::V(i), Op::C(1)));
+        cx.end(Term::Jmp(head), done);
+        Ok(list)
+    }
+
     fn invoke(&mut self, cx: &mut Cx, e: &Expr, name: &str, args: &[Expr]) -> R<Op> {
         if self.sources.contains_key(name) && (!cx.runtime || name.starts_with("__")) {
             let mut vals = Vec::new();
@@ -1521,6 +1598,30 @@ impl<'a> Lowerer<'a> {
         if matches!(name, "print!" | "show!") {
             return self.print(cx, name == "print!", args);
         }
+        if name == "input!" && !args.is_empty() {
+            self.print(cx, false, args)?;
+            return self.call(cx, "__input", vec![], true);
+        }
+        if name == "__text_arm" {
+            // The number of the first arm with this text, or -1.
+            let text = self.expr(cx, &args[0])?;
+            let text = Op::V(cx.copy(text));
+            let d = cx.copy(Op::C(-1));
+            let done = cx.block();
+            for (i, arm) in args[1..].iter().enumerate() {
+                let arm = self.expr(cx, arm)?;
+                let same = self.call(cx, "__str_eq", vec![text, arm], true)?;
+                let (hit, miss) = (cx.block(), cx.block());
+                cx.end(Term::Br(same, hit, miss), hit);
+                cx.emit(Inst::Mov(d, Op::C(i as i64)));
+                cx.end(Term::Jmp(done), miss);
+            }
+            cx.end(Term::Jmp(done), done);
+            return Ok(Op::V(d));
+        }
+        if name == "__filled" {
+            return self.filled(cx, e, &args[0], &args[1]);
+        }
         if name == "__funcptr" {
             let ExprKind::Str(parts) = &args[0].kind else { return internal(e.line, "internal: __funcptr".into()) };
             let [StrPart::Lit(f)] = &parts[..] else { return internal(e.line, "internal: __funcptr".into()) };
@@ -1556,6 +1657,13 @@ impl<'a> Lowerer<'a> {
         let simple = |f: &str| -> Option<(&'static str, bool)> {
             Some(match f {
                 "input!" => ("__input", true),
+                "exists!" => ("__exists", true),
+                "replace" => ("__replace", true),
+                "starts_with" => ("__starts", true),
+                "ends_with" => ("__ends", true),
+                "reverse" if ty == Ty::Str => ("__str_reverse", true),
+                "reverse" if elem == Ty::Bool => ("__list_breverse", true),
+                "reverse" => ("__list_reverse", true),
                 "eof!" => ("__eof", true),
                 "args!" => ("__args", true),
                 "exit!" => ("__rt_exit", false),
@@ -1701,7 +1809,10 @@ impl<'a> Lowerer<'a> {
                 };
                 self.call(cx, f, a, true)?
             }
-            "slice" => {
+            "slice" | "__slice" => {
+                if a.len() == 2 {
+                    a.push(cx.load(a[0], 8, 8));
+                }
                 let f = if ty == Ty::Str {
                     "__str_slice"
                 } else if elem == Ty::Bool {
@@ -1816,7 +1927,7 @@ impl<'a> Lowerer<'a> {
 
     /// A closure is `[depth, code, copier, captured values...]`. Its body becomes a function whose
     /// first value is the closure itself.
-    fn lambda(&mut self, cx: &mut Cx, e: &Expr, params: &[(String, TyExpr)], body: &[Stmt], captures: &[(String, Ty)]) -> R<Op> {
+    fn lambda(&mut self, cx: &mut Cx, e: &Expr, params: &[(String, Option<TyExpr>)], body: &[Stmt], captures: &[(String, Ty)]) -> R<Op> {
         let Ty::Fn(types, ret) = &e.ty else { return internal(e.line, "internal: closure without type".into()) };
         let name = format!("lambda${}", self.module.funcs.len());
         let id = self.add_func(&name);

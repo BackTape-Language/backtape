@@ -121,7 +121,7 @@ pub fn functions(out: &mut String, m: &Module, prefix: &str) {
                 "write" | "read" => "(a: int, b: int, c: int) -> int",
                 "open" => "(a: int, b: int) -> int",
                 "close" | "exit" | "sleep" | "join" => "(a: int)",
-                "alloc" | "isatty" => "(a: int) -> int",
+                "alloc" | "isatty" | "exists" => "(a: int) -> int",
                 _ => "() -> int",
             };
             let mut signature = signature.to_string();

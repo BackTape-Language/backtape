@@ -1,0 +1,3 @@
+slice_type.bt:1:14: error: expected int, found str
+  print! "abc"["a"..]
+               ^

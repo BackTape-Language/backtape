@@ -801,6 +801,11 @@ fn allowed(target: Target) -> Result<(), String> {
     Ok(())
 }
 
+const COMMANDS: [&str; 24] = [
+    "run", "tryout", "build", "check", "decompile", "same", "verify", "inspect", "ezwrap", "fmt", "test", "lsp", "feature", "setup", "new",
+    "completions", "clean", "add", "remove", "update", "translate", "shader", "help", "version",
+];
+
 fn cli(args: Vec<String>) -> Result<i32, String> {
     let Some(command) = args.first() else {
         print!("{HELP}");
@@ -1001,7 +1006,10 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
             Ok(0)
         }
         file if Path::new(file).is_file() => run(file, rest, false),
-        _ => Err(format!("unknown command '{command}'\n{HELP}")),
+        _ => {
+            let near = check::closest(command, COMMANDS).map_or(String::new(), |n| format!("did you mean '{n}'? "));
+            Err(format!("unknown command or file '{command}'\n{near}'bt help' lists the commands"))
+        }
     }
 }
 

@@ -6,6 +6,17 @@ The newest section is the notes of the next release.
 
 ### Added
 
+- **Easier to write.** Forms that people try first now work:
+  - `for i, x in xs` gives the position and the value, for lists and text; `for key, value in map` the key and the value.
+  - `match` works on text: `match cmd { "add", "+" => ...  else => ... }`.
+  - `xs[1..3]`, `xs[1..]` and `xs[..3]` copy a part of a list or a text.
+  - `[0; 5]` is a list of five zeros. The value is worked out for each place, so `[[0; 9]; 9]` has nine separate rows.
+  - Closures may leave out types that are already known: `sort(xs, fn(a, b) { a > b })`.
+  - New functions: `reverse`, `replace`, `starts_with`, `ends_with` and `exists!`. `input! "Name? "` asks first. A
+    program that has its own function with one of these names keeps using it.
+- **Messages that say what to write instead**, for habits from other languages: `let`, `const`, `def`, `elif`, `n++`,
+  `null`, `True`, `'text'`, `xs.length`, `if x:`. A mistyped variable or command gets "did you mean".
+- **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Hyper-O, first step: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs,
   as an optional feature. `PARTS` is `1` (a deeper optimiser), `2` (learn from a run), `3` (search), several such
   as `1+2`, or `all`; `hypero` is accepted for `hypo`. This step is the way in: choosing parts, the download, and

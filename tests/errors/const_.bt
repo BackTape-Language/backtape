@@ -1,0 +1,2 @@
+const W = 20
+print! W

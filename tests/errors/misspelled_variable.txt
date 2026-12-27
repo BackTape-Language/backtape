@@ -1,0 +1,9 @@
+misspelled_variable.bt:2:8: error: 'cuont' does not exist
+  print! cuont
+         ^^^^^
+  help: did you mean 'count'?
+misspelled_variable.bt:3:1: error: 'cuont' does not exist; use ':=' to create it
+  cuont += 1
+  ^^^^^
+  help: did you mean 'count'?
+2 mistakes

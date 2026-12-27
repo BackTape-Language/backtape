@@ -1,0 +1,8 @@
+short_fn_alone.bt:1:6: error: nothing here says what 'a' is
+  f := fn(a) { a }
+       ^^
+  help: write its type, as in a: int
+short_fn_alone.bt:2:8: error: unknown function 'f'
+  print! f(1)
+         ^
+2 mistakes

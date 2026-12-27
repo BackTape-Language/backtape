@@ -1,0 +1,3 @@
+short_fn_result.bt:2:10: error: this closure should give bool but its last line gives int
+  sort(xs, fn(a, b) { a })
+           ^

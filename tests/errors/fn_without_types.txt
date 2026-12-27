@@ -1,0 +1,4 @@
+fn_without_types.bt:1:9: error: expected ':', found ','
+  fn add(a, b) { a }
+          ^
+  help: say what 'a' is, as in a: int

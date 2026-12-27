@@ -1,0 +1,4 @@
+const_.bt:1:1: error: BackTape has no 'const'
+  const W = 20
+  ^^^^^
+  help: write 'W := ...' to make a variable

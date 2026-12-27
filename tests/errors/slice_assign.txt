@@ -1,0 +1,4 @@
+slice_assign.bt:2:3: error: cannot assign to this
+  xs[0..1] = [3]
+    ^
+  help: a slice is a copy; change the list one element at a time

@@ -1,0 +1,3 @@
+match_text_twice.bt:1:35: error: "a" already has an arm
+  match "a" { "a" => print! 1  "b", "a" => print! 2 }
+                                    ^

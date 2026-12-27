@@ -1,0 +1,2 @@
+f := fn(a) { a }
+print! f(1)

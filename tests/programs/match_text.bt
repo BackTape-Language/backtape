@@ -1,0 +1,37 @@
+// match on text
+fn kind(s: str) -> str {
+    match s {
+        "add", "+" => "plus"
+        "" => "nothing"
+        "né" => "accent"
+        "\{x\}" => "braces"
+        else => "other"
+    }
+}
+for s in ["add", "+", "", "né", "\{x\}", "Add", "adds", "ad"] { print! kind(s) }
+fn say!(s: str) { match s { "hi" => print! "hello"  "bye" => { print! "see you" } } }
+say! "hi"
+say! "bye"
+say! "what"
+n := 0
+fn next(s: str) -> str { s + "!" }
+r := match next("go") { "go" => 1  "go!" => 2  else => 3 }
+print! r, match "b" { "a" => "x"  "b" => match "c" { "c" => "deep"  else => "no" }  else => "y" }
+while true {
+    n += 1
+    match str(n) { "2" => continue  "4" => break  else => print! n }
+}
+print! each w in ["a", "b"] -> match w { "a" => 1  else => 2 }
+CONST := $ match "x" { "x" => 5  else => 6 }
+print! CONST
+
+// Arms on one line whose values are names.
+enum Shape { Circle(int), Square(int), Point }
+a := 1
+b := 2
+fn pick(s: str, a: int, b: int) -> int { match s { "a" => a  "b", "c" => b  else => 0 } }
+fn count(n: int, a: int, b: int) -> int { match n { 1 => a  2, 3 => b  else => 0 } }
+fn side(s: Shape, a: int) -> int { match s { Circle(r) => r  Square(w) => a  Point => a } }
+print! pick("a", 1, 2), pick("c", 1, 2), count(1, a, b), count(3, a, b)
+print! side(Shape.Circle(4), 5), side(Shape.Square(4), 6), side(Shape.Point, 7)
+match "b" { "a" => print! a  "b" => print! b  else => print! 0 }

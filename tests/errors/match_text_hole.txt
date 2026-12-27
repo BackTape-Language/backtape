@@ -1,0 +1,4 @@
+match_text_hole.bt:2:13: error: the text of a match arm is fixed; it cannot hold {...}
+  match "a" { "{x}" => print! 1 }
+              ^
+  help: compare with 'if' instead

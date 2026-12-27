@@ -227,6 +227,19 @@ fn __list_bslice(list: int, from: int, to: int, place: int) -> int {
     __list_bpart(list, from, to - from)
 }
 
+fn __list_breverse(list: int) -> int {
+    n := peek64(list + 8)
+    out := __list_bsized(n)
+    from := peek64(list + 24)
+    to := peek64(out + 24) + n - 1
+    i := 0
+    while i < n {
+        poke8(to - i, peek8(from + i))
+        i += 1
+    }
+    out
+}
+
 fn __list_bcontains(list: int, v: int) -> int {
     data := peek64(list + 24)
     i := 0
@@ -255,6 +268,41 @@ fn __map_bvalues(m: int) -> int {
 fn __list_sized(n: int) -> int {
     list := __list_new(n)
     poke64(list + 8, n)
+    list
+}
+
+fn __check_fill(n: int, place: int) {
+    if n < 0 { __fail(place, __str_concat("a list cannot have a length of ", __str_int(n))) }
+    // Some systems promise any amount of memory and then swap until the computer stops, so a length that
+    // is surely a mistake never gets as far as asking.
+    if n > 4294967296 { __die("out of memory") }
+}
+
+fn __list_filled(n: int, value: int) -> int {
+    list := __list_sized(n)
+    data := peek64(list + 24)
+    i := 0
+    while i < n {
+        poke64(data + i * 8, value)
+        i += 1
+    }
+    list
+}
+
+// Eight at a time.
+fn __list_bfilled(n: int, value: int) -> int {
+    list := __list_bsized(n)
+    data := peek64(list + 24)
+    word := value * 72340172838076673
+    i := 0
+    while i + 8 <= n {
+        poke64(data + i, word)
+        i += 8
+    }
+    while i < n {
+        poke8(data + i, value)
+        i += 1
+    }
     list
 }
 
@@ -325,6 +373,19 @@ fn __list_concat(a: int, b: int) -> int {
 fn __list_slice(list: int, from: int, to: int, place: int) -> int {
     __check_slice(from, to, peek64(list + 8), place)
     __list_part(list, from, to - from)
+}
+
+fn __list_reverse(list: int) -> int {
+    n := peek64(list + 8)
+    out := __list_sized(n)
+    from := peek64(list + 24)
+    to := peek64(out + 24) + n * 8 - 8
+    i := 0
+    while i < n {
+        poke64(to - i * 8, peek64(from + i * 8))
+        i += 1
+    }
+    out
 }
 
 fn __check_slice(from: int, to: int, len: int, place: int) {
@@ -1169,6 +1230,70 @@ fn __str_contains(s: int, sub: int) -> int {
     0
 }
 
+// Is `part` in `s` at `at`? The caller knows that it fits.
+fn __same_at(s: int, at: int, part: int) -> int {
+    m := peek64(part + 8)
+    j := 0
+    while j < m {
+        if peek8(s + 16 + at + j) != peek8(part + 16 + j) { return 0 }
+        j += 1
+    }
+    1
+}
+
+fn __starts(s: int, part: int) -> int {
+    if peek64(part + 8) > peek64(s + 8) { return 0 }
+    __same_at(s, 0, part)
+}
+
+fn __ends(s: int, part: int) -> int {
+    at := peek64(s + 8) - peek64(part + 8)
+    if at < 0 { return 0 }
+    __same_at(s, at, part)
+}
+
+fn __replace(s: int, old: int, new: int) -> int {
+    n := peek64(s + 8)
+    m := peek64(old + 8)
+    k := peek64(new + 8)
+    if m == 0 { return s }
+    found := 0
+    at := __find_at(s, old, 0)
+    while at >= 0 {
+        found += 1
+        at = __find_at(s, old, at + m)
+    }
+    if found == 0 { return s }
+    out := __str_new(n + found * (k - m))
+    to := out + 16
+    from := 0
+    while found > 0 {
+        at = __find_at(s, old, from)
+        __copy1(to, s + 16 + from, at - from)
+        to += at - from
+        __copy1(to, new + 16, k)
+        to += k
+        from = at + m
+        found -= 1
+    }
+    __copy1(to, s + 16 + from, n - from)
+    out
+}
+
+// By characters: the bytes of one stay in their order.
+fn __str_reverse(s: int) -> int {
+    n := peek64(s + 8)
+    out := __str_new(n)
+    i := 0
+    while i < n {
+        j := i + 1
+        while j < n and peek8(s + 16 + j) & 192 == 128 { j += 1 }
+        __copy1(out + 16 + n - j, s + 16 + i, j - i)
+        i = j
+    }
+    out
+}
+
 fn __split(s: int, sep: int) -> int {
     out := __list_new(4)
     n := peek64(s + 8)
@@ -1468,6 +1593,11 @@ fn __read_file(path: int, place: int) -> int {
     if text == 0 { __cannot_at(place, "cannot open", path) }
     if text == 1 { __cannot_at(place, "cannot read", path) }
     text
+}
+
+fn __exists(path: int) -> int {
+    if peek64(path + 8) == 0 { return 0 }
+    __os_exists(path + 16)
 }
 
 // The whole file, or 0 if it cannot be opened and 1 if it cannot be read.
@@ -1842,6 +1972,7 @@ os "vm" {
     extern "vm" "write" fn __os_write(fd: int, at: int, n: int) -> int
     extern "vm" "read" fn __os_read(fd: int, at: int, n: int) -> int
     extern "vm" "open" fn __os_open(path: int, write: int) -> int
+    extern "vm" "exists" fn __os_exists(path: int) -> int
     extern "vm" "close" fn __os_close(fd: int)
     extern "vm" "alloc" fn __os_alloc(n: int) -> int
     extern "vm" "exit" fn __os_exit(code: int)
@@ -1883,6 +2014,7 @@ os "wasm" {
     extern "wasi_snapshot_preview1" "fd_read" fn __wasi_read(fd: int, list: int, n: int, done: int) -> int
     extern "wasi_snapshot_preview1" "fd_write" fn __wasi_write(fd: int, list: int, n: int, done: int) -> int
     extern "wasi_snapshot_preview1" "path_open" fn __wasi_open(dir: int, follow: int, path: int, n: int, how: int, rights: int, passed: int, flags: int, out: int) -> int
+    extern "wasi_snapshot_preview1" "path_filestat_get" fn __wasi_file(dir: int, follow: int, path: int, n: int, at: int) -> int
     extern "wasi_snapshot_preview1" "poll_oneoff" fn __wasi_poll(wanted: int, got: int, n: int, count: int) -> int
     extern "wasi_snapshot_preview1" "proc_exit" fn __wasi_exit(code: int)
     extern "wasm" "memory_grow" fn __wasm_grow(pages: int) -> int
@@ -1903,6 +2035,14 @@ os "wasm" {
         poke32(s + 4, n)
         if __wasi_read(fd, s, 1, s + 8) != 0 { return -1 }
         peek32(s + 8)
+    }
+    fn __os_exists(path: int) -> int {
+        while peek8(path) == 47 or peek8(path) == 46 and peek8(path + 1) == 47 { path += 1 }
+        n := 0
+        while peek8(path + n) != 0 { n += 1 }
+        // Nothing left is the directory itself.
+        if n == 0 or __wasi_file(3, 1, path, n, __wasi_scratch() + 256) == 0 { return 1 }
+        0
     }
     // Paths are looked up in the first directory the host opened, "/" or "./" and all.
     fn __os_open(path: int, write: int) -> int {
@@ -1989,6 +2129,7 @@ os "macos" {
     extern "libSystem" "_read" fn __os_read(fd: int, at: int, n: int) -> int
     extern "libSystem" "_open" fn __c_open(path: int, flags: int) -> int
     extern "libSystem" "_creat" fn __c_creat(path: int, mode: int) -> int
+    extern "libSystem" "_access" fn __c_access(path: int, mode: int) -> int
     extern "libSystem" "_close" fn __c_close(fd: int) -> int
     extern "libSystem" "_mmap" fn __c_mmap(at: int, n: int, prot: int, flags: int, fd: int, off: int) -> int
     extern "libSystem" "_madvise" fn __c_madvise(at: int, n: int, advice: int) -> int
@@ -2017,6 +2158,10 @@ os "macos" {
         }
         if write != 0 { return __int(__c_creat(path, 420)) }
         __int(__c_open(path, 0))
+    }
+    fn __os_exists(path: int) -> int {
+        if __int(__c_access(path, 0)) == 0 { return 1 }
+        0
     }
     fn __os_close(fd: int) { __c_close(fd) }
     fn __os_alloc(n: int) -> int {
@@ -2142,6 +2287,7 @@ os "linux-x64" {
     fn __nr_affinity() -> int { 204 }
     fn __nr_clock() -> int { 228 }
     fn __nr_openat() -> int { 257 }
+    fn __nr_faccessat() -> int { 269 }
     fn __nr_pipe2() -> int { 293 }
     fn __nr_clone() -> int { 56 }
     fn __nr_dup3() -> int { 292 }
@@ -2164,6 +2310,7 @@ os "linux-arm64" {
     fn __nr_affinity() -> int { 123 }
     fn __nr_clock() -> int { 113 }
     fn __nr_openat() -> int { 56 }
+    fn __nr_faccessat() -> int { 48 }
     fn __nr_pipe2() -> int { 59 }
     fn __nr_clone() -> int { 220 }
     fn __nr_dup3() -> int { 24 }
@@ -2182,6 +2329,10 @@ os "linux-x64" "linux-arm64" {
         if write == 1 { flags = 577 }
         if write == 2 { flags = 1089 }
         syscall!(__nr_openat(), -100, path, flags, 420)
+    }
+    fn __os_exists(path: int) -> int {
+        if syscall!(__nr_faccessat(), -100, path, 0) == 0 { return 1 }
+        0
     }
     fn __os_close(fd: int) { syscall!(__nr_close(), fd) }
     fn __os_alloc(n: int) -> int {
@@ -2450,6 +2601,7 @@ os "windows" {
     extern "kernel32" "WriteFile" fn __w_write(h: int, at: int, n: int, done: int, o: int) -> int
     extern "kernel32" "ReadFile" fn __w_read(h: int, at: int, n: int, done: int, o: int) -> int
     extern "kernel32" "CreateFileA" fn __w_create(path: int, access: int, share: int, security: int, disposition: int, flags: int, template: int) -> int
+    extern "kernel32" "GetFileAttributesA" fn __w_attributes(path: int) -> int
     extern "kernel32" "CloseHandle" fn __w_close(h: int) -> int
     extern "kernel32" "VirtualAlloc" fn __w_alloc(at: int, n: int, kind: int, protect: int) -> int
     extern "kernel32" "DiscardVirtualMemory" fn __w_discard(at: int, n: int) -> int
@@ -2485,6 +2637,10 @@ os "windows" {
         if write == 2 { return __w_create(path, 4, 0, 0, 4, 128, 0) }
         if write != 0 { return __w_create(path, 1073741824, 0, 0, 2, 128, 0) }
         __w_create(path, 2147483648, 1, 0, 3, 128, 0)
+    }
+    fn __os_exists(path: int) -> int {
+        if __w_attributes(path) & 4294967295 == 4294967295 { return 0 }
+        1
     }
     fn __os_close(fd: int) { __w_close(fd) }
     fn __os_alloc(n: int) -> int { __w_alloc(0, n, 12288, 4) }

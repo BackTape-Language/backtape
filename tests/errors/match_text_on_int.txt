@@ -1,0 +1,3 @@
+match_text_on_int.bt:1:7: error: the arms are text, but this is int
+  match 1 { "a" => print! 2 }
+        ^

@@ -1,0 +1,4 @@
+single_quotes.bt:1:9: error: text goes between double quotes
+  name := 'tape'
+          ^
+  help: write "tape", not 'tape'

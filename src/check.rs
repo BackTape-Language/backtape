@@ -145,24 +145,42 @@ fn values(n: usize) -> String {
     format!("{n} value{}", if n == 1 { "" } else { "s" })
 }
 
-/// How many single-letter changes turn `a` into `b`.
+/// How many single-letter changes turn `a` into `b`. Two neighbours that swapped places are one.
 fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (diagonal + usize::from(x != *y)).min(row[j] + 1).min(above + 1);
-            diagonal = above;
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut before: Vec<usize> = Vec::new();
+    let mut last: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let mut d = (last[j - 1] + usize::from(a[i - 1] != b[j - 1])).min(row[j - 1] + 1).min(last[j] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(before[j - 2] + 1);
+            }
+            row.push(d);
         }
+        before = std::mem::replace(&mut last, row);
     }
-    row[b.len()]
+    last[b.len()]
+}
+
+/// How BackTape writes a value that other languages name differently.
+fn elsewhere(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "null" | "NULL" | "nil" | "None" | "undefined" => "a missing value is written 'none'",
+        "True" | "TRUE" => "write 'true'",
+        "False" | "FALSE" => "write 'false'",
+        _ => return None,
+    })
+}
+
+/// `xs.length` and its relatives.
+fn asks_length(name: &str) -> bool {
+    matches!(name, "length" | "len" | "size" | "count")
 }
 
 /// The name nearest to `word`, when it is near enough to be a slip of the fingers.
-fn closest<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+pub fn closest<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let limit = (word.chars().count() / 3).clamp(1, 2);
     names.into_iter().filter(|n| *n != word && !n.starts_with("__")).map(|n| (distance(word, n), n)).filter(|(d, _)| *d <= limit).min_by_key(|(d, n)| (*d, n.len(), *n)).map(|(_, n)| n)
 }
@@ -791,10 +809,25 @@ impl Checker<'_> {
             return fail(format!("'{}' takes {}, given {}", t.name, values(t.params.len()), args.len()));
         }
         let mut bound = HashMap::new();
-        for (a, (_, want)) in args.iter_mut().zip(&t.params) {
+        // A closure without its types comes last: the other values say what they are.
+        let (late, first): (Vec<_>, Vec<_>) =
+            args.iter_mut().zip(&t.params).partition(|(a, _)| matches!(&a.kind, ExprKind::Lambda { params, .. } if params.iter().any(|p| p.1.is_none())));
+        for (a, (_, want)) in first.into_iter().chain(late) {
             // While it has a type parameter nothing has decided, this value decides it.
             if t.generics.iter().any(|g| !bound.contains_key(g) && mentions(want, g)) {
-                let got = self.value(a, None)?;
+                let hint = match (&a.kind, want) {
+                    (ExprKind::Lambda { .. }, TyExpr::Fn(params, ret, _)) => {
+                        let mut known = |w: &TyExpr| {
+                            let open = t.generics.iter().any(|g| !bound.contains_key(g) && mentions(w, g));
+                            if open { Ok(Ty::Unknown) } else { self.types.resolve(w, &bound) }
+                        };
+                        let params = params.iter().map(&mut known).collect::<R<Vec<_>>>()?;
+                        let ret = ret.as_deref().map_or(Ok(Ty::Unit), &mut known)?;
+                        Some(Ty::Fn(params, Box::new(ret)))
+                    }
+                    _ => None,
+                };
+                let got = self.value(a, hint.as_ref())?;
                 if got != Ty::Never && !self.types.unify(want, &got, &t.generics, &mut bound)? {
                     return err(a, format!("expected {}, found {}", written(want), self.name_of(&got)));
                 }
@@ -980,9 +1013,24 @@ impl Checker<'_> {
                 self.block(body, None)?;
                 self.loops -= 1;
             }
-            Stmt::For { var, iter, body, .. } => {
-                let ty = self.iter(iter)?;
-                self.scopes.push(Scope::one(Var { name: var.clone(), ty, constant: false, shared: false, at: (0, 0) }));
+            Stmt::For { place, var, iter, body } => {
+                let mut ty = self.iter(iter)?;
+                let new = |name: &String, ty: Ty| Var { name: name.clone(), ty, constant: false, shared: false, at: (0, 0) };
+                let mut names = Vec::new();
+                if let Some(place) = place {
+                    let mut place_ty = Ty::Int;
+                    // `iter` has put the map inside a call for its keys.
+                    if let Iter::List(e) = iter
+                        && let ExprKind::Call(_, args) = &e.kind
+                        && let Some(Ty::Map(_, value)) = args.first().map(|a| &a.ty)
+                        && matches!(&e.kind, ExprKind::Call(n, _) if n == "__keys")
+                    {
+                        place_ty = std::mem::replace(&mut ty, (**value).clone());
+                    }
+                    names.push(new(place, place_ty));
+                }
+                names.push(new(var, ty));
+                self.scopes.push(names.into_iter().collect());
                 self.loops += 1;
                 self.block(body, None)?;
                 self.loops -= 1;
@@ -1017,6 +1065,8 @@ impl Checker<'_> {
                     Some(v) if self.ret == Ty::Unit => {
                         return err(v, "this function gives nothing back; add '-> type' to it");
                     }
+                    // In a closure whose result nobody has named yet, this names it.
+                    Some(v) if self.ret == Ty::Unknown => self.ret = self.value(v, None)?,
                     Some(v) => {
                         let want = self.ret.clone();
                         self.expect(v, &want)?;
@@ -1039,7 +1089,12 @@ impl Checker<'_> {
                 if self.poisoned.contains(name) {
                     return Err(Error::new(0, 0, String::new()));
                 }
-                return err(target, format!("'{name}' does not exist; use ':=' to create it"));
+                let e = Error::new(target.line, target.col, format!("'{name}' does not exist; use ':=' to create it")).len(name.chars().count());
+                let near = closest(name, self.scopes.iter().flat_map(Scope::iter).map(|v| v.name.as_str()));
+                return Err(match near {
+                    Some(n) => e.help(format!("did you mean '{n}'?")),
+                    None => e,
+                });
             };
             if var.constant {
                 return err(target, format!("'{name}' is a $ constant and cannot change"));
@@ -1444,6 +1499,8 @@ impl Checker<'_> {
                             format!("'{name}' is a value of '{owner}': write {owner}.{name}")
                         } else if self.top_names.contains(name) {
                             "a function cannot see a variable made outside it: pass it in as a parameter, or make it a constant with '$'".to_string()
+                        } else if let Some(help) = elsewhere(name) {
+                            help.to_string()
                         } else {
                             closest(name, names).map_or_else(|| format!("make it first with '{name} := ...'"), |n| format!("did you mean '{n}'?"))
                         };
@@ -1544,7 +1601,11 @@ impl Checker<'_> {
                         });
                     }
                 },
-                t => return fail(format!("{} has no field '{field}'", self.name_of(&t))),
+                t => {
+                    let e = Error::new(line, col, format!("{} has no field '{field}'", self.name_of(&t))).len(field.chars().count());
+                    let long = asks_length(field) && matches!(t, Ty::Str | Ty::List(_) | Ty::Map(..));
+                    return Err(if long { e.help("write 'len(...)' around it") } else { e });
+                }
             },
             ExprKind::Tuple(items) => {
                 let wanted = match want {
@@ -1734,18 +1795,43 @@ impl Checker<'_> {
                 if let Some(name) = twice(params.iter().map(|p| p.0.as_str())) {
                     return fail(format!("'{name}' is a parameter twice"));
                 }
-                let params_ty = params.iter().map(|p| self.types.resolve(&p.1, &self.bindings)).collect::<R<Vec<_>>>()?;
+                // Types left out come from the place the closure goes to.
+                let (known, known_ret) = match want {
+                    Some(Ty::Fn(p, r)) => (Some(p), Some(&**r)),
+                    _ => (None, None),
+                };
+                if let Some(k) = known
+                    && k.len() != params.len()
+                    && params.iter().any(|p| p.1.is_none())
+                {
+                    return fail(format!("this closure takes {}, but it is given {}", values(params.len()), k.len()));
+                }
+                let mut params_ty = Vec::new();
+                for (i, (name, ty)) in params.iter().enumerate() {
+                    params_ty.push(match (ty, known.and_then(|k| k.get(i))) {
+                        (Some(t), _) => self.types.resolve(t, &self.bindings)?,
+                        (None, Some(t)) if *t != Ty::Unknown => t.clone(),
+                        _ => return Err(Error::new(line, col, format!("nothing here says what '{name}' is")).len(2).help(format!("write its type, as in {name}: int"))),
+                    });
+                }
+                // `Unknown` until the body, or the first 'return', says it.
                 let ret_ty = match ret {
                     Some(r) => self.types.resolve(r, &self.bindings)?,
-                    None => Ty::Unit,
+                    None => known_ret.cloned().unwrap_or(Ty::Unit),
                 };
                 let saved = (std::mem::replace(&mut self.ret, ret_ty.clone()), self.effects, self.loops, self.each_floor);
                 (self.effects, self.loops, self.each_floor) = (false, 0, 0);
                 let own = params.iter().zip(&params_ty).map(|(p, ty)| Var { name: p.0.clone(), ty: ty.clone(), constant: false, shared: false, at: (0, 0) });
                 self.scopes.push(own.collect());
                 self.lambdas.push((self.scopes.len() - 1, Vec::new()));
-                let wanted = (ret_ty != Ty::Unit).then(|| ret_ty.clone());
+                let wanted = (ret_ty != Ty::Unit && ret_ty != Ty::Unknown).then(|| ret_ty.clone());
                 let got = self.block(body, wanted.as_ref())?;
+                let found = self.ret.clone();
+                let (ret_ty, wanted) = match (ret_ty, found) {
+                    (Ty::Unknown, Ty::Unknown) => (if got == Ty::Never { Ty::Unit } else { got.clone() }, None),
+                    (Ty::Unknown, said) => (said.clone(), Some(said).filter(|t| *t != Ty::Unit)),
+                    (known, _) => (known, wanted),
+                };
                 if let Some(w) = &wanted
                     && got != *w
                     && got != Ty::Never
@@ -1975,6 +2061,20 @@ impl Checker<'_> {
             });
         }
 
+        // `[value; n]`
+        if name == "__filled" {
+            let [value, n] = args else { return fail("internal: filled list".into()) };
+            let elem = match want {
+                Some(Ty::List(t)) => {
+                    self.expect(value, t)?;
+                    (**t).clone()
+                }
+                _ => self.value(value, None)?,
+            };
+            self.expect(n, &Ty::Int)?;
+            return Ok(Ty::List(Box::new(elem)));
+        }
+
         let want_list = match want {
             Some(t @ Ty::List(_)) => Some(t.clone()),
             _ => None,
@@ -1990,7 +2090,9 @@ impl Checker<'_> {
                 ("push" | "contains", 1, Some(Ty::List(t))) => Some((**t).clone()),
                 ("contains" | "get" | "remove", 1, Some(Ty::Map(k, _))) => Some((**k).clone()),
                 ("get", 2, Some(Ty::Map(_, v))) => Some((**v).clone()),
-                ("join" | "sort" | "copy" | "sum" | "len", 0, _) => want_list.clone(),
+                ("sort", 1, Some(Ty::List(t))) => Some(Ty::Fn(vec![(**t).clone(), (**t).clone()], Box::new(Ty::Bool))),
+                ("filter", 1, Some(Ty::List(t))) => Some(Ty::Fn(vec![(**t).clone()], Box::new(Ty::Bool))),
+                ("join" | "sort" | "copy" | "sum" | "len" | "reverse", 0, _) => want_list.clone(),
                 _ => None,
             };
             types.push(self.value(a, hint.as_ref())?);
@@ -2009,7 +2111,8 @@ impl Checker<'_> {
             ("__f_more!", [File]) => Bool,
             ("__f_line!", [File]) => Str,
             ("__f_chunk!", [File, Int]) => Str,
-            ("input!", []) => Str,
+            ("input!", [] | [Str]) => Str,
+            ("exists!", [Str]) => Bool,
             ("eof!", []) => Bool,
             ("args!", []) => list(Str),
             ("exit!", [Int]) => Never,
@@ -2045,11 +2148,22 @@ impl Checker<'_> {
             ("split", [Str, Str]) => list(Str),
             ("lines" | "words", [Str]) => list(Str),
             ("join", [List(a), Str]) if **a == Str => Str,
-            ("trim" | "upper" | "lower", [Str]) => Str,
+            ("trim" | "upper" | "lower" | "reverse", [Str]) => Str,
+            ("reverse", [t @ List(_)]) => t.clone(),
+            ("replace", [Str, Str, Str]) => Str,
+            ("starts_with" | "ends_with", [Str, Str]) => Bool,
             ("find", [Str, Str]) => Int,
             ("contains", [Str, Str]) => Bool,
             ("contains", [List(a), b]) if **a == *b && matches!(**a, Int | Bool | Str | Float) => Bool,
             ("slice", [t @ (Str | List(_)), Int, Int]) => t.clone(),
+            ("__slice", [t @ (Str | List(_)), Int] | [t @ (Str | List(_)), Int, Int]) => t.clone(),
+            ("__slice", [Str | List(_), ..]) => {
+                let bad = args[1..].iter().find(|a| a.ty != Int).unwrap_or(&args[0]);
+                return err(bad, format!("expected int, found {}", self.name_of(&bad.ty)));
+            }
+            ("__slice", [t, ..]) => return fail(format!("only a list or text has slices, not {}", self.name_of(t))),
+            ("__text_arm", [Str | Never, ..]) => Int,
+            ("__text_arm", [t, ..]) => return err(&args[0], format!("the arms are text, but this is {}", self.name_of(t))),
             ("repeat", [Str, Int]) => Str,
             ("chr", [Int]) => Str,
             ("ord", [Str]) => Int,
@@ -2082,7 +2196,7 @@ impl Checker<'_> {
                 if self.lookup(name).is_some() {
                     return fail(format!("'{name}' is a variable, not a function"));
                 }
-                let known = ["print!", "show!", "read!", "write!", "open!", "create!", "append!", "lines!", "chunks!", "input!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter"];
+                let known = ["print!", "show!", "read!", "write!", "open!", "create!", "append!", "lines!", "chunks!", "input!", "exists!", "eof!", "args!", "exit!", "clock!", "sleep!", "random!", "len", "push", "pop", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "pow", "str", "int", "float", "sort", "split", "lines", "words", "join", "trim", "upper", "lower", "find", "contains", "slice", "repeat", "chr", "ord", "range", "copy", "assert", "get", "remove", "keys", "values", "filter", "reverse", "replace", "starts_with", "ends_with"];
                 if known.contains(&name) {
                     let e = Error::new(line, col, format!("'{name}' does not work with ({})", given.join(", "))).len(name.chars().count());
                     return Err(match (name, types.first()) {
@@ -2090,12 +2204,18 @@ impl Checker<'_> {
                         _ => e,
                     });
                 }
+                let e = Error::new(line, col, format!("unknown function '{name}'")).len(name.chars().count());
+                if asks_length(name) && matches!(types[..], [Str | List(_) | Map(..)]) {
+                    return Err(e.help("did you mean 'len'?"));
+                }
+                if matches!((name, &types[..]), ("append" | "add", [List(_), _])) {
+                    return Err(e.help("did you mean 'push'?"));
+                }
                 let bang = format!("{name}!");
                 if known.contains(&bang.as_str()) || self.sigs.contains_key(&bang) {
                     return fail(format!("'{name}' touches the outside world; write it as '{bang}'"));
                 }
                 let near = closest(name, known.iter().copied().chain(self.sigs.keys().map(String::as_str)).chain(self.templates.keys().map(String::as_str)));
-                let e = Error::new(line, col, format!("unknown function '{name}'")).len(name.chars().count());
                 return Err(match near {
                     Some(n) => e.help(format!("did you mean '{n}'?")),
                     None => e,
@@ -2280,7 +2400,8 @@ pub fn const_reads(e: &Expr, module: &str, funcs: &[Func], known: &HashSet<&str>
                 _ => {}
             },
             &mut |s| match s {
-                Stmt::Let { name, .. } | Stmt::For { var: name, .. } | Stmt::With { var: name, .. } => declared.borrow_mut().push(name.clone()),
+                Stmt::For { place, var, .. } => declared.borrow_mut().extend(place.iter().chain([var]).cloned()),
+                Stmt::Let { name, .. } | Stmt::With { var: name, .. } => declared.borrow_mut().push(name.clone()),
                 Stmt::Unpack { targets, declare: true, .. } => {
                     for t in targets {
                         if let ExprKind::Var(n) = &t.kind {
@@ -2348,7 +2469,7 @@ fn order_consts(consts: Vec<Stmt>, funcs: &[Func]) -> Vec<Stmt> {
 /// Builtins that only read: everything else that makes or changes data is listed by exclusion.
 const SHAREABLE: &[&str] = &[
     "len", "get", "sum", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan",
-    "atan2", "exp", "log", "log2", "log10", "pow", "int", "float", "find", "contains", "ord",
+    "atan2", "exp", "log", "log2", "log10", "pow", "int", "float", "find", "contains", "starts_with", "ends_with", "ord", "__text_arm",
     "assert", "ushr", "udiv", "urem", "umulh", "mulh", "wadd", "wsub", "wmul", "ult", "ule", "bits", "frombits", "addr",
     "peek8", "peek16", "peek32", "peek64",
 ];

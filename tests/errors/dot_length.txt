@@ -1,0 +1,17 @@
+dot_length.bt:2:11: error: [int] has no field 'length'
+  print! xs.length
+            ^^^^^^
+  help: write 'len(...)' around it
+dot_length.bt:3:14: error: str has no field 'len'
+  print! "abc".len
+               ^^^
+  help: write 'len(...)' around it
+dot_length.bt:4:11: error: unknown function 'length'
+  print! xs.length()
+            ^^^^^^
+  help: did you mean 'len'?
+dot_length.bt:5:4: error: unknown function 'append'
+  xs.append(3)
+     ^^^^^^
+  help: did you mean 'push'?
+4 mistakes

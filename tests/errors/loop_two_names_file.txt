@@ -1,0 +1,4 @@
+loop_two_names_file.bt:1:23: error: a loop over a file has one name
+  with f := open! "x" { for i, line in lines!(f) { print! line } }
+                        ^^^
+  help: two names are for lists and text (position, value) and maps (key, value)

@@ -1,0 +1,4 @@
+else_colon.bt:2:5: error: expected '{', found ':'
+  else:
+      ^
+  help: a block goes between '{' and '}'
