@@ -3,7 +3,7 @@
 //! Each such function has a table of a fixed size, where a new answer takes the place of an old one. An
 //! answer is only used where the stack is no deeper than where it was worked out: a program that runs out
 //! of stack without the table then does so with it. Only the main thread uses the tables. A function that
-//! finds too few of its answers stops looking.
+//! finds too few of its answers stops looking: from there on an untouched copy of it does the work.
 //!
 //! This runs on the way to machine code only, for programs and not for libraries, which other threads call.
 
@@ -36,12 +36,23 @@ pub fn run(m: &mut Module, target: Target) {
     let mut tables = 0;
     for id in 0..m.funcs.len() {
         if tables < MOST_TABLES && id != m.main && only_calculates(&m.funcs[id], id) {
+            let plain = m.funcs.len();
+            let mut copy = m.funcs[id].clone();
+            for i in copy.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+                if let Inst::Call(_, g, _) = i
+                    && *g == id
+                {
+                    *g = plain;
+                }
+            }
+            m.funcs.push(copy);
+            m.guard.push(m.guard[id]);
             let f = &mut m.funcs[id];
             let shift = if f.params <= 2 { 5 } else { 6 };
             // The first word counts the misses.
             let at = m.bss.next_multiple_of(64);
             m.bss = at + 64 + (1 << (SIZE_BITS + shift));
-            remember(f, id, Table { at, shift, threads });
+            remember(f, id, plain, Table { at, shift, threads });
             tables += 1;
         }
     }
@@ -142,7 +153,7 @@ impl Writer<'_> {
     }
 }
 
-fn remember(f: &mut Func, id: usize, t: Table) {
+fn remember(f: &mut Func, id: usize, plain: usize, t: Table) {
     // The table is asked in front of all calls, behind the quick ways out.
     let (order, idom, preds) = dominators(f);
     let calling: Vec<usize> = order.iter().copied().filter(|&b| f.blocks[b].insts.iter().any(|i| matches!(i, Inst::Call(_, g, _) if *g == id))).collect();
@@ -163,8 +174,6 @@ fn remember(f: &mut Func, id: usize, t: Table) {
     let params = f.params;
     let mut w = Writer { f, insts: Vec::new() };
     for (b, answer) in ends {
-        let (_, ok) = w.usable(&t);
-        let test = w.take();
         let place = w.place(&t);
         let here = w.entry();
         w.insts.push(Inst::Store(place, STACK, here, 8));
@@ -173,15 +182,11 @@ fn remember(f: &mut Func, id: usize, t: Table) {
             w.insts.push(Inst::Store(place, PARAMS + p as i64 * 8, Op::V(p), 8));
         }
         let keep = w.take();
-        let first = w.f.blocks.len();
-        w.f.blocks[b].insts.extend(test);
-        w.f.blocks[b].term = Term::Br(ok, first, first + 1);
-        w.f.blocks.push(Block { insts: keep, term: Term::Ret(answer) });
-        w.f.blocks.push(Block { insts: Vec::new(), term: Term::Ret(answer) });
+        w.f.blocks[b].insts.extend(keep);
     }
 
     let first = w.f.blocks.len();
-    let (look, found, missed, work) = (first, first + 1, first + 2, first + 3);
+    let (look, found, missed, work, give_up) = (first, first + 1, first + 2, first + 3, first + 4);
     let (misses, ok) = w.usable(&t);
     let test = w.take();
     let place = w.place(&t);
@@ -208,9 +213,13 @@ fn remember(f: &mut Func, id: usize, t: Table) {
     let more = w.bin(BinK::Add, misses, Op::C(1));
     w.insts.push(Inst::Store(count, 0, more, 8));
     let missing = w.take();
-    let old = std::mem::replace(&mut f.blocks[ask], Block { insts: test, term: Term::Br(ok, look, work) });
+    let answer_of_plain = w.reg();
+    w.insts.push(Inst::Call(Some(answer_of_plain), plain, (0..params).map(Op::V).collect()));
+    let giving_up = w.take();
+    let old = std::mem::replace(&mut f.blocks[ask], Block { insts: test, term: Term::Br(ok, look, give_up) });
     f.blocks.push(Block { insts: looking, term: Term::Br(hit, found, missed) });
     f.blocks.push(Block { insts: finding, term: Term::Ret(answer) });
     f.blocks.push(Block { insts: missing, term: Term::Jmp(work) });
     f.blocks.push(old);
+    f.blocks.push(Block { insts: giving_up, term: Term::Ret(Op::V(answer_of_plain)) });
 }

@@ -34,9 +34,9 @@ The newest section is the notes of the next release.
   and builds the program normally. `bt inspect` tells such a program apart. Programs only: not libraries, Python
   modules, `.btb` files or WebAssembly.
 - **Hyper-O part 6, `memo`.** In a program, a function that only calculates with numbers and calls itself at least twice
-  remembers its answers in a table of a fixed size. `fib(35)` takes 7 million cycles instead of 153 (Apple M5). A
-  function that seldom meets the same numbers again stops looking, and then costs 3% more in the worst case measured.
-  A program that runs out of stack still does. Up to 8 functions get a table, of 1 MB at most.
+  remembers its answers in a table of a fixed size. `fib(35)` takes 5 million cycles instead of 99 (Apple M5). A
+  function that seldom meets the same numbers again goes on without the table, at no cost that could be measured. A
+  program that runs out of stack still does. Up to 8 functions get a table, of 1 MB at most.
 - **Hyper-O fills lists in batches.** `for i in a..b { xs.push(v) }`, where `v` only computes with numbers and
   elements of lists, asks once for each batch how many more fit instead of on every trip. Filling a list of `bool`
   takes a seventh of the cycles of `-O3`, one of `int` half, and `sieve` as a whole 31% fewer (Apple M5).
