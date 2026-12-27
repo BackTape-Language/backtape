@@ -1,6 +1,6 @@
 # Hyper-O: slower builds, faster programs
 
-Status: draft for approval, 2026-12-27. Nothing in this document is built yet.
+Status: approved by the owner, 2026-12-27. Nothing in this document is built yet.
 
 ## Intent
 
