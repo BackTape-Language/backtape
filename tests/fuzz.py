@@ -117,6 +117,15 @@ class Gen:
                     out.append(f"{pad}    {key} => {v} = {self.iexpr(ints, floats, 2)}")
                 out.append(f"{pad}    else => {v} += 1")
                 out.append(f"{pad}}}")
+            elif k < 0.97:
+                # The forms of 2.2: slices, filled lists, two names, match on text, closures without types.
+                v, i, x = r.choice([x for x in ints if x.startswith("v")]), f"p{depth}_{r.randrange(10**6)}", f"q{depth}_{r.randrange(10**6)}"
+                e = self.iexpr(ints + [x], floats, 2)
+                some = r.choice(["xs[..min(len(xs), 3)]", "xs[len(xs) / 2..][..1]", f"[{self.iexpr(ints, floats, 2)}; {r.randrange(0, 9)}]", f"[len(xs) + {r.randrange(9)} * {self.iexpr(ints, floats, 2)}; 3]",
+                                 "reverse(xs[..1])", f"filter([1, 2, 3], fn({x}) {{ {x} > 1 }})"])
+                out.append(f"{pad}[< for {i}, {x} in {some} {{ {v} += ({e}) ^ {i} }} >]")
+                if r.random() < 0.5:
+                    out.append(f"{pad}[< for {i}, {x} in {{str({self.iexpr(ints, floats, 2)} & 3): {self.iexpr(ints, floats, 2)}, \"7\": 5}} {{ {v} ^= match {i} {{ \"1\", \"2\" => {x}  \"7\" => {self.const()}  else => len({i}) }} }} >]")
             elif self.top:
                 out.append(f'{pad}print! "{{{self.iexpr(ints, floats)}}}"')
         return out

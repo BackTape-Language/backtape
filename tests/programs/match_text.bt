@@ -24,3 +24,14 @@ while true {
 print! each w in ["a", "b"] -> match w { "a" => 1  else => 2 }
 CONST := $ match "x" { "x" => 5  else => 6 }
 print! CONST
+
+// Arms on one line whose values are names.
+enum Shape { Circle(int), Square(int), Point }
+a := 1
+b := 2
+fn pick(s: str, a: int, b: int) -> int { match s { "a" => a  "b", "c" => b  else => 0 } }
+fn count(n: int, a: int, b: int) -> int { match n { 1 => a  2, 3 => b  else => 0 } }
+fn side(s: Shape, a: int) -> int { match s { Circle(r) => r  Square(w) => a  Point => a } }
+print! pick("a", 1, 2), pick("c", 1, 2), count(1, a, b), count(3, a, b)
+print! side(Shape.Circle(4), 5), side(Shape.Square(4), 6), side(Shape.Point, 7)
+match "b" { "a" => print! a  "b" => print! b  else => print! 0 }

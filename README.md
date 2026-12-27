@@ -181,8 +181,15 @@ print! "{name} has {n} items, next is {n + 1}"
 if n < 5 { print! "few" } else if n < 50 { print! "some" } else { print! "lots" }
 for i in 0..n { xs.push(i * i) }
 for x in xs { show! "{x} " }             // show! prints without a newline
+for i, x in xs { print! "{i}: {x}" }     // position and value; key and value for a map
 while n > 0 { n -= 1 }                   // break and continue work
 kind := match len(xs) { 0 => "empty"  11 => "eleven"  else => "other" }
+said := match name { "tape", "cassette" => "music"  else => "?" }     // the whole text has to be equal
+
+// parts of lists and text, and lists of one value
+print! xs[1..3], xs[8..], name[..2]      // each is a copy
+row := [0; 5]                            // [0, 0, 0, 0, 0]
+grid := [[0; 9]; 9]                      // nine separate rows: the value is worked out for each place
 
 // functions: the last expression is the result
 fn add(a: int, b: int) -> int { a + b }
@@ -225,6 +232,7 @@ tapes.items.push("B side")
 // closures: functions as values, with their own copy of the variables they use
 fn adder(n: int) -> fn(int) -> int { fn(x: int) -> int { x + n } }
 add5 := adder(5)
+sort(xs, fn(a, b) { a > b })             // no types needed where they are already known
 print! add5(1), tapes                    // 6 Stack { items: ["B side"] }
 
 // $ constants: built once, read by every function, not changed through their names
@@ -240,7 +248,8 @@ report := [<
 ```
 
 **Built in:** `len push pop sum min max abs sqrt floor sort filter split lines words join trim upper lower find
-contains slice repeat chr ord range copy str int float assert get remove keys values`
+contains starts_with ends_with replace reverse slice repeat chr ord range copy str int float assert get remove keys values`
+(`sort` changes the list; `reverse` gives a new list or text)
 
 **Maths:** `** pow sqrt exp log log2 log10 sin cos tan asin acos atan atan2 floor ceil round`, and
 `wadd wsub wmul` for whole numbers that wrap.
@@ -263,9 +272,9 @@ contains slice repeat chr ord range copy str int float assert get remove keys va
   since machine code does; C, C++ and Rust translated from source stop, as their debug builds would. A
   `gpu each` loop wraps too, because a shader cannot stop.
 
-**Outside world:** `print! show! read! write! input! eof! args! exit! clock! sleep! random!`, and for files read a piece at a time `open! create! append! lines! chunks!`
+**Outside world:** `print! show! read! write! exists! input! eof! args! exit! clock! sleep! random!`, and for files read a piece at a time `open! create! append! lines! chunks!`
 
-`read! "file"` is the text; `read! "file", 100` is its first 100 numbers. `$ read! "file"` bakes a file
+`input! "Name? "` asks and reads one line. `exists!` is true for a file or a folder. `read! "file"` is the text; `read! "file", 100` is its first 100 numbers. `$ read! "file"` bakes a file
 into the program.
 
 ### Files, a piece at a time

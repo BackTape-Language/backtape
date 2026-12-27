@@ -339,7 +339,6 @@ impl Parser {
 
     /// `(a: int) -> int { ... }`, for functions and closures.
     #[allow(clippy::type_complexity)]
-    #[allow(clippy::type_complexity)]
     fn signature_and_body(&mut self, typed: bool) -> R<(Vec<(String, Option<TyExpr>)>, Option<TyExpr>, Vec<Stmt>)> {
         self.expect("(")?;
         let mut params = Vec::new();
@@ -1014,9 +1013,35 @@ impl Parser {
         }
     }
 
+    /// Is the next thing an arm of a `match`: `1, 2 =>`, `"a" =>`, `Red =>` or `Circle(r) =>`?
+    fn starts_arm(&self) -> bool {
+        let is = |i: usize, p: &str| matches!(self.peek_at(i), Tok::Punct(x) if *x == p);
+        let mut i = 0;
+        loop {
+            if !matches!(self.peek_at(i), Tok::Int(_) | Tok::Str(_) | Tok::Ident(_)) {
+                return false;
+            }
+            i += 1;
+            if is(i, "(") {
+                while matches!(self.peek_at(i), Tok::Punct("(" | ",") | Tok::Ident(_)) {
+                    i += 1;
+                }
+                i += 1;
+            }
+            if is(i, "=>") {
+                return true;
+            }
+            if !is(i, ",") {
+                return false;
+            }
+            i += 1;
+        }
+    }
+
     /// Does the next token start a command-style argument (`print! x`, `sum xs`)?
     fn starts_argument(&self, effect: bool) -> bool {
-        if !self.spaced() {
+        // `1 => x  2 => y` on one line is two arms, not `x` called with 2.
+        if !self.spaced() || self.starts_arm() {
             return false;
         }
         match self.peek() {
