@@ -86,8 +86,10 @@ runs on Windows 11 on ARM, through Windows' own x64 emulation. Building `bt` you
 
 ## Versions and release channels
 
-A version is `2.Y.Z`. The `2` is permanent, as Rust's `1` is. `Y` goes up by one with each monthly
-release, carrying everything done that month. `Z` counts bug and security fixes to that release and
+A version is `2.Y.Z`. The `2` is permanent. **Every `2.x.x` release counts as a `0.x` version of other
+programming languages: BackTape is not fully stable yet.** A release can change the language or the
+tools in a way that breaks your code, and the changelog says when it does. `Y` goes up by one with each
+monthly release, carrying everything done that month. `Z` counts bug and security fixes to that release and
 goes back to 0 when `Y` moves. What changed is in [CHANGELOGS.md](CHANGELOGS.md).
 
 | Channel | Released | What it is | Versions |
@@ -605,6 +607,8 @@ bt new NAME                make the folder NAME with main.bt (it has a test_ fun
                            never writes into a folder that exists
 bt completions SHELL       print the tab-completion script for zsh, bash or fish
 bt clean                   remove the inline-translation cache and temporary folders over an hour old
+bt tryout FILE             run a program that can read and print and change nothing; --beta or --nightly runs it
+                           with that channel's bt (bt setup tryout beta|nightly installs it; list, remove)
 ```
 
 ## Decompiling, honestly
@@ -640,7 +644,7 @@ $ bt inspect hello
 kind: program
 target: macos-arm64
 built from: hello.bt
-built by: bt 2.0.1
+built by: bt 2.1.0
 optimisation: -O2
 source: mirrored, 31 bytes inside
 note: the marker is a label; use 'bt verify' to check it

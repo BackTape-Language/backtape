@@ -8,6 +8,10 @@ on:
       ref:
         type: string
         default: ""
+      backup_mac:
+        description: Leave out macos-latest, because mac-backup.yml runs its tests
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -21,13 +25,9 @@ jobs:
       matrix:
         # GitHub's own runners: free for a public repository. Blacksmith's free minutes ran low, and its
         # Macs cost 20 times as many.
-        include:
-          - { os: ubuntu-latest }
-          - { os: ubuntu-24.04-arm }
-          - { os: windows-latest }
-          - { os: macos-latest }
-          - { os: macos-15-intel }
-          - { os: windows-11-arm }
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-15-intel, windows-11-arm]
+        exclude:
+          - os: ${{ inputs.backup_mac && 'macos-latest' || 'none' }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

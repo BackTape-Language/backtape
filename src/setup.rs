@@ -5,7 +5,7 @@
 use crate::feature::{self, NAMES, WINDOWS_ARM};
 use std::io::{BufRead, IsTerminal, Write};
 
-const USAGE: &str = "usage: bt setup toolchain [--default | --only NAME,NAME | --list | --carry-over]";
+const USAGE: &str = "usage: bt setup toolchain [--default | --only NAME,NAME | --list | --carry-over]\n       bt setup tryout beta|nightly | list | remove beta|nightly";
 
 /// What a script has to say, since it cannot be asked.
 const NOT_A_TERMINAL: &str = "bt setup toolchain asks questions, and nobody is there to answer. Say what you want:
@@ -108,8 +108,27 @@ fn ask() -> Result<i32, String> {
     install(&chosen)
 }
 
+/// `bt setup tryout beta|nightly | list | remove beta|nightly`
+fn tryout(args: &[String]) -> Result<i32, String> {
+    use crate::tryout;
+    match args {
+        [c] if c == "list" => print!("{}", tryout::list()?),
+        [c, channel] if c == "remove" => println!("{}", tryout::remove(channel)?),
+        [channel] => {
+            println!("{channel}: downloading the newest {channel} release");
+            let tag = tryout::install(channel)?;
+            println!("{channel}: installed {tag}, checked against SHA256SUMS; run programs with bt tryout --{channel} FILE");
+        }
+        _ => return Err("usage: bt setup tryout beta|nightly | list | remove beta|nightly".into()),
+    }
+    Ok(0)
+}
+
 pub fn cli(args: &[String]) -> Result<i32, String> {
     let [what, flags @ ..] = args else { return Err(USAGE.into()) };
+    if what == "tryout" {
+        return tryout(flags);
+    }
     if what != "toolchain" {
         return Err(USAGE.into());
     }

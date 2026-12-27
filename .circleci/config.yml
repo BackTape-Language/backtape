@@ -1,0 +1,64 @@
+# The last place to run the Apple Silicon tests, for when GitHub has no free Mac and no other backup has one.
+# Start it on `main`, with `commit` set to the commit to test.
+# CircleCI's public pages show the account that starts a run, so start it only from an account whose name may be public.
+# Keep the commands the same as the macos-latest job in .github/workflows/ci.yml.
+version: 2.1
+parameters:
+  commit:
+    type: string
+    default: ""
+jobs:
+  test-macos-arm64:
+    macos:
+      xcode: "27.2"
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: The commit to test
+          command: |
+            if [ -n "$COMMIT" ]; then
+              git fetch origin "$COMMIT"
+              git checkout --detach "$COMMIT"
+              # This Mac has no Rosetta, and an older copy of this script does not skip Intel programs.
+              git checkout "$CIRCLE_SHA1" -- tests/fuzz.py
+            fi
+            git rev-parse HEAD
+          environment:
+            COMMIT: << pipeline.parameters.commit >>
+      - run:
+          name: Rust, and a Node with WebAssembly exception handling
+          command: |
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo 'source "$HOME/.cargo/env"' >> "$BASH_ENV"
+            # Silent: this Mac's own start-up script runs what a new shell prints, and lost Python 3.14 over it.
+            echo 'source "$HOME/.nvm/nvm.sh" && nvm use 26 >/dev/null' >> "$BASH_ENV"
+      - run:
+          name: This Mac runs arm64 code
+          command: |
+            rustc -vV | grep '^host: aarch64-apple-darwin'
+            node --version
+            python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 11)'
+      - run:
+          name: Tests
+          command: cargo test --release --no-fail-fast
+          environment:
+            # CircleCI runs this in a terminal, where bt colours its errors.
+            NO_COLOR: "1"
+            BT_REQUIRE_PYTHON: "1"
+            BT_REQUIRE_CC: "1"
+            BT_REQUIRE_NODE: "1"
+            BT_REQUIRE_RUSTC: "1"
+            BT_REQUIRE_CLANG: "1"
+      - run:
+          name: Random programs, interpreter against compiled and translated
+          command: python3 tests/fuzz.py 0 60
+      - run:
+          name: Random C programs, compiled against decompiled
+          command: python3 -I tests/fuzz_c.py 0 60
+workflows:
+  mac:
+    jobs:
+      - test-macos-arm64:
+          # dist/circleci-result.sh finds a commit's result by this name.
+          name: test-macos-arm64 << pipeline.parameters.commit >>

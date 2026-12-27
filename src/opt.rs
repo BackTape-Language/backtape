@@ -23,8 +23,11 @@ pub fn level() -> u8 {
 
 pub fn optimize(m: &mut Module) {
     let level = level();
+    // Most of the runtime is not used by any one program: do not spend time on it.
+    prune(m);
     if level >= 2 {
         inline(m);
+        prune(m);
     }
     if level >= 1 {
         tidy(m);

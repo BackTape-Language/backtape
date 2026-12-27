@@ -242,6 +242,10 @@ pub fn bundle(path: &Path, source: String) -> Result<String, String> {
             }
             // A fetched module is someone else's: translating its blocks would read their headers
             // from this computer, so it carries BackTape only.
+            // A tryout looks at the module's own text first: expanding a foreign block would ask for a translator.
+            if crate::tryout::is_on() {
+                crate::tryout::refuse(&module).map_err(|e| e.show(&file.display().to_string(), &module))?;
+            }
             let module = if fence.is_none() { inline::expand(module, &file.display().to_string())? } else { module };
             seen.insert(name, Some(file.clone()));
             if !out.ends_with('\n') {

@@ -24,8 +24,29 @@ The newest section is the notes of the next release.
   `bt-feature-vulkan` (from `~/.bt`, or `BT_HOME`, or the path in `BT_VULKAN_HELPER`) over two pipes. Without the
   program, without a driver with 64-bit integers, or on any error, the loop runs on the CPU and gives the same
   numbers. Python modules, libraries, Windows and Intel Macs still use the CPU.
+- **Tryouts.** `bt tryout FILE` runs a program that can read and print and can change nothing: no `write!`,
+  `create!` or `append!` (said at their line and column), no `rust!`, `c!` or `cpp!` blocks, no import from an
+  address, and no cache or file written next to the program. It reads files, imports files beside it, and takes
+  `.ez` files. The sandbox is in the language, not in the operating system: the interpreter has no operation
+  that writes, deletes, starts a program or reaches the network, but a tryout can still read any file the person
+  running it can read. `bt setup tryout beta|nightly` downloads that channel's newest `bt`, checks it against the
+  release's `SHA256SUMS` and keeps it under `~/.bt/tryouts/`; `bt tryout --beta FILE` (or `--nightly`) runs the
+  program with it, so new syntax can be tried without trusting it with your files. `bt setup tryout list` and
+  `remove beta|nightly` show and remove them. Updating is by running `bt setup tryout` again; a daily check that
+  asks first is not built yet.
 
-## 2.1.0 (not released yet)
+### Changed
+
+- **Calls that return early cost less.** A function such as `fib`, which often returns straight away, used to
+  save registers and set up its stack space before looking at anything. Now it does that only when it gets
+  past the early return. `fib` takes 25% fewer processor cycles at `-O3` on Apple Silicon (128 to 96
+  million); the other comparison programs are unchanged.
+- **`bt build -O3` is faster** where a program has many loops: `examples/grep.bt` compiles in 845 million
+  cycles instead of 2,782 million. The programs it makes are the same, byte for byte.
+
+## 2.1.0 (2026-12-27)
+
+**Released early.** 2.1.0 was planned for 1 January 2027. It is ready now, so it is out five days sooner.
 
 ### Added
 
@@ -135,6 +156,10 @@ The newest section is the notes of the next release.
 
 Found by the 2.1 playtest and a CodeRabbit review of everything since 2.0.1.
 
+- `bt add` of a crate that translates to nothing (a crate whose API is traits or macros, such as `heck` or
+  `cfg-if`) said "added" with no hint that the module is empty. It now says that nothing in it could be translated.
+- A character you cannot see (a NUL byte, say) in a program was shown raw in "unexpected character"; it is now
+  written out (`'\0'`).
 - A `c!` or `cpp!` block that includes a header from beside the program with angle brackets
   (`#include <config.h>`) was served from the translation cache after the header changed. The cache key now
   covers such headers too, and a translation is not kept if a header changed while it ran.

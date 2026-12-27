@@ -91,10 +91,11 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("update", &[]),
     ("translate", &["-o", "-I", "-D", "--exe"]),
     ("feature", &["add", "remove", "list", "path"]),
-    ("setup", &["toolchain"]),
+    ("setup", &["toolchain", "tryout"]),
     ("new", &[]),
     ("completions", &["zsh", "bash", "fish"]),
     ("clean", &[]),
+    ("tryout", &["--beta", "--nightly"]),
     ("help", &[]),
     ("version", &[]),
 ];
