@@ -2049,6 +2049,7 @@ impl<'a> Lowerer<'a> {
         // A loop that goes to the GPU wraps around on overflow, here too: a shader cannot stop.
         let captured_types: Vec<(String, Ty)> = captured.iter().map(|c| (c.name.clone(), c.ty.clone())).collect();
         let shader = if gpu { crate::msl::kernel(body, var, elem, list.is_some(), &captured_types).ok() } else { None };
+        let kernel = if shader.is_some() { crate::msl::kernel_ops(body, var, Some(elem), list.is_some(), &captured_types).ok() } else { None };
         let name = format!("each${}", self.module.funcs.len());
         let id = self.add_func(&name);
         let mut w = Cx::new(3);
@@ -2084,7 +2085,11 @@ impl<'a> Lowerer<'a> {
         if let Some(shader) = shader {
             let shader = self.data(cx, shader.as_bytes());
             let ncap = Op::C(captured.len() as i64);
-            let ok = self.call(cx, "__gpu_each", vec![shader, ctx, count, ncap, Op::C(list.is_some() as i64)], true)?;
+            // For the Vulkan helper: where it is kept under `.bt`, a zero byte, and the kernel (none: no GPU).
+            let mut extra = format!("features/{}/vulkan/bt-feature-vulkan\0", env!("CARGO_PKG_VERSION")).into_bytes();
+            extra.extend(kernel.map(|k| k.encode()).unwrap_or_default());
+            let extra = self.data(cx, &extra);
+            let ok = self.call(cx, "__gpu_each", vec![shader, ctx, count, ncap, Op::C(list.is_some() as i64), extra], true)?;
             let cpu = cx.block();
             cx.end(Term::Br(ok, done, cpu), cpu);
         }

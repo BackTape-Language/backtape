@@ -9,7 +9,7 @@ const USAGE: &str = "usage: bt setup toolchain [--default | --only NAME,NAME | -
 
 /// What a script has to say, since it cannot be asked.
 const NOT_A_TERMINAL: &str = "bt setup toolchain asks questions, and nobody is there to answer. Say what you want:
-  bt setup toolchain --default          install rust, cpp and windows-arm64
+  bt setup toolchain --default          install rust, cpp, vulkan and windows-arm64
   bt setup toolchain --only rust,cpp    install the ones you name
   bt setup toolchain --carry-over       install what the bt you had before had
   bt setup toolchain --list             show what is installed and how big each download is";

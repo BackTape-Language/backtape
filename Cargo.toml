@@ -25,6 +25,10 @@ path = "features/rust/main.rs"
 name = "bt-feature-cpp"
 path = "features/cpp/main.rs"
 
+[[bin]]
+name = "bt-feature-vulkan"
+path = "features/vulkan/main.rs"
+
 [features]
 # Building for Windows on arm64. Releases carry a `bt` with it on as `bt-feature-windows-arm64`,
 # which `bt feature add windows-arm64` installs; a bt that runs there always has it.

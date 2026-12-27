@@ -9,6 +9,8 @@ use crate::ast::*;
 pub enum Lang {
     Metal,
     Wgsl,
+    /// Postfix words for `kernel.rs`: the same checks, the form a Vulkan helper reads.
+    Ops,
 }
 
 struct Gen<'a> {
@@ -49,6 +51,7 @@ impl Gen<'_> {
             ExprKind::Int(v) => match self.lang {
                 Lang::Metal if *v == i64::MIN => "(-9223372036854775807L - 1L)".into(),
                 Lang::Metal => format!("{v}L"),
+                Lang::Ops => format!("int:{v}"),
                 Lang::Wgsl => match i32::try_from(*v) {
                     Ok(v) => format!("{v}i"),
                     Err(_) => return self.no(format!("the number {v} does not fit in the 32 bits a WGSL shader has")),
@@ -60,14 +63,17 @@ impl Gen<'_> {
                     let ty = self.captured.iter().find(|c| c.0 == *n).map_or("this", |c| show(&c.1));
                     return self.no(format!("'{n}' is {ty}: only int values can be passed to the GPU"));
                 };
-                format!("captured[{i}]")
+                if self.lang == Lang::Ops { format!("cap:{i}") } else { format!("captured[{i}]") }
             }
             ExprKind::Unary(op, x) => {
                 let x = self.expr(x)?;
-                match op {
-                    UnOp::Neg => format!("(-{x})"),
-                    UnOp::BitNot => format!("(~{x})"),
-                    UnOp::Not => format!("(!{x})"),
+                match (op, self.lang == Lang::Ops) {
+                    (UnOp::Neg, false) => format!("(-{x})"),
+                    (UnOp::BitNot, false) => format!("(~{x})"),
+                    (UnOp::Not, false) => format!("(!{x})"),
+                    (UnOp::Neg, true) => format!("{x} neg"),
+                    (UnOp::BitNot, true) => format!("{x} bitnot"),
+                    (UnOp::Not, true) => format!("{x} not"),
                 }
             }
             ExprKind::Binary(op, a, b) => {
@@ -106,6 +112,29 @@ impl Gen<'_> {
                     Gt => ">",
                     Ge => ">=",
                 };
+                if self.lang == Lang::Ops {
+                    let word = match op {
+                        Add => "add",
+                        Sub => "sub",
+                        Mul => "mul",
+                        Div => "div",
+                        Rem => "rem",
+                        And => "and",
+                        Or => "or",
+                        BitAnd => "bitand",
+                        BitOr => "bitor",
+                        BitXor => "bitxor",
+                        Shl => "shl",
+                        Shr => "shr",
+                        Eq => "eq",
+                        Ne => "ne",
+                        Lt => "lt",
+                        Le => "le",
+                        Gt => "gt",
+                        Ge => "ge",
+                    };
+                    return Some(format!("{x} {y} {word}"));
+                }
                 format!("({x} {sym} {y})")
             }
             ExprKind::If(cond, then, Some(other)) => {
@@ -117,6 +146,7 @@ impl Gen<'_> {
                 match self.lang {
                     Lang::Metal => format!("({c} ? {a} : {b})"),
                     Lang::Wgsl => format!("select({b}, {a}, {c})"),
+                    Lang::Ops => format!("{c} {a} {b} select"),
                 }
             }
             ExprKind::Call(name, args) if matches!(name.as_str(), "min" | "max" | "abs") => {
@@ -127,7 +157,7 @@ impl Gen<'_> {
                 if parts.len() != if name == "abs" { 1 } else { 2 } {
                     return self.no(format!("'{name}' is given the wrong number of values"));
                 }
-                format!("{name}({})", parts.join(", "))
+                if self.lang == Lang::Ops { format!("{} {name}", parts.join(" ")) } else { format!("{name}({})", parts.join(", ")) }
             }
             ExprKind::Call(name, _) if name == "pow" => return self.no("it uses ** or pow: the GPU only has min, max and abs"),
             ExprKind::Call(name, _) => return self.no(format!("it calls '{name}': the GPU only has min, max and abs")),
@@ -170,4 +200,12 @@ pub fn wgsl(body: &Expr, var: &str, elem: Option<&Ty>, captured: &[(String, Ty)]
     Ok(format!(
         "@group(0) @binding(0) var<storage, read_write> output: array<i32>;\n@group(0) @binding(1) var<storage, read> input: array<i32>;\n@group(0) @binding(2) var<storage, read> captured: array<i32>;\n\n@compute @workgroup_size(64)\nfn bt(@builtin(global_invocation_id) id: vec3<u32>) {{\n    if (id.x >= arrayLength(&output)) {{ return; }}\n    let item = input[id.x];\n    output[id.x] = {expr};\n}}\n"
     ))
+}
+
+/// The kernel for a Vulkan helper, or the reason this body has to run on the CPU. A `gpu each` over a range
+/// has no list to read: its first item is the start.
+pub fn kernel_ops(body: &Expr, var: &str, elem: Option<&Ty>, from_list: bool, captured: &[(String, Ty)]) -> Result<crate::kernel::Kernel, String> {
+    types(elem, body)?;
+    let text = Gen { var, captured, lang: Lang::Ops, why: Default::default() }.run(body)?;
+    crate::kernel::Kernel::from_text(&text, captured.len(), from_list)
 }

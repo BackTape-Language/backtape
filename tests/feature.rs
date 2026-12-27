@@ -45,6 +45,7 @@ fn release(dir: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(&pack).unwrap();
     let built = match name {
         "rust" => env!("CARGO_BIN_EXE_bt-feature-rust"),
+        "vulkan" => env!("CARGO_BIN_EXE_bt-feature-vulkan"),
         _ => env!("CARGO_BIN_EXE_bt-feature-cpp"),
     };
     std::fs::copy(built, pack.join(exe(name))).unwrap();
@@ -244,10 +245,11 @@ fn has(home: &Path, name: &str) -> bool {
     home.join("features").join(VERSION).join(name).join(exe(name)).is_file()
 }
 
-/// A release with the rust and cpp features in it. The windows-arm64 download is not made, so asking for it fails.
+/// A release with the rust, cpp and vulkan features in it. The windows-arm64 download is not made, so asking for it fails.
 fn two(dir: &Path) -> PathBuf {
     release(dir, "rust");
-    release(dir, "cpp")
+    release(dir, "cpp");
+    release(dir, "vulkan")
 }
 
 const ARM_BUILT_IN: bool = cfg!(all(windows, target_arch = "aarch64"));
@@ -280,8 +282,8 @@ fn setup_without_a_flag_and_without_a_terminal_says_how_and_does_not_wait() {
 fn setup_asks_a_or_b_and_b_asks_for_each_one() {
     let dir = scratch("setup-ask");
     let (release, home) = (two(&dir), dir.join("home"));
-    // b: yes to rust, no to cpp (and no to windows-arm64 where it is asked).
-    let custom = setup(&home, Some(&release), &[], Some("b\ny\nn\nn\n"), true);
+    // b: yes to rust, no to cpp and vulkan (and no to windows-arm64 where it is asked).
+    let custom = setup(&home, Some(&release), &[], Some("b\ny\nn\nn\nn\n"), true);
     let (out, err) = text(&custom);
     assert!(custom.status.success(), "{out}{err}");
     assert!(out.contains("[a] Default") && out.contains("[b] Custom"), "{out}");
