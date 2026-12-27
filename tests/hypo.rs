@@ -106,3 +106,45 @@ mod with_the_feature {
         assert!(said.contains("does not have part 3 yet; it has 1"), "{said}");
     }
 }
+
+/// The normal `bt` gives the work to the installed copy, here a script that says what it was asked.
+#[cfg(all(unix, not(feature = "hypo")))]
+mod handing_over {
+    use super::*;
+
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+    fn stand_in(dir: &Path, name: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = dir.join("home/features").join(VERSION).join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join(format!("bt-feature-{name}"));
+        std::fs::write(&program, format!("#!/bin/sh\necho \"{name}: $*\"\nexit 7\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn the_normal_bt_hands_the_build_over() {
+        let dir = scratch("hand-over");
+        stand_in(&dir, "hypo");
+        stand_in(&dir, "windows-arm64");
+        // A file that says it was built with part 1, as `hypo::record` writes it.
+        assert!(bt(&dir, &["build", "-O3", "p.bt", "-o", "made"]).status.success());
+        let mut file = std::fs::read(dir.join("made")).unwrap();
+        file.extend_from_slice(b"\0\xB7BACKTAPE\x05\0\x01");
+        std::fs::write(dir.join("made"), file).unwrap();
+        let cases: [&[&str]; 4] = [
+            &["build", "--hypo", "1", "p.bt"],
+            &["build", "p.bt", "--hypero", "all"],
+            &["build", "--hypo", "1", "--target", "windows-arm64", "p.bt"],
+            &["verify", "made"],
+        ];
+        for args in cases {
+            let out = bt(&dir, args);
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("hypo: {}\n", args.join(" ")));
+            assert_eq!(out.status.code(), Some(7), "{args:?}: the copy's exit code is ours");
+        }
+        let plain = bt(&dir, &["build", "-O3", "p.bt", "-o", "plain"]);
+        assert!(plain.status.success() && plain.stdout.is_empty() && dir.join("plain").exists());
+    }
+}

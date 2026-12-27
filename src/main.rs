@@ -255,7 +255,7 @@ const HELP: &str = "BackTape
       --exe                  macOS arm64: compile C or C++ with clang or gcc, then decompile
   (rust!, c! and cpp! blocks in a .bt file are translated as it is built)
   bt feature add|remove NAME | list | path NAME
-                             optional helpers (rust, cpp, vulkan, windows-arm64), downloaded for this version and checked
+                             optional helpers (rust, cpp, vulkan, hypo, windows-arm64), downloaded for this version and checked
   bt setup toolchain         install the optional helpers in one go (--default, --only NAME,NAME, --list, --carry-over); asks when run by hand
   bt new NAME                make the folder NAME with a starter project: main.bt, a test, bt.toml, README.md
   bt completions zsh|bash|fish   print a tab-completion script (for example: bt completions zsh > ~/.zfunc/_bt)
@@ -764,18 +764,31 @@ fn shader(path: &str, kind: compile::ShaderKind) -> Result<i32, String> {
     Ok(0)
 }
 
-/// The name of the copy of `bt` that `bt feature add windows-arm64` installs.
-const ARM_COPY: &str = "bt-feature-windows-arm64";
+/// The copies of `bt` that `bt feature add` installs, each with something this one lacks.
+const COPIES: [&str; 2] = ["bt-feature-hypo", "bt-feature-windows-arm64"];
 
-fn is_arm_copy() -> bool {
-    std::env::current_exe().is_ok_and(|p| p.file_stem().is_some_and(|s| s == ARM_COPY))
+/// What this program is called: `bt`, or the name of a copy.
+fn own_name() -> &'static str {
+    let stem = std::env::current_exe().ok().and_then(|p| Some(p.file_stem()?.to_str()?.to_string()));
+    COPIES.into_iter().find(|c| stem.as_deref() == Some(c)).unwrap_or("bt")
 }
 
-/// Whether a command may have to build for Windows on arm64.
-fn wants_windows_arm(command: &str, rest: &[String]) -> bool {
-    let built_for_it = |path: &String| std::fs::read(path).is_ok_and(|b| inspect::detect(&b).is_some_and(|k| k.target == Target::WindowsArm));
-    matches!(command, "build" | "verify" | "same")
-        && rest.iter().any(|a| a == feature::WINDOWS_ARM || a == "--polyglot" || command != "build" && built_for_it(a))
+/// The feature a command needs that this `bt` does not have inside.
+fn hands_over_to(command: &str, rest: &[String]) -> Option<&'static str> {
+    let is = |a: &String, what: &dyn Fn(&[u8]) -> bool| std::fs::read(a).is_ok_and(|b| what(&b));
+    let hypo = match command {
+        "build" => rest.iter().any(|a| is_hypo(a)),
+        "verify" => rest.iter().any(|a| is(a, &|b| hypo::recorded(b) != hypo::Parts::NONE)),
+        _ => false,
+    };
+    // First, because the copy with Hyper-O can build for Windows on arm64 as well.
+    if hypo && !feature::built_in(feature::HYPO) {
+        return Some(feature::HYPO);
+    }
+    let for_arm = |b: &[u8]| inspect::detect(b).is_some_and(|k| k.target == Target::WindowsArm);
+    let arm = matches!(command, "build" | "verify" | "same")
+        && rest.iter().any(|a| a == feature::WINDOWS_ARM || a == "--polyglot" || command != "build" && is(a, &for_arm));
+    (arm && !feature::windows_arm_built_in()).then_some(feature::WINDOWS_ARM)
 }
 
 /// Refuses a target this `bt` has not been given.
@@ -797,10 +810,9 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         print!("{HELP}");
         return Ok(0);
     }
-    if !feature::windows_arm_built_in()
-        && !is_arm_copy()
-        && wants_windows_arm(command, rest)
-        && let Some(copy) = feature::installed(feature::WINDOWS_ARM)?
+    if own_name() == "bt"
+        && let Some(name) = hands_over_to(command, rest)
+        && let Some(copy) = feature::installed(name)?
     {
         let status = std::process::Command::new(&copy).args(&args).status().map_err(|e| format!("cannot run {}: {e}", copy.display()))?;
         return Ok(status.code().unwrap_or(1));
@@ -983,7 +995,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
         }
         "version" | "--version" | "-V" => {
             // The copy says what it is: `bt feature add` checks.
-            println!("{} {}", if is_arm_copy() { ARM_COPY } else { "bt" }, env!("CARGO_PKG_VERSION"));
+            println!("{} {}", own_name(), env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
         file if Path::new(file).is_file() => run(file, rest, false),
