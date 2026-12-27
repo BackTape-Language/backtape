@@ -141,7 +141,7 @@ struct Fill<'a> {
 #[cfg(feature = "hypo")]
 impl<'a> Fill<'a> {
     fn of(var: &str, body: &'a [Stmt]) -> Option<Fill<'a>> {
-        if crate::opt::hypo().0 & 1 == 0 {
+        if crate::opt::hypo().0 & crate::hypo::Parts::DEEP == 0 {
             return None;
         }
         let [Stmt::Expr(Expr { kind: ExprKind::Call(name, args), .. })] = body else { return None };

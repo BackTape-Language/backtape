@@ -225,6 +225,8 @@ impl Writer {
             w.num(d as u64);
         };
         match i {
+            #[cfg(feature = "hypo")]
+            Inst::Lanes(..) => unreachable!("only made right before machine code"),
             Inst::Mov(d, a) => {
                 tag(self, 0, *d);
                 self.op(*a);

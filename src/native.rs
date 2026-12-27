@@ -106,6 +106,8 @@ pub struct Regs {
     pub callee: &'static [u8],
     pub fp_caller: &'static [u8],
     pub fp_callee: &'static [u8],
+    /// Whether `Inst::Lanes` also uses the caller-saved registers for whole numbers.
+    pub lanes_change_ints: bool,
 }
 
 pub struct Alloc {
@@ -289,7 +291,7 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
     // Live ranges. Instruction i reads at position 2i and writes at 2i+1; ranges are half open.
     let mut ranges: Vec<Ranges> = vec![Vec::new(); n];
     let mut weight = vec![0u64; n];
-    let mut calls = Vec::new();
+    let (mut calls, mut fp_calls) = (Vec::new(), Vec::new());
     let mut uses = vec![0u32; n];
     let mut moves: Vec<Vec<V>> = vec![Vec::new(); n];
     let mut start = 2u32;
@@ -327,8 +329,11 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
         });
         for (idx, i) in block.insts.iter_mut().enumerate().rev() {
             let at = from + 2 * idx as u32;
-            if i.is_call() {
-                calls.push(at);
+            if i.is_call() || i.is_lanes() {
+                fp_calls.push(at);
+                if i.is_call() || regs.lanes_change_ints {
+                    calls.push(at);
+                }
             }
             if let Inst::Mov(d, Op::V(s)) = *i {
                 moves[d as usize].push(s);
@@ -378,7 +383,8 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
         *r = out;
     }
     calls.sort_unstable();
-    let crosses = |r: &Ranges| {
+    fp_calls.sort_unstable();
+    let crosses = |r: &Ranges, calls: &[u32]| {
         r.iter().any(|&(s, e)| {
             let i = calls.partition_point(|&c| c < s);
             i < calls.len() && calls[i] + 1 < e
@@ -394,7 +400,7 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
     let (mut saved, mut fp_saved) = (Vec::new(), Vec::new());
     for v in by_weight {
         let r = &ranges[v];
-        let across = crosses(r);
+        let across = crosses(r, if float[v] { &fp_calls } else { &calls });
         let (caller, callee, bank) = if float[v] {
             (regs.fp_caller, regs.fp_callee, 32)
         } else {
@@ -655,7 +661,7 @@ mod overflow_tests {
 mod alloc_tests {
     use super::*;
 
-    const TEST_REGS: Regs = Regs { caller: &[9, 10, 11], callee: &[19, 20], fp_caller: &[0, 1], fp_callee: &[8] };
+    const TEST_REGS: Regs = Regs { caller: &[9, 10, 11], callee: &[19, 20], fp_caller: &[0, 1], fp_callee: &[8], lanes_change_ints: true };
 
     /// `f(n) = n + 1`, in a numbering that skips two registers nothing mentions.
     fn add_one() -> Func {

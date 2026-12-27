@@ -50,7 +50,7 @@ pub fn optimize(m: &mut Module) {
         tidy(m);
     }
     #[cfg(feature = "hypo")]
-    if hypo().0 & 1 != 0 {
+    if hypo().0 & (Parts::DEEP | Parts::SIMD) != 0 {
         crate::hypo_loops::run(m);
         tidy(m);
     }

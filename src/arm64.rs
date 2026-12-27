@@ -15,7 +15,12 @@ const REGS: Regs = Regs {
     callee: &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
     fp_caller: &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
     fp_callee: &[8, 9, 10, 11, 12, 13, 14, 15],
+    lanes_change_ints: false,
 };
+
+/// The vector registers that a call may change.
+#[cfg(feature = "hypo")]
+const VECTORS: [u8; 24] = [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
 
 const EQ: u32 = 0;
 const NE: u32 = 1;
@@ -486,6 +491,8 @@ impl Asm {
 
     fn inst(&mut self, f: &Frame, i: &Inst) {
         match i {
+            #[cfg(feature = "hypo")]
+            Inst::Lanes(d, l) => self.lanes(f, *d, l),
             Inst::Mov(d, s) => {
                 if let Loc::Fp(home) = f.alloc.loc[*d as usize] {
                     let x = self.fget(f, *s, home);
@@ -612,6 +619,74 @@ impl Asm {
                 self.done(f, *d, 0);
             }
         }
+    }
+
+    /// x0 counts the trips done, x1 to x4 are the pointers and x7 the trips left: none of them is ever
+    /// given to a value, so the arguments can be read in any order.
+    #[cfg(feature = "hypo")]
+    fn lanes(&mut self, f: &Frame, d: V, l: &Lanes) {
+        use crate::hypo_simd::{Step, plan};
+        let plan = plan(&l.ops, &VECTORS).expect("planned before");
+        self.into(f, l.args[0], 7);
+        for p in 0..l.pointers {
+            self.into(f, l.args[1 + p], 1 + p as u8);
+        }
+        for &(v, arg) in &plan.same {
+            let x = self.get(f, l.args[1 + l.pointers + arg], T0);
+            self.put(0x4E080C00 | (x as u32) << 5 | v as u32); // dup v.2d, x
+        }
+        self.imm(0, 0);
+        let mut out = Vec::new();
+        let compare = 0xF10000FF | plan.trips << 10; // cmp x7, #trips
+        self.put(compare);
+        out.push((self.text.len(), 0x54000000 | LT));
+        self.put(0);
+        let top = self.text.len();
+        for step in &plan.steps {
+            let two = |base: u32, d: u8, a: u8| base | (a as u32) << 5 | d as u32;
+            match *step {
+                Step::Load { d, pointer, offset } => self.put(two(0x3DC00000 | offset / 16 << 10, d, 1 + pointer as u8)),
+                Step::Store { s, pointer, offset } => self.put(two(0x3D800000 | offset / 16 << 10, s, 1 + pointer as u8)),
+                Step::Bin { k, d, a, b } => {
+                    let base = match k {
+                        BinK::Add => 0x4EE08400,
+                        BinK::Sub => 0x6EE08400,
+                        BinK::And => 0x4E201C00,
+                        BinK::Or => 0x4EA01C00,
+                        BinK::Xor => 0x6E201C00,
+                        BinK::FAdd => 0x4E60D400,
+                        BinK::FSub => 0x4EE0D400,
+                        BinK::FMul => 0x6E60DC00,
+                        BinK::FDiv => 0x6E60FC00,
+                        _ => unreachable!("not a lane operation"),
+                    };
+                    self.rrr(base, d, a, b);
+                }
+                Step::Shift { k: BinK::Shl, d, a, by } => self.put(two(0x4F005400 | (64 + by as u32) << 16, d, a)),
+                Step::Shift { d, a, by, .. } => self.put(two(0x6F000400 | (128 - by as u32) << 16, d, a)), // ushr
+                Step::Sqrt { d, a } => self.put(two(0x6EE1F800, d, a)),
+                Step::Check { a } => {
+                    self.put(two(0x4EE0A800, a, a)); // cmlt v.2d, v.2d, #0
+                    self.rrr(0x6EA0A400, a, a, a); // umaxp v.4s
+                    self.fmov_from(T0, a);
+                    out.push((self.text.len(), 0xB5000000 | T0 as u32)); // cbnz
+                    self.put(0);
+                }
+            }
+        }
+        let add = |r: u32, by: u32| 0x91000000 | by << 10 | r << 5 | r;
+        for p in 0..l.pointers as u32 {
+            self.put(add(1 + p, plan.trips * 8));
+        }
+        self.put(add(0, plan.trips));
+        self.put(0xD10000E7 | plan.trips << 10); // sub x7, x7, #trips
+        self.put(compare);
+        let back = (top as i64 - self.text.len() as i64) / 4;
+        self.put(0x54000000 | (back as u32 & 0x7FFFF) << 5 | 10); // b.ge
+        for (at, word) in out {
+            self.patch(at, word | ((self.text.len() - at) as u32 / 4) << 5);
+        }
+        self.done(f, d, 0);
     }
 
     fn epilogue(&mut self, f: &Frame) {
@@ -922,6 +997,10 @@ pub fn generate(module: &Module, target: Target) -> Code {
             asm.guard(overflow);
         }
         let mut f = f.clone();
+        #[cfg(feature = "hypo")]
+        if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
+            crate::hypo_simd::run(&mut f, &VECTORS);
+        }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();
         asm.function(&mut f);

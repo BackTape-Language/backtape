@@ -1,0 +1,26 @@
+// Loops that calculate each element by itself, which Hyper-O does two numbers at a time.
+fn plus(xs: [int], ys: [int], k: int, to: int) { for i in 0..to { ys[i] = xs[i] + k - 1 } }
+fn bits_of(xs: [int], ys: [int]) { for i in 0..len(xs) { ys[i] = (xs[i] << 3 ^ ushr(xs[i], 5)) & ~ys[i] | 1 } }
+fn wave(xs: [float], ys: [float], k: float) { for i in 0..len(xs) { ys[i] = sqrt(abs(-xs[i] * k)) / ys[i] - xs[i] } }
+fn both(xs: [int], ys: [int], zs: [int]) {
+    for i in 0..len(xs) {
+        ys[i] = xs[i] + 1
+        zs[i] = xs[i] * 2
+    }
+}
+
+for n in 0..20 {
+    xs := each i in 0..n -> i * i - 50
+    ys := each i in 0..n -> 0 - i
+    plus(xs, ys, n, n)
+    print! ys
+    bits_of(xs, ys)
+    print! ys
+    fs := each i in 0..n -> float(i) - 4.5
+    gs := each i in 0..n -> float(i) / 3.0
+    wave(fs, gs, 0.7)
+    print! gs
+    // One list under all names: the second line reads what the first one stored.
+    both(xs, xs, xs)
+    print! xs
+}
