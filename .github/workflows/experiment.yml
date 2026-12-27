@@ -1,0 +1,20 @@
+name: Experiment
+on:
+  push:
+    branches: [hypo-cpu]
+permissions:
+  contents: read
+jobs:
+  lanes:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The same system several times, because the runners do not all have the same processor.
+        os: [ubuntu-latest, macos-15-intel]
+        copy: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cc -O2 -funroll-loops -fno-tree-vectorize -fno-slp-vectorize -ffp-contract=off experiment/lanes.c -o lanes 2>/dev/null || cc -O2 -funroll-loops -fno-tree-vectorize -ffp-contract=off experiment/lanes.c -o lanes
+      - run: ./lanes
