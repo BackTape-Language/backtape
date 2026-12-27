@@ -1,0 +1,3 @@
+short_fn_count.bt:2:10: error: this closure takes 1 value, but it is given 2
+  sort(xs, fn(a) { true })
+           ^

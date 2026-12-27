@@ -1,0 +1,3 @@
+match_mixed.bt:1:1: error: a 'match' is over numbers, over text or over names, not a mix
+  match 1 { 1 => print! 1  "a" => print! 2 }
+  ^

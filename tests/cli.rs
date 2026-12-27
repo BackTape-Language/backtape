@@ -1291,3 +1291,24 @@ fn a_mistyped_command_is_answered_shortly() {
     assert!(said.contains("did you mean 'build'?") && said.lines().count() <= 3, "{said}");
     assert!(!run("zzzzzz").contains("did you mean"));
 }
+
+/// The far too long list has to be refused before any memory is asked for: a system that promises
+/// everything would swap until it stops.
+#[test]
+fn slices_and_filled_lists_stop_where_they_should() {
+    let dir = scratch("fill-stops");
+    for (program, said) in [
+        ("n := -1\nprint! [0; n]\n", "p.bt:2: a list cannot have a length of -1"),
+        ("n := 0\nprint! [str(n); n - 5]\n", "p.bt:2: a list cannot have a length of -5"),
+        ("print! len([0; 9000000000000000000])\n", "out of memory"),
+        ("print! [1, 2][1..5]\n", "p.bt:1: slice 1..5 is outside length 2"),
+        ("print! \"abc\"[4..]\n", "p.bt:1: slice 4..3 is outside length 3"),
+    ] {
+        std::fs::write(dir.join("p.bt"), program).unwrap();
+        for flags in [&["run", "p.bt"][..], &["run", "--interpret", "p.bt"], &["run", "-O3", "p.bt"]] {
+            let o = run(&dir, env!("CARGO_BIN_EXE_bt"), flags);
+            let err = String::from_utf8_lossy(&o.stderr).into_owned();
+            assert!(!o.status.success() && err.contains(said), "{program}{flags:?}: {err}");
+        }
+    }
+}

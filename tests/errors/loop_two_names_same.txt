@@ -1,0 +1,3 @@
+loop_two_names_same.bt:1:10: error: the loop needs two different names, not 'a' twice
+  for a, a in [1] { print! a }
+           ^
