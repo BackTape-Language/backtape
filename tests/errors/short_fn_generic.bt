@@ -1,0 +1,2 @@
+fn ch<T, U>(xs: [T], f: fn(T) -> U) -> [U] { each x in xs -> f(x) }
+print! ch([1], fn(x) { x + "a" })

@@ -827,7 +827,12 @@ impl Checker<'_> {
                     }
                     _ => None,
                 };
+                let before = self.errors.len();
                 let got = self.value(a, hint.as_ref())?;
+                // A mistake inside a closure leaves its result unknown: say only the mistake.
+                if self.errors.len() > before && matches!(a.kind, ExprKind::Lambda { .. }) {
+                    return Err(self.errors.pop().unwrap());
+                }
                 if got != Ty::Never && !self.types.unify(want, &got, &t.generics, &mut bound)? {
                     return err(a, format!("expected {}, found {}", written(want), self.name_of(&got)));
                 }
