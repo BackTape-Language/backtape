@@ -2147,7 +2147,8 @@ os "linux-x64" {
     fn __nr_dup3() -> int { 292 }
     fn __nr_execve() -> int { 59 }
     fn __nr_wait4() -> int { 61 }
-    fn __nr_sigaction() -> int { 13 }
+    fn __nr_sigprocmask() -> int { 14 }
+    fn __nr_sigtimedwait() -> int { 128 }
 }
 
 os "linux-arm64" {
@@ -2168,7 +2169,8 @@ os "linux-arm64" {
     fn __nr_dup3() -> int { 24 }
     fn __nr_execve() -> int { 221 }
     fn __nr_wait4() -> int { 260 }
-    fn __nr_sigaction() -> int { 134 }
+    fn __nr_sigprocmask() -> int { 135 }
+    fn __nr_sigtimedwait() -> int { 137 }
 }
 
 os "linux-x64" "linux-arm64" {
@@ -2341,8 +2343,9 @@ os "linux-exe" {
         }
 
         fds := __alloc(32)
-        if syscall!(__nr_pipe2(), fds, 0) < 0 { return 0 }
-        if syscall!(__nr_pipe2(), fds + 8, 0) < 0 {
+        // O_CLOEXEC: a helper that another thread starts must not keep these pipes open.
+        if syscall!(__nr_pipe2(), fds, 524288) < 0 { return 0 }
+        if syscall!(__nr_pipe2(), fds + 8, 524288) < 0 {
             __os_close(peek32(fds))
             __os_close(peek32(fds + 4))
             return 0
@@ -2362,10 +2365,6 @@ os "linux-exe" {
         if pid == 0 {
             syscall!(__nr_dup3(), ra, 0, 0)
             syscall!(__nr_dup3(), wb, 1, 0)
-            __os_close(ra)
-            __os_close(wa)
-            __os_close(rb)
-            __os_close(wb)
             syscall!(__nr_execve(), path, args, env)
             syscall!(__nr_exit_group(), 127)
         }
@@ -2377,14 +2376,16 @@ os "linux-exe" {
             return 0
         }
 
-        // A helper that dies early would kill this program with SIGPIPE on the write: ignore it meanwhile.
-        act := __alloc(32)
-        old := __alloc(32)
-        poke64(act, 1)
-        poke64(act + 8, 0)
-        poke64(act + 16, 0)
-        poke64(act + 24, 0)
-        syscall!(__nr_sigaction(), 13, act, old, 8)
+        // A helper that dies early would kill this program with SIGPIPE on the write. This thread holds that
+        // signal back meanwhile (bit 12 is signal 13) and takes one that came before it lets signals in again.
+        // Other threads and the rest of the program keep their own setting.
+        mask := __alloc(8)
+        old := __alloc(8)
+        now := __alloc(16)
+        poke64(mask, 4096)
+        poke64(now, 0)
+        poke64(now + 8, 0)
+        syscall!(__nr_sigprocmask(), 0, mask, old, 8)
         done := 0
         if __vk_write_all(wa, req, size) == 1 {
             status := __alloc(8)
@@ -2396,7 +2397,8 @@ os "linux-exe" {
         __os_close(wa)
         __os_close(rb)
         syscall!(__nr_wait4(), pid, 0, 0, 0)
-        syscall!(__nr_sigaction(), 13, old, 0, 8)
+        syscall!(__nr_sigtimedwait(), mask, 0, now, 8)
+        syscall!(__nr_sigprocmask(), 2, old, 0, 8)
         done
     }
 }

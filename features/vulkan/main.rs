@@ -319,6 +319,14 @@ struct SubmitInfo {
     signals: *const u64,
 }
 
+#[repr(C)]
+struct MemoryBarrier {
+    s_type: u32,
+    next: *const c_void,
+    from: u32,
+    to: u32,
+}
+
 type Alloc = *const c_void;
 type Get = unsafe extern "system" fn(Handle, *const c_char) -> Handle;
 
@@ -360,6 +368,7 @@ struct Gpu {
     bind_pipeline: unsafe extern "system" fn(Handle, u32, u64),
     bind_sets: unsafe extern "system" fn(Handle, u32, u64, u32, u32, *const u64, u32, *const u32),
     dispatch: unsafe extern "system" fn(Handle, u32, u32, u32),
+    barrier: unsafe extern "system" fn(Handle, u32, u32, u32, u32, *const MemoryBarrier, u32, *const c_void, u32, *const c_void),
     end: unsafe extern "system" fn(Handle) -> i32,
     submit: unsafe extern "system" fn(Handle, u32, *const SubmitInfo, u64) -> i32,
     wait_idle: unsafe extern "system" fn(Handle) -> i32,
@@ -373,10 +382,12 @@ unsafe fn has_extension(list: &[ExtensionProperties], name: &str) -> bool {
 /// and the instance are never closed: the program does one job and exits.
 unsafe fn start() -> Result<Gpu, String> {
     let library = library_names().iter().map(|n| open_library(n)).find(|h| !h.is_null()).ok_or("the Vulkan library is not installed")?;
-    let get: Get = std::mem::transmute_copy::<Handle, Get>(&symbol(library, "vkGetInstanceProcAddr"));
-    if (get as usize) == 0 {
+    // Checked before it becomes a function pointer: Rust assumes that one of those is never null.
+    let entry = symbol(library, "vkGetInstanceProcAddr");
+    if entry.is_null() {
         return Err("the Vulkan library has no vkGetInstanceProcAddr".into());
     }
+    let get: Get = std::mem::transmute_copy::<Handle, Get>(&entry);
 
     let create_instance: unsafe extern "system" fn(*const InstanceCreateInfo, Alloc, *mut Handle) -> i32 = load(get, null_mut(), "vkCreateInstance")?;
     let instance_extensions: unsafe extern "system" fn(*const c_char, *mut u32, *mut ExtensionProperties) -> i32 =
@@ -496,6 +507,7 @@ unsafe fn start() -> Result<Gpu, String> {
             bind_pipeline: load(device_proc, device, "vkCmdBindPipeline")?,
             bind_sets: load(device_proc, device, "vkCmdBindDescriptorSets")?,
             dispatch: load(device_proc, device, "vkCmdDispatch")?,
+            barrier: load(device_proc, device, "vkCmdPipelineBarrier")?,
             end: load(device_proc, device, "vkEndCommandBuffer")?,
             submit: load(device_proc, device, "vkQueueSubmit")?,
             wait_idle: load(device_proc, device, "vkQueueWaitIdle")?,
@@ -608,6 +620,10 @@ impl Gpu {
         (self.bind_pipeline)(commands, 1, pipeline);
         (self.bind_sets)(commands, 1, pipe_layout, 0, 1, &set, 0, null());
         (self.dispatch)(commands, n.div_ceil(64) as u32, 1, 1);
+        // What the shader wrote (0x40, compute stage 0x800) is made visible to the CPU (0x2000, host stage 0x4000).
+        // Waiting for the queue does not promise that by itself.
+        let visible = MemoryBarrier { s_type: 46, next: null(), from: 0x40, to: 0x2000 };
+        (self.barrier)(commands, 0x800, 0x4000, 0, 1, &visible, 0, null(), 0, null());
         ok((self.end)(commands), "ending the command buffer")?;
         let submit = SubmitInfo {
             s_type: 4,
