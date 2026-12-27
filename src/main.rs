@@ -12,6 +12,7 @@ mod ezwrap;
 mod feature;
 mod fmt;
 mod git;
+mod hypo;
 mod image;
 mod inline;
 mod inspect;
@@ -237,6 +238,8 @@ const HELP: &str = "BackTape
   bt test [PATH...]          run the test_ functions of files or folders, each in its own process (--filter NAME, --list)
   bt lsp                     language server for editors: shows mistakes while you type, formats on request (stdin and stdout)
   -O0 -O1 -O2 -O3            optimisation level for run, build and check (default -O2); none changes any result
+      --hypo PARTS           (build only) Hyper-O: a slower build for a faster program; needs bt feature add hypo.
+                             PARTS is 1 (deeper optimiser), 2 (learn from a run), 3 (search), several such as 1+2, or all
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
   bt inspect FILE            say what a built file is: kind, target, version, -O level, mirrored or stripped
@@ -277,6 +280,12 @@ fn level_flag(arg: &str) -> Option<u8> {
         [d @ b'0'..=b'3'] => Some(d - b'0'),
         _ => None,
     }
+}
+
+const ONLY_BUILD: &str = "--hypo goes with bt build: it takes longer, for a program you keep";
+
+fn is_hypo(flag: &str) -> bool {
+    flag == "--hypo" || flag == "--hypero"
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -322,6 +331,12 @@ fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts into a program's constants what it says about itself: how it was built, and maybe its source.
+fn label(module: &mut ir::Module, source: Option<&str>, path: &Path) {
+    module.data.extend(hypo::record(opt::hypo()));
+    module.data.extend(btb::embed(source, opt::level(), &base_name(path)));
+}
+
 /// A Python extension module for `target`. `keep_source` tucks the source inside.
 fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_source: bool) -> Result<Vec<u8>, String> {
     allowed(target)?;
@@ -330,7 +345,7 @@ fn python_module(source: &str, path: &Path, target: Target, name: &str, keep_sou
     }
     let mut module = compile::compile_module(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
-    module.data.extend(btb::embed(keep_source.then_some(source), opt::level(), &base_name(path)));
+    label(&mut module, keep_source.then_some(source), path);
     let arm = target.arm();
     let mut code = if arm { arm64::generate(&module, target) } else { x64::generate(&module, target) };
     let fixup = if arm { arm64::relocate } else { x64::relocate };
@@ -347,7 +362,7 @@ fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, 
     allowed(target)?;
     let (mut module, header, signatures) = compile::compile_clib(source, path, target, name)
         .map_err(|e| e.show(&path.display().to_string(), source))?;
-    module.data.extend(btb::embed(mirror.then_some(source), opt::level(), &base_name(path)));
+    label(&mut module, mirror.then_some(source), path);
     if target == Target::Wasm {
         // Where a function starts is its number; the table travels beside the code.
         let numbers: Vec<usize> = (0..module.funcs.len()).collect();
@@ -416,7 +431,7 @@ fn build_library(source: &str, input: &Path, out: Option<PathBuf>, target: Targe
 fn executable(source: &str, path: &Path, target: Target, keep_source: bool) -> Result<Vec<u8>, String> {
     allowed(target)?;
     let mut module = build_module(source, path, target)?;
-    module.data.extend(btb::embed(keep_source.then_some(source), opt::level(), &base_name(path)));
+    label(&mut module, keep_source.then_some(source), path);
     if target == Target::Wasm {
         return wasm::write(&module, wasm::Kind::Program).map_err(|why| format!("{}: {why}", path.display()));
     }
@@ -626,10 +641,11 @@ fn tryout(path: &str, args: &[String]) -> Result<i32, String> {
 }
 
 fn build(args: &[String]) -> Result<i32, String> {
-    let usage = "usage: bt build FILE [-o NAME] [--target T] [--btb] [--polyglot] [--strip] [--python] [--lib [--mirror]] [-O0..-O3]";
+    let usage = "usage: bt build FILE [-o NAME] [--target T] [--btb] [--polyglot] [--strip] [--python] [--lib [--mirror]] [-O0..-O3 | --hypo PARTS]";
     let (mut input, mut out, mut target) = (None, None, None);
     let (mut portable, mut polyglot_file, mut keep, mut python_file) = (false, false, true, false);
     let (mut library, mut mirror) = (false, false);
+    let (mut level, mut parts) = (None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -645,13 +661,31 @@ fn build(args: &[String]) -> Result<i32, String> {
             "--lib" => library = true,
             "--mirror" => mirror = true,
             "--strip" => keep = false,
-            flag if level_flag(flag).is_some() => opt::set_level(level_flag(flag).unwrap_or(2)),
+            flag if is_hypo(flag) => parts = Some(hypo::parse_any(rest.next().ok_or(hypo::NEEDS_CHOICE)?)?),
+            flag if level_flag(flag).is_some() => level = Some(flag),
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n{usage}")),
             file if input.is_none() => input = Some(PathBuf::from(file)),
             _ => return Err(usage.into()),
         }
     }
+    if let (Some(_), Some(level)) = (parts, level) {
+        return Err(format!("--hypo starts from -O3 and cannot be combined with {level}"));
+    }
+    if parts.is_some() && input.is_none() {
+        // Without quotes the shell ends the command at the '&'.
+        return Err(format!("no file to build (if you wrote 1&2, put quotes around \"1&2\", or write 1+2)\n{usage}"));
+    }
     let input = input.ok_or(usage)?;
+    if let Some(n) = level.and_then(|l| level_flag(l)) {
+        opt::set_level(n);
+    }
+    if let Some(parts) = parts {
+        if !cfg!(feature = "hypo") {
+            return Err(hypo::NOT_INSTALLED.into());
+        }
+        opt::set_level(3);
+        opt::set_hypo(hypo::ready(parts)?);
+    }
     let source = read_source(&input)?;
     portable |= out.as_ref().is_some_and(|o| o.extension().is_some_and(|e| e == "btb"));
     if mirror && !library {
@@ -692,7 +726,8 @@ fn build(args: &[String]) -> Result<i32, String> {
         }
         (out.unwrap_or_else(|| default("cmd")), polyglot::script(&programs).into_bytes())
     } else if portable {
-        let module = build_module(&source, &input, Target::Vm)?;
+        let mut module = build_module(&source, &input, Target::Vm)?;
+        module.data.extend(hypo::record(opt::hypo()));
         (out.unwrap_or_else(|| default("btb")), btb::encode(&module, keep.then_some(source.as_str()), opt::level(), &base_name(&input)))
     } else {
         let target = target.or_else(Target::host).ok_or("this computer has no native target; use --btb, or --target to build for another one")?;
@@ -782,6 +817,8 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                     allow_edited();
                 } else if let Some(n) = level_flag(flag) {
                     opt::set_level(n);
+                } else if is_hypo(flag) {
+                    return Err(ONLY_BUILD.into());
                 } else {
                     break;
                 }
@@ -805,6 +842,7 @@ fn cli(args: Vec<String>) -> Result<i32, String> {
                 match level_flag(flag) {
                     Some(n) => opt::set_level(n),
                     None if flag == "--allow-edited" => allow_edited(),
+                    None if is_hypo(flag) => return Err(ONLY_BUILD.into()),
                     None => break,
                 }
                 rest = &rest[1..];

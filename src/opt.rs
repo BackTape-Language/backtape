@@ -1,5 +1,6 @@
 //! Small, quick passes over the IR: inlining, folding, copy propagation, dead code removal.
 
+use crate::hypo::Parts;
 use crate::ir::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -19,6 +20,17 @@ pub fn set_level(n: u8) {
 
 pub fn level() -> u8 {
     LEVEL.load(Ordering::Relaxed)
+}
+
+static HYPO: AtomicU8 = AtomicU8::new(0);
+
+/// The parts of Hyper-O that run after the level's own passes.
+pub fn set_hypo(parts: Parts) {
+    HYPO.store(parts.0, Ordering::Relaxed);
+}
+
+pub fn hypo() -> Parts {
+    Parts(HYPO.load(Ordering::Relaxed))
 }
 
 pub fn optimize(m: &mut Module) {

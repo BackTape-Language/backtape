@@ -1,6 +1,6 @@
 //! `bt inspect`: what a compiled file says about itself.
 
-use crate::btb;
+use crate::{btb, hypo};
 use crate::compile::Target;
 use crate::image::{self, Arch, Os};
 
@@ -55,7 +55,12 @@ pub fn inspect(file: &[u8]) -> Result<String, String> {
         return Ok(out);
     };
     out += &format!("built from: {}\n", m.name);
-    out += &format!("built by: bt {}.{}.{}\noptimisation: -O{}\n", m.version[0], m.version[1], m.version[2], m.level);
+    out += &format!("built by: bt {}.{}.{}\noptimisation: -O{}", m.version[0], m.version[1], m.version[2], m.level);
+    let parts = hypo::recorded(file);
+    if parts != hypo::Parts::NONE {
+        out += &format!(", Hyper-O {parts}");
+    }
+    out += "\n";
     let source = if btb::is_btb(file) { btb::decode(file).and_then(|b| b.source) } else { btb::embedded_source(file) };
     out += &match source {
         Some(s) if m.mirrored => format!("source: mirrored, {} bytes inside\n", s.len()),

@@ -75,7 +75,7 @@ fn new(args: &[String]) -> Result<i32, String> {
 /// Every command, with the flags that follow it. A test keeps this in step with `bt --help`.
 const COMMANDS: &[(&str, &[&str])] = &[
     ("run", &["-O0", "-O1", "-O2", "-O3", "--interpret", "--allow-edited"]),
-    ("build", &["-o", "--target", "--btb", "--polyglot", "--strip", "--python", "--lib", "--mirror", "-O0", "-O1", "-O2", "-O3", "--allow-edited"]),
+    ("build", &["-o", "--target", "--btb", "--polyglot", "--strip", "--python", "--lib", "--mirror", "--hypo", "-O0", "-O1", "-O2", "-O3", "--allow-edited"]),
     ("check", &["-O0", "-O1", "-O2", "-O3", "--allow-edited"]),
     ("ezwrap", &["-o"]),
     ("fmt", &["--check"]),
