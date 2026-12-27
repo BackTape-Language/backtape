@@ -114,6 +114,13 @@ mod with_the_feature {
         [said(Command::new(&exe), at), said(interpreted, at)]
     }
 
+    fn copy_folder(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for file in std::fs::read_dir(from).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()) {
+            std::fs::copy(&file, to.join(file.file_name().unwrap())).unwrap();
+        }
+    }
+
     fn same_as_unoptimised(dir: &Path, source: &Path, at: &Path) -> Said {
         let want = both(dir, source, &["-O0"], at);
         for choice in CHOICES {
@@ -138,8 +145,12 @@ mod with_the_feature {
                 let (dir, files, next) = (dir.join(worker.to_string()), &files, &next);
                 std::fs::create_dir_all(&dir).unwrap();
                 scope.spawn(move || {
+                    // Some programs read or write files beside them, so each worker runs in a copy.
+                    for folder in ["programs", "examples"] {
+                        copy_folder(&root.join(if folder == "programs" { "tests/programs" } else { folder }), &dir.join(folder));
+                    }
                     while let Some(file) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        let (out, _, _) = same_as_unoptimised(&dir, file, file.parent().unwrap());
+                        let (out, _, _) = same_as_unoptimised(&dir, file, &dir.join(file.parent().unwrap().file_name().unwrap()));
                         if let Ok(want) = std::fs::read_to_string(file.with_extension("out")) {
                             assert_eq!(out.replace("\r\n", "\n"), want.replace("\r\n", "\n"), "{}", file.display());
                         }
