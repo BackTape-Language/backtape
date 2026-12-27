@@ -52,6 +52,11 @@ The ceiling was measured on 2026-12-27 on macOS arm64 by writing each program in
 
 (Millions of cycles. The goal is about half of the possible saving.)
 
+**Correction, 2026-12-27.** The row for `sieve` is wrong. The C program started from memory that is already
+zero, while the BackTape program fills its list with 20 million calls of `push`. That fill is about 100 of its
+269 million cycles, and no loop pass changes it. Written by hand, the loop that crosses numbers off goes from
+94 to 83. A goal of 15% for this program cannot be reached with loop passes alone.
+
 **Parts 2 and 3 have no goal yet, because their ceilings are not measured.** Four of six estimates in phase 1 of the speed work were wrong, so each part starts with a hand-made experiment that shows what it could gain. If the experiment shows little, the result is reported to the owner before the part is built.
 
 Build time for a program the size of the benchmarks: part 1 under a second; part 2 adds the practice run; part 3 up to about a minute.

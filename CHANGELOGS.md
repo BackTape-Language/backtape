@@ -6,6 +6,11 @@ The newest section is the notes of the next release.
 
 ### Added
 
+- **Hyper-O, first step: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs,
+  as an optional feature. `PARTS` is `1` (a deeper optimiser), `2` (learn from a run), `3` (search), several such
+  as `1+2`, or `all`; `hypero` is accepted for `hypo`. This step is the way in: choosing parts, the download, and
+  `bt inspect` and `bt verify` for what was built. Only part 1 can be chosen so far, and it has no passes yet, so
+  the program is the one `-O3` makes. A `.btb` built this way still runs on a `bt` without the feature.
 - **The Vulkan backend.** A `gpu each`
   body is now also written as a *kernel*, a postfix list of operations (`src/kernel.rs`), from the same checked
   expression as the Metal and WGSL text, so the three agree on what is allowed. `src/spirv.rs` turns a kernel
