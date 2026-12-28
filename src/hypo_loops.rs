@@ -595,22 +595,22 @@ mod tests {
 
     #[test]
     fn a_loop_gets_a_fast_copy_without_checks_or_loads() {
-        // Whether the loop checks one index of one list twice: `hypo_known` drops the second check and its loads.
-        for (body, twice) in [
-            ("j := 0\nwhile j < n { xs[j] = j\n j += d }\nj", false),
-            ("s := 0\nfor i in 0..n { s += xs[i] }\ns", false),
-            ("for i in 0..n { xs[i] = ys[i] }\n0", false),
-            ("for i in 0..len(xs) { xs[i] += 1 }\n0", false),
-            ("i := 0\nwhile i < len(xs) { xs[i] += 1\n i += 1 }\n0", false),
-            ("zs := xs\nfor i in 0..n { zs[i] = xs[i] + 1 }\n0", true),
-            ("s := 0\nfor i in 0..n { if xs[i] > 3 { s += xs[i] } }\ns", true),
+        // Two of them check one index of one list twice. There `hypo_known` drops the second check and its loads, and
+        // this is what is left of the loop as it was.
+        for (body, left) in [
+            ("j := 0\nwhile j < n { xs[j] = j\n j += d }\nj", None),
+            ("s := 0\nfor i in 0..n { s += xs[i] }\ns", None),
+            ("for i in 0..n { xs[i] = ys[i] }\n0", None),
+            ("for i in 0..len(xs) { xs[i] += 1 }\n0", None),
+            ("i := 0\nwhile i < len(xs) { xs[i] += 1\n i += 1 }\n0", None),
+            ("zs := xs\nfor i in 0..n { zs[i] = xs[i] + 1 }\n0", Some((1, 2, 15))),
+            ("s := 0\nfor i in 0..n { if xs[i] > 3 { s += xs[i] } }\ns", Some((1, 2, 20))),
         ] {
             let (plain, fast) = compiled(&alone(body));
             let (before, after) = (loops(&plain, "f"), loops(&fast, "f"));
             assert_eq!(after.len(), before.len() + 1, "{body}: {before:?} {after:?}");
             assert!(after.iter().any(|l| l.0 == 0 && l.1 == 0), "{body}: {after:?}");
-            let kept = if twice { after.iter().any(|l| (l.0, l.1) == (1, 2)) } else { after.contains(&before[0]) };
-            assert!(kept, "{body}: the loop as it was is gone: {before:?} {after:?}");
+            assert!(after.contains(&left.unwrap_or(before[0])), "{body}: the loop as it was is gone: {before:?} {after:?}");
         }
     }
 
