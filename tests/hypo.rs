@@ -250,7 +250,7 @@ mod with_the_feature {
     fn a_part_that_is_not_there_yet_is_refused() {
         let dir = scratch("later");
         let said = fails(&dir, &["build", "--hypo", "1+3", "p.bt", "-o", "p"]);
-        assert!(said.contains("does not have part 3 yet; it has 1+4+5+6+7"), "{said}");
+        assert!(said.contains("does not have part 3 yet; it has 1+4+5+6+7+8"), "{said}");
     }
 
     /// Whatever the place in a batch: the trips before an overflow are done, that trip stops.
@@ -293,11 +293,21 @@ mod with_the_feature {
                 scope.spawn(move || {
                     std::fs::create_dir_all(&dir).unwrap();
                     std::fs::write(dir.join("c.bt"), program.split_once('\n').unwrap().1).unwrap();
-                    let [want, got] = [["-O0"].as_slice(), &["--hypo", parts]].map(|flags| {
+                    let run = |flags: &[&str], avx: &str| {
                         ok(&dir, &[&["build", "c.bt", "-o", "c.exe"], flags].concat());
-                        said(Command::new(dir.join("c.exe")), &dir)
-                    });
-                    assert_eq!(got, want, "{program}");
+                        let mut c = Command::new(dir.join("c.exe"));
+                        c.env("ROSETTA_ADVERTISE_AVX", avx);
+                        said(c, &dir)
+                    };
+                    let want = run(&["-O0"], "0");
+                    assert_eq!(run(&["--hypo", parts], "0"), want, "{program}");
+                    // An Intel program on a Mac with Rosetta, with AVX2 and without.
+                    let rosetta = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                        && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success());
+                    for avx in if rosetta { &["1", "0"][..] } else { &[] } {
+                        let flags = ["--hypo", parts, "--target", "macos-x64"];
+                        assert_eq!(run(&flags, avx), want, "AVX2 {avx}: {program}");
+                    }
                 });
             }
         });
@@ -305,12 +315,12 @@ mod with_the_feature {
 
     #[test]
     fn loops_on_all_cores_do_what_they_did() {
-        all_do_what_they_did("cores", include_str!("cores.txt"), "1+4+5+6");
+        all_do_what_they_did("cores", include_str!("cores.txt"), "1+4+5+6+8");
     }
 
     #[test]
     fn inner_loops_that_run_for_several_trips_do_what_they_did() {
-        all_do_what_they_did("pairs", include_str!("pairs.txt"), "4");
+        all_do_what_they_did("pairs", include_str!("pairs.txt"), "4+8");
     }
 
     /// A program that asks for nothing becomes what it says; one that asks is built normally.

@@ -428,11 +428,15 @@ def fuzz_lists(first, count, make=list_loops, target=None):
         with tempfile.TemporaryDirectory() as d:
             src, said = os.path.join(d, "p.bt"), []
             open(src, "w").write(make(seed))
-            for flags in (["-O0"], ["--hypo", "1+4+5+6"], ["--hypo", "4" if make is pair_loops else "ahead"]):
+            ways = [(["-O0"], None), (["--hypo", "1+4+5+6"], None), (["--hypo", "4" if make is pair_loops else "ahead"], None)]
+            if make in (lane_loops, pair_loops) and (target or "").endswith("-x64"):
+                # Rosetta can run AVX2, but says so only when told to. Without it the program takes its narrow loops.
+                ways += [(["--hypo", "cpu"], "1")] + ([(["--hypo", "cpu"], "0")] if target == "macos-x64" else [])
+            for flags, avx in ways:
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
                 built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d)
                 try:
-                    said.append(run([exe], d, 3 if make is pair_loops and not said else 60) if built[0] == 0 else ("build", built[2]))
+                    said.append(run([exe], d, 3 if make is pair_loops and not said else 60, avx) if built[0] == 0 else ("build", built[2]))
                 except subprocess.TimeoutExpired:
                     if not said:
                         return seed, True, 0  # It never ends, so there is nothing to compare.
@@ -447,8 +451,9 @@ def fuzz_lists(first, count, make=list_loops, target=None):
     print(f"{count} programs of {make.__name__}, {sum(r[2] != 0 for r in results)} of them stop, {len(bad)} failing" + (f": seeds {bad[:10]}" if bad else ""))
     return len(bad)
 
-def run(cmd, cwd, timeout=60):
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=timeout)
+def run(cmd, cwd, timeout=60, avx=None):
+    env = {**os.environ, "ROSETTA_ADVERTISE_AVX": avx} if avx else None
+    p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=timeout, env=env)
     return p.returncode, p.stdout, p.stderr
 
 def main():

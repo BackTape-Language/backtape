@@ -13,7 +13,7 @@ const NAMES: [&str; 8] = ["deep", "learn", "search", "simd", "threads", "memo", 
 impl Parts {
     pub const NONE: Parts = Parts(0);
     /// What this version has.
-    pub const READY: Parts = Parts(Self::DEEP | Self::SIMD | Self::THREADS | Self::MEMO | Self::AHEAD);
+    pub const READY: Parts = Parts(Self::DEEP | Self::SIMD | Self::THREADS | Self::MEMO | Self::AHEAD | Self::CPU);
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
     pub const DEEP: u8 = 1;
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
@@ -24,6 +24,7 @@ impl Parts {
     pub const MEMO: u8 = 1 << 5;
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
     pub const AHEAD: u8 = 1 << 6;
+    pub const CPU: u8 = 1 << 7;
 }
 
 impl fmt::Display for Parts {
@@ -56,7 +57,8 @@ pub fn parse_any(text: &str) -> Result<Parts, String> {
 pub fn ready(parts: Parts) -> Result<Parts, String> {
     let missing = Parts(parts.0 & !Parts::READY.0);
     if missing == Parts::NONE {
-        return Ok(parts);
+        // What `cpu` makes faster are the loops of `simd`.
+        return Ok(if parts.0 & Parts::CPU != 0 { Parts(parts.0 | Parts::SIMD) } else { parts });
     }
     let word = if missing.0.count_ones() == 1 { "part" } else { "parts" };
     Err(format!("this version of Hyper-O does not have {word} {missing} yet; it has {}", Parts::READY))
@@ -110,8 +112,9 @@ mod tests {
     #[test]
     fn all_means_what_this_version_has() {
         assert_eq!(parse_any("all").and_then(ready).unwrap(), Parts::READY);
-        assert_eq!(ready(Parts(2)).unwrap_err(), "this version of Hyper-O does not have part 2 yet; it has 1+4+5+6+7");
-        assert_eq!(ready(Parts(7)).unwrap_err(), "this version of Hyper-O does not have parts 2+3 yet; it has 1+4+5+6+7");
+        assert_eq!(ready(Parts(2)).unwrap_err(), "this version of Hyper-O does not have part 2 yet; it has 1+4+5+6+7+8");
+        assert_eq!(ready(Parts(7)).unwrap_err(), "this version of Hyper-O does not have parts 2+3 yet; it has 1+4+5+6+7+8");
+        assert_eq!(ready(Parts(Parts::CPU)).unwrap(), Parts(Parts::CPU | Parts::SIMD));
     }
 
     #[test]
