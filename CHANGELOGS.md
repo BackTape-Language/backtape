@@ -32,6 +32,7 @@ The newest section is the notes of the next release.
   After `x % 2 == 0`, `x / 2` is one shift. A test such as `x & 1 == 0` is one instruction and a jump. On x64 a checked
   multiplication is one instruction and a jump, and on ARM `x * 2` and `x * 3` are additions. On an M5 that takes 20%
   off a program that counts Collatz steps.
+  On x64 too, an element of a list is now read or written with one instruction: 15% off the quicksort on that Xeon.
 - **Hyper-O part 4, `simd`.** Loops that calculate each element of a list by itself, such as
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number

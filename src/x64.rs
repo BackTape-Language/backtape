@@ -391,6 +391,31 @@ impl Asm {
         }
     }
 
+    /// The load or store of one element of a list: `mov` with `[base + 8 * index]`.
+    #[cfg(feature = "hypo")]
+    fn element(&mut self, f: &Frame, insts: &[Inst]) -> bool {
+        let Some((base, index)) = crate::native::element(insts, &f.alloc.uses) else { return false };
+        let (n, m) = (self.get(f, base, RAX), self.get(f, index, RCX));
+        let (opcode, r) = match &insts[2] {
+            Inst::Load(d, ..) => (0x8B, Self::dest(f, *d)),
+            Inst::Store(_, _, v, _) => (0x89, self.get(f, *v, RDX)),
+            _ => unreachable!("not an element"),
+        };
+        self.byte(0x48 | (r >> 3) << 2 | (m >> 3) << 1 | n >> 3);
+        self.byte(opcode);
+        // Without a distance, rbp and r13 as the base would mean something else.
+        let far = n & 7 == RBP;
+        self.byte((far as u8) << 6 | (r & 7) << 3 | 4);
+        self.byte(3 << 6 | (m & 7) << 3 | n & 7);
+        if far {
+            self.byte(0);
+        }
+        if let Inst::Load(d, ..) = &insts[2] {
+            self.done(f, *d, r);
+        }
+        true
+    }
+
     /// Sets the flags for `a & mask`.
     fn test(&mut self, f: &Frame, a: Op, mask: Op) {
         let x = self.get(f, a, RAX);
@@ -1608,8 +1633,15 @@ impl Asm {
             let (product, bits) = (None::<(usize, V, Op, Op)>, None::<(Op, Op)>);
             let ends = product.map(|p| p.0).or(checked).unwrap_or(fused.is_some() as usize + bits.is_some() as usize);
             let count = block.insts.len() - ends;
-            for i in &block.insts[..count] {
-                self.inst(&frame, i);
+            let mut at = 0;
+            while at < count {
+                #[cfg(feature = "hypo")]
+                if crate::opt::deep() && self.element(&frame, &block.insts[at..count]) {
+                    at += 3;
+                    continue;
+                }
+                self.inst(&frame, &block.insts[at]);
+                at += 1;
             }
             if let Some((_, p, a, b)) = product {
                 // `imul` sets the overflow flag, and the moves after it leave it be.
