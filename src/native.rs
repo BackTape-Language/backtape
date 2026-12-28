@@ -751,6 +751,7 @@ mod tests {
         }
         assert_ne!(super::HAS_AVX2, super::STACK_FLOOR);
         let own = crate::compile::compile(&format!("print! peek64({word})\n"), std::path::Path::new("t.bt"), crate::compile::Target::LinuxX64);
-        assert!(own.is_err(), "a program could write to it");
+        let said = own.err().expect("a program could write to it").msg;
+        assert!(said.contains("belong to the runtime"), "{said}");
     }
 }

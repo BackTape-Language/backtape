@@ -1,0 +1,334 @@
+//// adds_up: 15 fast
+fn total(xs: [int], from: int) -> int {
+    t := from
+    for i in 0..len(xs) { t += xs[i] }
+    t
+}
+for n in 0..70 { print! total(each i in 0..n -> (i * 7919) % 1003 - 500, n) }
+print! total(each i in 0..40 -> 1099511627775, 5), total(each i in 0..40 -> -1099511627776, 5)
+print! total(each i in 0..40 -> 1099511627776, 5), total(each i in 0..40 -> -1099511627777, 5)
+print! total(each i in 0..40 -> if i == 21 { 4611686018427387904 } else { 1 }, 5)
+print! total(each i in 0..40 -> 1, 9223372036854775807 - 40), total(each i in 0..40 -> -1, -9223372036854775807 + 39)
+
+//// overflows_in_the_middle: 2 fast
+fn total(xs: [int], from: int) -> int {
+    t := from
+    for i in 0..len(xs) { t += xs[i] }
+    t
+}
+// The end would fit, but the way there does not.
+print! total(each i in 0..64 -> if i == 30 { 9223372036854775807 } else if i == 33 { -9223372036854775807 } else { 1 }, 5)
+
+//// overflows_at_the_start: 2 fast
+fn total(xs: [int], from: int) -> int {
+    t := from
+    for i in 0..len(xs) { t += xs[i] }
+    t
+}
+print! total(each i in 0..64 -> if i < 32 { 1 } else { -1 }, 9223372036854775800)
+
+//// takes_away: 3 fast
+fn less(xs: [int], from: int) -> int {
+    t := from
+    for i in 0..len(xs) { t -= xs[i] }
+    t
+}
+for n in 0..40 { print! less(each i in 0..n -> i * i, n) }
+print! less(each i in 0..40 -> 1, -9223372036854775807 + 20)
+
+//// joins_bits: 3 fast
+fn mix(xs: [int]) -> int {
+    h := 77
+    for i in 0..len(xs) { h = h ^ xs[i] }
+    h
+}
+fn any(xs: [int]) -> int {
+    h := 1
+    for i in 0..len(xs) { h = h | xs[i] }
+    h
+}
+fn all(xs: [int]) -> int {
+    h := -3
+    for i in 0..len(xs) { h = h & xs[i] }
+    h
+}
+for n in 0..40 {
+    xs := each i in 0..n -> (i * 7919) ^ (i << 50)
+    print! mix(xs), any(xs), all(each x in xs -> x | 4611686018427387920)
+}
+
+//// most_and_least: 9 fast
+fn most(xs: [int], from: int) -> int {
+    m := from
+    for i in 0..len(xs) { if xs[i] > m { m = xs[i] } }
+    m
+}
+fn least(xs: [int], from: int) -> int {
+    m := from
+    for i in 0..len(xs) { if xs[i] < m { m = xs[i] } }
+    m
+}
+big := 9223372036854775807
+for n in 0..40 {
+    xs := each i in 0..n -> (i * 7919) % 1003 - 500
+    print! most(xs, -big - 1), most(xs, 0), most(xs, big), least(xs, big), least(xs, 0), least(xs, -big - 1)
+}
+for at in 0..33 {
+    xs := each i in 0..33 -> if i == at { big } else { i - big }
+    ys := each i in 0..33 -> if i == at { -big } else { (i << 32) + 4294967295 }
+    print! most(xs, -5), least(xs, 5), most(ys, -5), least(ys, 5)
+}
+
+//// most_and_least_decimals: 14 fast
+fn most(xs: [float], from: float) -> float {
+    m := from
+    for i in 0..len(xs) { if xs[i] > m { m = xs[i] } }
+    m
+}
+fn least(xs: [float], from: float) -> float {
+    m := from
+    for i in 0..len(xs) { if xs[i] < m { m = xs[i] } }
+    m
+}
+inf := 1.0 / 0.0
+nan := inf - inf
+for odd in [0.0, -0.0, nan, inf, -inf, 1.0e-310, 7.5] {
+    for at in 0..33 {
+        xs := each i in 0..33 -> if i == at { odd } else { -float(i) - 1.0 }
+        ys := each x in xs -> -x
+        print! bits(most(xs, -99.0)), bits(most(xs, 0.0)), bits(most(xs, -0.0)), bits(least(ys, 99.0)), bits(least(ys, 0.0)), bits(least(ys, -0.0))
+        print! most(xs, nan) == most(xs, nan), least(ys, nan) == least(ys, nan)
+    }
+}
+// Both zeros, in both orders: the first one stays.
+for at in 0..40 {
+    xs := each i in 0..40 -> if i == at { 0.0 } else if i == (at * 7 + 3) % 40 { -0.0 } else { -1.0 }
+    ys := each x in xs -> if x == 0.0 { x } else { 1.0 }
+    print! bits(most(xs, -9.0)), bits(least(ys, 9.0)), bits(most(xs, -0.0)), bits(least(ys, 0.0))
+}
+
+//// counts: 5 fast
+fn above(xs: [int], k: int) -> int {
+    n := 0
+    for i in 0..len(xs) { if xs[i] > k { n += 1 } }
+    n
+}
+fn not_above(xs: [int], k: int) -> int {
+    n := 0
+    for i in 0..len(xs) { if xs[i] <= k { n += 1 } }
+    n
+}
+fn same(xs: [int], k: int) -> int {
+    n := 9223372036854775807 - 30
+    for i in 0..len(xs) { if xs[i] == k { n += 1 } }
+    n
+}
+for n in 0..40 {
+    xs := each i in 0..n -> (i * 7919) % 11
+    print! above(xs, 5), not_above(xs, 5), same(xs, 3)
+}
+print! same(each i in 0..40 -> 3, 3)
+
+//// counts_decimals: 4 fast
+fn below(xs: [float], k: float) -> int {
+    n := 0
+    for i in 0..len(xs) { if xs[i] < k { n += 1 } }
+    n
+}
+fn other(xs: [float], k: float) -> int {
+    n := 0
+    for i in 0..len(xs) { if xs[i] != k { n += 2 } }
+    n
+}
+nan := 0.0 / 0.0
+for n in 0..40 {
+    xs := each i in 0..n -> if i % 5 == 0 { nan } else { float(i % 7) / 2.0 }
+    print! below(xs, 1.5), below(xs, nan), other(xs, 1.5), other(xs, nan)
+}
+
+//// adds_some: 2 fast
+fn some(xs: [int], ys: [int], k: int) -> int {
+    t := 0
+    for i in 0..len(xs) { if xs[i] > k { t += xs[i] } }
+    t
+}
+fn two_ways(xs: [int], k: int) -> int {
+    t := 0
+    for i in 0..len(xs) { if xs[i] > k { t += xs[i] } else { t += 3 } }
+    t
+}
+for n in 0..40 {
+    xs := each i in 0..n -> (i * 7919) % 1003 - 500
+    print! some(xs, xs, 0), two_ways(xs, 0)
+}
+
+//// two_tests: 1 fast
+fn between(xs: [int], a: int, b: int) -> int {
+    n := 0
+    for i in 0..len(xs) { if xs[i] > a and xs[i] < b { n += 1 } }
+    n
+}
+for n in 0..40 { print! between(each i in 0..n -> (i * 7919) % 100, 20, 70) }
+
+//// overflow_only_where_it_counts: 2 fast
+fn some(xs: [int], k: int) -> int {
+    t := 0
+    for i in 0..len(xs) { if xs[i] < k { t += (xs[i] + k) & 255 } }
+    t
+}
+print! some(each i in 0..40 -> if i % 3 == 0 { 9223372036854775807 } else { i }, 20)
+print! some(each i in 0..40 -> if i == 37 { -9223372036854775807 } else { i }, -20)
+
+//// several_at_once: 1 fast
+fn all(xs: [int]) -> [int] {
+    t := 0
+    n := 0
+    m := -9223372036854775807
+    h := 0
+    for i in 0..len(xs) {
+        t += xs[i]
+        if xs[i] > 3 { n += 1 }
+        if xs[i] > m { m = xs[i] }
+        h = h ^ xs[i]
+    }
+    [t, n, m, h]
+}
+for n in 0..40 { print! all(each i in 0..n -> (i * 7919) % 11 - 4) }
+
+//// chooses_what_to_store: 2 fast
+fn clip(xs: [int], ys: [int], k: int) {
+    for i in 0..len(xs) { ys[i] = if xs[i] > k { xs[i] } else { k } }
+}
+fn sizes(xs: [float], ys: [float]) {
+    for i in 0..len(xs) { ys[i] = if xs[i] < 0.0 { -xs[i] } else { xs[i] * 2.0 } }
+}
+for n in 0..40 {
+    xs := each i in 0..n -> (i * 7919) % 101 - 50
+    ys := each x in xs -> 0
+    clip(xs, ys, 7)
+    fs := each x in xs -> float(x) / 4.0
+    gs := each x in xs -> 0.0
+    sizes(fs, gs)
+    print! ys, gs
+}
+
+//// fills: 11 fast
+fn times(n: int, k: int) -> [int] {
+    ys: [int] := []
+    for i in 0..n { ys.push(i * 3 + k) }
+    ys
+}
+fn numbers(from: int, n: int) -> [int] {
+    ys: [int] := [9, 8]
+    for i in from..n { ys.push(i) }
+    ys
+}
+fn twice(xs: [int]) -> [int] {
+    ys: [int] := []
+    for i in 0..len(xs) { ys.push(xs[i] * 2) }
+    ys
+}
+fn places(ys: [int]) {
+    for i in 0..len(ys) { ys[i] = i * 5 - 7 }
+}
+for n in 0..40 {
+    ys := times(n, 100)
+    print! ys, numbers(-5, n), numbers(3, n), twice(ys)
+    places(ys)
+    print! ys
+}
+
+//// a_fill_overflows: 3 fast
+fn times(n: int, k: int) -> [int] {
+    ys: [int] := []
+    for i in 0..n { ys.push(i * 3 + k) }
+    ys
+}
+print! times(40, 9223372036854775807 - 100)
+
+//// a_list_grows_from_itself: 2 fast
+fn grow(ys: [int], n: int) {
+    for i in 0..n { ys.push(ys[i] + 1) }
+}
+for size in 1..20 {
+    ys := each i in 0..size -> i * 10
+    grow(ys, 40)
+    print! ys
+}
+
+//// decimals_keep_their_order: 0 fast
+fn total(xs: [float]) -> float {
+    t := 0.0
+    for i in 0..len(xs) { t += xs[i] }
+    t
+}
+print! total(each i in 0..50 -> 1.0 / float(i + 1))
+
+//// needs_what_was_left: 0 fast
+fn last(xs: [int]) -> int {
+    at := -1
+    for i in 0..len(xs) { if xs[i] > 5 { at = i } }
+    at
+}
+fn runs(xs: [int]) -> int {
+    t := 0
+    n := 0
+    for i in 0..len(xs) {
+        t += xs[i]
+        n += t & 7
+    }
+    n
+}
+xs := each i in 0..50 -> (i * 7919) % 11
+print! last(xs), runs(xs)
+
+//// lines_far_out: 6 fast
+fn times(from: int, to: int) -> [int] {
+    ys: [int] := []
+    for i in from..to { ys.push(i * 3) }
+    ys
+}
+print! times(1 << 31, (1 << 31) + 40), times((1 << 31) - 20, (1 << 31) + 20), times(-20, 20)
+print! times(3074457345618258580, 3074457345618258620)
+
+//// looks_only_where_it_may: 1 fast
+fn careful(xs: [int], at: int) -> int {
+    t := 0
+    for i in 0..len(xs) { if xs[i] > 100 { t += peek64(at + i * 8) } }
+    t
+}
+print! careful(each i in 0..40 -> i, 0)
+
+//// the_other_way_round: 3 fast
+fn low(xs: [int], ys: [int], k: int) {
+    for i in 0..len(xs) { ys[i] = if xs[i] <= k { xs[i] - k } else { k << 1 } }
+}
+fn apart(xs: [int], k: int) -> int {
+    t := 0
+    for i in 0..len(xs) { if xs[i] != k { t += xs[i] } else { t += 1000 } }
+    t
+}
+fn odd(xs: [int], k: int) -> int {
+    t := 0
+    for i in 0..len(xs) { if xs[i] >= k { t = t ^ xs[i] } }
+    t
+}
+for n in 0..40 {
+    xs := each i in 0..n -> (i * 7919) % 11
+    ys := each x in xs -> 0
+    low(xs, ys, 4)
+    print! ys, apart(xs, 3), odd(xs, 6)
+}
+
+//// memory_moves_over_itself: 4 fast
+fn move(from: int, to: int, n: int) {
+    for i in 0..n { poke64(to + i * 8, peek64(from + i * 8) + 1) }
+}
+at := bytes(100 * 8)
+for by in [1, 2, 3, 7, 8, 9, 16, 17, 40] {
+    for i in 0..100 { poke64(at + i * 8, i) }
+    move(at, at + by * 8, 50)
+    move(at + 50 * 8, at + (50 - by) * 8, 50)
+    move(at + 4, at + by * 8, 40)
+    print! each i in 0..100 -> peek64(at + i * 8)
+}

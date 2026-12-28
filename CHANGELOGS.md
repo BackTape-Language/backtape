@@ -28,6 +28,12 @@ The newest section is the notes of the next release.
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
   that overflows still stops the program at the same trip. WebAssembly and `.btb` files keep their normal loops.
   `bt decompile` cannot translate these loops back from a program built with `--strip`, and says where.
+  Loops that add up whole numbers, count, join bits or look for the largest or smallest value work in the same way, and
+  so do an `if` that chooses between two values and a list filled from the counter, such as `ys.push(i * 3 + k)`. For
+  lists of 1000, compared with part 1 alone, sums and fills take about half the time on an Apple M5 and the others about a fifth;
+  on an AMD EPYC 7763 with `cpu` as well, all of them take a ninth to a fourteenth. Short lists gain less: on x64, sums and the like
+  start at 32 numbers, and the largest whole number at 128 without `cpu`. Not yet: sums of decimals, whose result depends on the
+  order, sums with numbers beyond 2^40, the place of the largest value, and an `if` around a store.
   An inner loop that calculates with decimals, such as the one in `mandel`, now runs for up to eight trips of the loop
   around it at once: the program guesses what the next trips start with, and uses an answer only if the guess was right to
   the last bit. `mandel` takes 30 ms instead of 119 on an Apple M5, and the x64 program 48 instead of 177 on the same Mac.

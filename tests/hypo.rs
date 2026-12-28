@@ -323,6 +323,11 @@ mod with_the_feature {
         all_do_what_they_did("pairs", include_str!("pairs.txt"), "4+8");
     }
 
+    #[test]
+    fn totals_and_choices_in_batches_do_what_they_did() {
+        all_do_what_they_did("totals", include_str!("totals.txt"), "1+4+8");
+    }
+
     /// A program that asks for nothing becomes what it says; one that asks is built normally.
     #[test]
     fn a_program_runs_ahead_only_when_it_asks_for_nothing() {

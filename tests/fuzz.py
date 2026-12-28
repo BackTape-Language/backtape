@@ -254,6 +254,66 @@ def lane_loops(seed):
         out += [f"work({lists}, a, b, h, k, {r.choice(['0', '0', '0', '1', '3'])}, {r.choice([str(n)] * 6 + ['5', str(n + 1), 'len(ys)'])})", show]
     return ("// bt: wrapping\n" if r.random() < 0.3 else "") + "\n".join(out) + "\n"
 
+def total_loops(seed):
+    """Loops that add up, count, look for the most, choose or fill, with stops and odd numbers anywhere."""
+    r = random.Random(seed)
+    big = 9223372036854775807
+    n = r.choice([0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 40, 70])
+    odd = r.random() < 0.4
+    whole = [0, 1, -1, 1 << 40, (1 << 40) - 1, -(1 << 40), -(1 << 40) - 1, 1 << 62, big, -big, big // 2]
+    out = ["inf := 1.0 / 0.0", "nan := inf - inf"]
+    near = r.choice([9, 99, 1 << 34])
+    for name in ("xs", "ys"):
+        out.append(f"{name}: [int] := [{', '.join(str(r.choice(whole) if odd and r.random() < 0.08 else r.randrange(-near, near)) for _ in range(n + r.choice([0] * 6 + [1, 3])))}]")
+    few = r.random() < 0.5
+    for name in ("fs", "gs"):
+        out.append(f"{name}: [float] := [{', '.join(r.choice(['inf', 'nan', '-inf', '-0.0', '0.0', '1.0e-310']) if r.random() < 0.15 else r.choice(['0.0', '-0.0', '-1.0']) if few else str(r.randrange(-99, 99) / 8) for _ in range(n + r.choice([0] * 6 + [2])))}]")
+    def value(depth=0):
+        if depth > 1 or r.random() < 0.5:
+            return r.choice(["xs[i]", "xs[i]", "ys[i]", "a", "b", "i", "i * 3", "(i * 5 - 7)", "7", "1"])
+        return r.choice([f"({value(depth + 1)} {r.choice(['+', '-', '&', '|', '^'])} {value(depth + 1)})", f"({value(depth + 1)} << {r.randrange(1, 4)})", f"ushr({value(depth + 1)}, {r.randrange(1, 60)})"])
+    def decimal():
+        return r.choice(["fs[i]", "fs[i]", "gs[i]", "h", "(fs[i] + gs[i])", "(fs[i] * h)", "abs(fs[i])", "(-gs[i])"])
+    def test(depth=0):
+        if depth < 1 and r.random() < 0.3:
+            return f"{test(1)} {r.choice(['and', 'or'])} {test(1)}"
+        if r.random() < 0.3:
+            return f"{decimal()} {r.choice(['<', '<=', '>', '>=', '==', '!='])} {decimal()}"
+        return f"{value(1)} {r.choice(['<', '<=', '>', '>=', '==', '!='])} {value(1)}"
+    def grow(v):
+        return f"{v} = {v} {r.choice(['+', '+', '+', '-', '&', '|', '^'])} {r.choice([value(), '1', '1'])}"
+    def line():
+        v = r.choice(["t", "u"])
+        k = r.random()
+        if k < 0.25:
+            return [grow(v)]
+        if k < 0.45:
+            return [f"if {test()} {{ {grow(v)} }}" + (f" else {{ {grow(v)} }}" if r.random() < 0.3 else "")]
+        if k < 0.65:
+            x = value(1)
+            return [f"if {x} {r.choice(['<', '>', '>', '<=', '>='])} {v} {{ {v} = {x} }}"]
+        if k < 0.8:
+            x = decimal()
+            return [f"if {x} {r.choice(['<', '>', '>', '<='])} m {{ m = {x} }}"]
+        if k < 0.9:
+            return [f"zs[i] = if {test()} {{ {value()} }} else {{ {value()} }}"]
+        return [f"zs.push({value()})"] if r.random() < 0.6 else [f"hs[i] = if {test()} {{ {decimal()} }} else {{ {decimal()} }}"]
+    for f in range(r.randrange(1, 4)):
+        out.append(f"fn work{f}!(xs: [int], ys: [int], zs: [int], fs: [float], gs: [float], hs: [float], a: int, b: int, h: float, from: int, to: int, t0: int, u0: int, m0: float) {{")
+        out += ["t := t0", "u := u0", "m := m0", f"for i in from..{r.choice(['to', 'to', 'len(xs)', 'len(fs)'])} {{"]
+        for _ in range(r.choice([1, 1, 1, 2, 2, 3])):
+            out += line()
+        out += ["}", "print! t, u, if m == m { bits(m) } else { 1 }, len(zs)", "}"]
+    for f in range(r.randrange(2, 6)):
+        start = lambda: r.choice([0, 0, 0, 5, -big] + ([big, big - 40, -big - 1 + 40, (1 << 62) - 3, 1 << 62] if odd else []))
+        whole_start = lambda: str(start()).replace("-9223372036854775808", "(-9223372036854775807 - 1)")
+        k = r.randrange(sum(l.startswith("fn work") for l in out))
+        z, hh = r.choice(["[]", "xs", "ys", "xs[..]", "ys[..]", "xs[..]"]), r.choice(["fs", "gs", "fs[..]", "fs[..]"])
+        out += [f"z{f} := {z}" if z != "[]" else f"z{f}: [int] := []", f"h{f} := {hh}"]
+        out.append(f"work{k}!(xs, {r.choice(['ys', 'ys', 'xs'])}, z{f}, fs, {r.choice(['gs', 'gs', 'fs'])}, h{f}, {r.choice(whole if odd else [3, -8, 0])}, {r.randrange(-50, 50)}, {r.choice(['0.5', '-0.0', 'nan', '2.0'])}, {r.choice([0, 0, 0, 1, -2])}, {r.choice([n] * 6 + [n + 1, 5])}, {whole_start()}, {whole_start()}, {r.choice(['0.0', '-0.0', '-9.0', '-inf', 'inf', 'nan'])})")
+        out.append(f"print! z{f}, each x in h{f} -> if x == x {{ bits(x) }} else {{ 1 }}")
+    return ("// bt: wrapping\n" if r.random() < 0.2 else "") + "\n".join(out) + "\n"
+
 def recursions(seed):
     """Functions that only calculate and call themselves: some stop, some never repeat, some run on several cores."""
     r = random.Random(seed)
@@ -429,9 +489,10 @@ def fuzz_lists(first, count, make=list_loops, target=None):
             src, said = os.path.join(d, "p.bt"), []
             open(src, "w").write(make(seed))
             ways = [(["-O0"], None), (["--hypo", "1+4+5+6"], None), (["--hypo", "4" if make is pair_loops else "ahead"], None)]
-            if make in (lane_loops, pair_loops) and (target or "").endswith("-x64"):
+            if make in (lane_loops, pair_loops, total_loops) and (target or "").endswith("-x64"):
                 # Rosetta can run AVX2, but says so only when told to. Without it the program takes its narrow loops.
-                ways += [(["--hypo", "cpu"], "1")] + ([(["--hypo", "cpu"], "0")] if target == "macos-x64" else [])
+                wide = "1+4+8" if make is total_loops else "cpu"
+                ways += [(["--hypo", wide], "1")] + ([(["--hypo", wide], "0")] if target == "macos-x64" else [])
             for flags, avx in ways:
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
                 built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d)
@@ -470,7 +531,7 @@ def main():
     failures = fuzz_lists(first, count * 10) if HYPO else 0
     for t in (targets if HYPO else []):
         if t != "wasm":
-            failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
+            failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
             src = os.path.join(d, "p.bt")

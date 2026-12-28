@@ -637,13 +637,20 @@ impl Asm {
     /// in the registers that are used here.
     #[cfg(feature = "hypo")]
     fn lanes(&mut self, f: &Frame, d: V, l: &Lanes) {
-        use crate::hypo_simd::plan;
+        use crate::hypo_simd::{Step, plan};
         const POINTERS: [u8; 4] = [RDX, R8, R9, R10];
-        let plan = plan(&l.ops, vectors(self.abi)).expect("planned before");
+        let plan = plan(l, vectors(self.abi)).expect("planned before");
         for a in &l.args {
             self.push_op(f, *a);
         }
-        for arg in (0..l.args.len() - 1 - l.pointers).rev() {
+        for line in plan.lines.iter().rev() {
+            for x in [line.now, plan.spare] {
+                self.pop(RDX);
+                self.movq_to(x, RDX);
+            }
+            self.packed(0x6C, line.now, plan.spare); // punpcklqdq
+        }
+        for arg in (0..l.args.len() - 1 - l.pointers - 2 * l.lines).rev() {
             self.pop(RDX);
             for &(x, _) in plan.same.iter().filter(|s| s.1 == arg) {
                 self.movq_to(x, RDX);
@@ -659,12 +666,44 @@ impl Asm {
         if self.wide {
             let narrow = self.unless_wide();
             self.imm(RAX, 0);
+            let upper = |asm: &mut Self, x: u8, from: u8| {
+                asm.vex([3, 1, 1], 0x18, x, x, Rm::Reg(from)); // vinsertf128
+                asm.byte(1);
+            };
+            for line in &plan.lines {
+                self.vex([1, 1, 0], lane_op(BinK::Add), plan.spare, line.now, Rm::Reg(line.by));
+                upper(self, line.now, plan.spare);
+            }
             for &(x, _) in &plan.same {
-                self.vex([3, 1, 1], 0x18, x, x, Rm::Reg(x)); // vinsertf128
-                self.byte(1);
+                upper(self, x, x);
+            }
+            for line in &plan.lines {
+                self.wide_step(&Step::Bin { k: BinK::Add, d: line.by, a: line.by, b: line.by });
             }
             self.batches(&plan, &POINTERS[..l.pointers], true);
+            // Back to two numbers in each: the first two of a line, and the parts of a total joined.
+            for line in &plan.lines {
+                self.wide_step(&Step::Shift { k: BinK::Shr, d: line.by, a: line.by, by: 1 });
+            }
+            let uppers: Vec<(Join, u8)> = plan.totals.iter().flat_map(|(j, parts)| parts.iter().map(|x| (*j, *x))).collect();
+            // The upper halves wait on the stack, because the narrow steps may only follow `vzeroupper`.
+            if !uppers.is_empty() {
+                self.arith(0x2B, 5, RSP, Src::Imm(16 * uppers.len() as i32));
+            }
+            for (n, (_, x)) in uppers.iter().enumerate() {
+                self.vex([3, 1, 1], 0x19, *x, 0, Rm::Mem(RSP, 16 * n as i32)); // vextractf128
+                self.byte(1);
+            }
             self.bytes(&VZEROUPPER);
+            for (n, (j, x)) in uppers.iter().enumerate() {
+                self.rm(false, &[0x0F, 0x10], plan.spare, RSP, 16 * n as i32); // movups
+                for step in plan.join(*j, *x, plan.spare, true) {
+                    self.step(&step, plan.scratch);
+                }
+            }
+            if !uppers.is_empty() {
+                self.arith(0x03, 0, RSP, Src::Imm(16 * uppers.len() as i32));
+            }
             self.byte(0xE9);
             let both = self.text.len();
             self.word(0);
@@ -675,6 +714,14 @@ impl Asm {
             self.imm(RAX, 0);
         }
         self.batches(&plan, &POINTERS[..l.pointers], false);
+        for step in &plan.finish {
+            self.step(step, plan.scratch);
+        }
+        // For the `Lane` instructions behind this one.
+        for (_, parts) in plan.totals.iter().rev() {
+            self.arith(0x2B, 5, RSP, Src::Imm(16));
+            self.rm(false, &[0x0F, 0x11], parts[0], RSP, 0); // movups
+        }
         self.done(f, d, RAX);
     }
 
@@ -710,7 +757,7 @@ impl Asm {
                     self.word(0);
                 }
                 _ if wide => self.wide_step(step),
-                _ => self.step(step, [0; 2]),
+                _ => self.step(step, plan.scratch),
             }
         }
         for &p in pointers {
@@ -845,6 +892,8 @@ impl Asm {
                 self.vex([3, 1, 1], 0x4B, d, d, Rm::Reg(a)); // vblendvpd
                 self.byte(m << 4);
             }
+            // If the numbers are equal or one is not a number, these give the second, which is `d`.
+            Step::Best { most, d, a, .. } => self.vex([1, 1, 1], if most { 0x5F } else { 0x5D }, d, a, Rm::Reg(d)),
             Step::Fill { d, place } => self.vex([1, 0, 1], 0x10, d, 0, Rm::Mem(RSP, 32 * place as i32)),
             Step::Load { .. } | Step::Store { .. } | Step::Check { .. } => unreachable!("not a calculation"),
         }
@@ -896,6 +945,11 @@ impl Asm {
                 self.packed(0xEF, t[0], a);
                 self.packed(0xDB, t[0], m);
                 self.packed(0xEF, d, t[0]);
+            }
+            Step::Best { most, d, a, m } => {
+                self.movaps(m, a);
+                self.packed(if most { 0x5F } else { 0x5D }, m, d); // maxpd, minpd
+                self.movaps(d, m);
             }
             Step::Fill { d, place } => self.rm(false, &[0x0F, 0x10], d, RSP, 16 * place as i32),
             Step::Load { .. } | Step::Store { .. } | Step::Check { .. } => unreachable!("not a calculation"),
@@ -1667,7 +1721,9 @@ pub fn generate(module: &Module, target: Target) -> Code {
         if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
             // On Windows a `Race` puts back the registers that are not free to use.
             crate::hypo_pairs::run(&mut f, vectors(&SYSV), asm.wide);
-            crate::hypo_simd::run(&mut f, vectors(asm.abi));
+            // Without AVX2 it takes ten instructions to compare whole numbers.
+            let worth = crate::hypo_simd::Worth { total: 32, whole: if asm.wide { 32 } else { 128 } };
+            crate::hypo_simd::run(&mut f, vectors(asm.abi), worth);
         }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();
