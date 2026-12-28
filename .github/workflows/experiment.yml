@@ -19,9 +19,8 @@ jobs:
       - run: cargo build --release --features hypo
       - name: measure
         run: |
-          (sysctl -n machdep.cpu.brand_string 2>/dev/null || grep -m1 "model name" /proc/cpuinfo) | sed 's/^/CPU: /'
-          for parts in 1 4; do
-            ./target/release/bt build experiment/lists.bt --hypo $parts -o lists-$parts
-          done
-          ./target/release/bt build experiment/lists.bt -O3 -o lists-0
-          for round in 1 2; do for parts in 0 1 4; do echo "RESULT parts $parts"; ./lists-$parts | sed 's/^/RESULT /'; done; done
+          (sysctl -n machdep.cpu.brand_string 2>/dev/null || grep -m1 "model name" /proc/cpuinfo) | sed 's/^/RESULT CPU: /'
+          python3 experiment/time.py
+          ./target/release/bt build experiment/lists.bt -O3 -o lists-O3
+          for parts in 4 8; do ./target/release/bt build experiment/lists.bt --hypo $parts -o lists-$parts; done
+          for way in O3 4 8; do echo "RESULT lists $way"; ./lists-$way | sed 's/^/RESULT /'; done

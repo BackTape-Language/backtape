@@ -1,0 +1,18 @@
+// the start changes by another amount than it did before
+total := 0
+s := 0
+for p in 0..3000000 {
+    c := float(s % 1000) / 4000.0
+    x := 0.0
+    y := 0.1
+    i := 0
+    while i < 12 and x * x + y * y <= 4.0 {
+        t := x * x - y * y + c
+        y = 2.0 * x * y + 0.01
+        x = t
+        i += 1
+    }
+    if (i + p) % 3 != 0 { s += 7 }
+    total += i
+}
+print! total

@@ -1,0 +1,16 @@
+// one trip in two is long
+total := 0
+for p in 0..600000 {
+    c := float(p % 2) * 2.9 + 0.1
+    x := c + float(p) * 0.0000001
+    y := 0.0
+    i := 0
+    while i < 200 and x * x + y * y <= 4.0 {
+        t := x * x - y * y + 0.1
+        y = 2.0 * x * y + 0.01
+        x = t
+        i += 1
+    }
+    total += i
+}
+print! total
