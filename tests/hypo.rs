@@ -250,7 +250,7 @@ mod with_the_feature {
     fn a_part_that_is_not_there_yet_is_refused() {
         let dir = scratch("later");
         let said = fails(&dir, &["build", "--hypo", "1+3", "p.bt", "-o", "p"]);
-        assert!(said.contains("does not have part 3 yet; it has 1+4+5+6+7"), "{said}");
+        assert!(said.contains("does not have part 3 yet; it has 1+4+5+6+7+8"), "{said}");
     }
 
     /// Whatever the place in a batch: the trips before an overflow are done, that trip stops.
@@ -281,28 +281,46 @@ mod with_the_feature {
         }
     }
 
-    /// Loops that go on all cores, each at a point where a wrong step would show: every one of these found a
-    /// mistake that was made on purpose. The unit test in hypo_threads.rs checks which of them are shared.
-    #[test]
-    fn loops_on_all_cores_do_what_they_did() {
-        let dir = scratch("cores");
-        let source = include_str!("cores.txt");
-        let parts: Vec<&str> = source.split("//// ").filter(|p| !p.trim().is_empty()).collect();
-        assert!(parts.len() > 10);
+    /// Loops at the points where a wrong step would show: nearly every one of these found a mistake that was
+    /// made on purpose. Unit tests in hypo_threads.rs and hypo_pairs.rs check which of them are changed.
+    fn all_do_what_they_did(name: &str, source: &str, parts: &str) {
+        let dir = scratch(name);
+        let programs: Vec<&str> = source.split("//// ").filter(|p| !p.trim().is_empty()).collect();
+        assert!(programs.len() > 10);
         std::thread::scope(|scope| {
-            for part in &parts {
-                let dir = dir.join(part.split(':').next().unwrap());
+            for program in &programs {
+                let dir = dir.join(program.split(':').next().unwrap());
                 scope.spawn(move || {
                     std::fs::create_dir_all(&dir).unwrap();
-                    std::fs::write(dir.join("c.bt"), part.split_once('\n').unwrap().1).unwrap();
-                    let [want, got] = [["-O0"].as_slice(), &["--hypo", "1+4+5+6"]].map(|flags| {
+                    std::fs::write(dir.join("c.bt"), program.split_once('\n').unwrap().1).unwrap();
+                    let run = |flags: &[&str], avx: &str| {
                         ok(&dir, &[&["build", "c.bt", "-o", "c.exe"], flags].concat());
-                        said(Command::new(dir.join("c.exe")), &dir)
-                    });
-                    assert_eq!(got, want, "{part}");
+                        let mut c = Command::new(dir.join("c.exe"));
+                        c.env("ROSETTA_ADVERTISE_AVX", avx);
+                        said(c, &dir)
+                    };
+                    let want = run(&["-O0"], "0");
+                    assert_eq!(run(&["--hypo", parts], "0"), want, "{program}");
+                    // An Intel program on a Mac with Rosetta, with AVX2 and without.
+                    let rosetta = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                        && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success());
+                    for avx in if rosetta { &["1", "0"][..] } else { &[] } {
+                        let flags = ["--hypo", parts, "--target", "macos-x64"];
+                        assert_eq!(run(&flags, avx), want, "AVX2 {avx}: {program}");
+                    }
                 });
             }
         });
+    }
+
+    #[test]
+    fn loops_on_all_cores_do_what_they_did() {
+        all_do_what_they_did("cores", include_str!("cores.txt"), "1+4+5+6+8");
+    }
+
+    #[test]
+    fn inner_loops_that_run_for_several_trips_do_what_they_did() {
+        all_do_what_they_did("pairs", include_str!("pairs.txt"), "4+8");
     }
 
     /// A program that asks for nothing becomes what it says; one that asks is built normally.

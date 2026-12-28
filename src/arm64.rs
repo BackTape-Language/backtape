@@ -63,6 +63,9 @@ struct Asm {
     /// The block being written runs before the frame is built.
     #[cfg(feature = "hypo")]
     early: bool,
+    /// Where the last `Race` left its results.
+    #[cfg(feature = "hypo")]
+    results: Vec<u8>,
 }
 
 /// How a pending branch inside a function is encoded.
@@ -497,6 +500,10 @@ impl Asm {
             #[cfg(feature = "hypo")]
             Inst::Lanes(d, l) => self.lanes(f, *d, l),
             #[cfg(feature = "hypo")]
+            Inst::Race(d, r) => self.race(f, *d, r),
+            #[cfg(feature = "hypo")]
+            Inst::Lane(d, n) => self.lane(f, *d, *n),
+            #[cfg(feature = "hypo")]
             Inst::Entry(d) => {
                 let rd = Self::dest(f, *d);
                 // add rd, sp, #0 or, above the saved pair, add rd, x29, #16
@@ -657,24 +664,6 @@ impl Asm {
             match *step {
                 Step::Load { d, pointer, offset } => self.put(two(0x3DC00000 | offset / 16 << 10, d, 1 + pointer as u8)),
                 Step::Store { s, pointer, offset } => self.put(two(0x3D800000 | offset / 16 << 10, s, 1 + pointer as u8)),
-                Step::Bin { k, d, a, b } => {
-                    let base = match k {
-                        BinK::Add => 0x4EE08400,
-                        BinK::Sub => 0x6EE08400,
-                        BinK::And => 0x4E201C00,
-                        BinK::Or => 0x4EA01C00,
-                        BinK::Xor => 0x6E201C00,
-                        BinK::FAdd => 0x4E60D400,
-                        BinK::FSub => 0x4EE0D400,
-                        BinK::FMul => 0x6E60DC00,
-                        BinK::FDiv => 0x6E60FC00,
-                        _ => unreachable!("not a lane operation"),
-                    };
-                    self.rrr(base, d, a, b);
-                }
-                Step::Shift { k: BinK::Shl, d, a, by } => self.put(two(0x4F005400 | (64 + by as u32) << 16, d, a)),
-                Step::Shift { d, a, by, .. } => self.put(two(0x6F000400 | (128 - by as u32) << 16, d, a)), // ushr
-                Step::Sqrt { d, a } => self.put(two(0x6EE1F800, d, a)),
                 Step::Check { a } => {
                     self.put(two(0x4EE0A800, a, a)); // cmlt v.2d, v.2d, #0
                     self.rrr(0x6EA0A400, a, a, a); // umaxp v.4s
@@ -682,6 +671,7 @@ impl Asm {
                     out.push((self.text.len(), 0xB5000000 | T0 as u32)); // cbnz
                     self.put(0);
                 }
+                _ => self.step(step),
             }
         }
         let add = |r: u32, by: u32| 0x91000000 | by << 10 | r << 5 | r;
@@ -697,6 +687,171 @@ impl Asm {
             self.patch(at, word | ((self.text.len() - at) as u32 / 4) << 5);
         }
         self.done(f, d, 0);
+    }
+
+    /// One calculation on two numbers.
+    #[cfg(feature = "hypo")]
+    fn step(&mut self, step: &crate::hypo_simd::Step) {
+        use crate::hypo_simd::Step;
+        let two = |base: u32, d: u8, a: u8| base | (a as u32) << 5 | d as u32;
+        match *step {
+            Step::Bin { k, d, a, b } => {
+                let base = match k {
+                    BinK::Add => 0x4EE08400,
+                    BinK::Sub => 0x6EE08400,
+                    BinK::And => 0x4E201C00,
+                    BinK::Or => 0x4EA01C00,
+                    BinK::Xor => 0x6E201C00,
+                    BinK::FAdd => 0x4E60D400,
+                    BinK::FSub => 0x4EE0D400,
+                    BinK::FMul => 0x6E60DC00,
+                    BinK::FDiv => 0x6E60FC00,
+                    _ => unreachable!("not a lane operation"),
+                };
+                self.rrr(base, d, a, b);
+            }
+            Step::Shift { k: BinK::Shl, d, a, by } => self.put(two(0x4F005400 | (64 + by as u32) << 16, d, a)),
+            Step::Shift { d, a, by, .. } => self.put(two(0x6F000400 | (128 - by as u32) << 16, d, a)), // ushr
+            Step::Sqrt { d, a } => self.put(two(0x6EE1F800, d, a)),
+            Step::Mov { d, a } if d == a => {}
+            Step::Mov { d, a } => self.rrr(0x4EA01C00, d, a, a),
+            // There is only "greater than", so these compare the other way round.
+            Step::Cmp { k: BinK::Lt, d, a, b } => self.rrr(0x4EE03400, d, b, a),
+            Step::Cmp { k: BinK::FLt, d, a, b } => self.rrr(0x6EE0E400, d, b, a),
+            Step::Cmp { k: BinK::FLe, d, a, b } => self.rrr(0x6E60E400, d, b, a),
+            Step::Cmp { k: BinK::FEq, d, a, b } => self.rrr(0x4E60E400, d, a, b),
+            Step::Cmp { k, d, a, b } => {
+                assert_eq!(k, BinK::Eq);
+                self.rrr(0x6EE08C00, d, a, b);
+            }
+            Step::Pick { d, a, m } => self.rrr(0x6EA01C00, d, a, m), // bit
+            Step::Fill { d, place } => self.put(0x3DC003E0 | (place as u32) << 10 | d as u32), // ldr q, [sp]
+            Step::Load { .. } | Step::Store { .. } | Step::Check { .. } => unreachable!("not a calculation"),
+        }
+    }
+
+    /// x0 counts the finished trips and x1 the rounds, and the results stay in v0 to v7: none of them is ever
+    /// given to a value, so the `Lane` instructions behind this one find them.
+    #[cfg(feature = "hypo")]
+    fn race(&mut self, f: &Frame, d: V, r: &crate::hypo_pairs::Race) {
+        use crate::hypo_pairs::Place;
+        let (same, starts) = r.args.split_at(r.same.len());
+        let each = r.starts.len() / r.live.len();
+        let t = r.scratch[0];
+        let memory = 16 * r.places as u32;
+        let move_sp = |asm: &mut Self, base: u32| {
+            if memory > 0 {
+                asm.put(base | memory << 10 | 31 << 5 | 31);
+            }
+        };
+        move_sp(self, 0xD1000000); // sub
+        let twos = same.iter().map(|a| [*a, *a]).chain((0..r.starts.len()).map(|n| {
+            let (pair, s) = (n / each, n % each);
+            [starts[2 * pair * each + s], starts[(2 * pair + 1) * each + s]]
+        }));
+        for (to, two) in r.same.iter().chain(&r.starts).zip(twos) {
+            let v = match to {
+                Place::Reg(v) => *v,
+                Place::Memory(_) => t,
+            };
+            for (n, arg) in two.into_iter().enumerate() {
+                let x = match arg {
+                    // The stack pointer has moved.
+                    Op::V(a) if let Loc::Spill(s) = f.alloc.loc[a as usize] => {
+                        self.mem(true, 8, T0, 31, Self::spill_offset(f, s) + memory as i64);
+                        T0
+                    }
+                    _ => self.get(f, arg, T0),
+                };
+                if two[0] == two[1] {
+                    self.put(0x4E080C00 | (x as u32) << 5 | v as u32); // dup v.2d, x
+                    break;
+                } else if n == 0 {
+                    self.fmov_to(v, x);
+                } else {
+                    self.put(0x4E181C00 | (x as u32) << 5 | v as u32); // mov v.d[1], x
+                }
+            }
+            if let Place::Memory(at) = to {
+                self.put(0x3D8003E0 | (*at as u32) << 10 | t as u32); // str q, [sp]
+            }
+        }
+        for v in &r.live {
+            self.rrr(0x6EE08C00, *v, *v, *v); // all bits
+        }
+        for v in &r.bad {
+            self.rrr(0x6E201C00, *v, *v, *v);
+        }
+        self.imm(1, 0);
+        // How many rounds more may be spent on guesses once this trip is done: some, and twice what it took.
+        self.imm(5, 1024);
+        let top = self.text.len();
+        for step in &r.steps {
+            self.step(step);
+        }
+        self.put(0x91000421); // add x1, x1, #1
+        let running = |asm: &mut Self, pair: usize, to: u8| match r.bad.get(pair) {
+            Some(bad) => {
+                asm.rrr(0x4E601C00, to, r.live[pair], *bad); // bic
+                to
+            }
+            None => r.live[pair],
+        };
+        let own = running(self, 0, t);
+        self.fmov_from(2, own);
+        self.put(0x937FFC42); // asr x2, x2, #63
+        self.put(0xCB0200A5); // sub x5, x5, x2
+        self.put(0xCB0204A5); // sub x5, x5, x2, lsl #1
+        self.put(0xD10004A5); // sub x5, x5, #1
+        let mut any = own;
+        for pair in 1..r.live.len() {
+            let more = running(self, pair, r.scratch[1]);
+            self.rrr(0x4EA01C00, t, any, more);
+            any = t;
+        }
+        self.rrr(0x6EA0A400, t, any, any); // umaxp v.4s
+        self.fmov_from(2, t);
+        let out = self.text.len();
+        self.put(0);
+        self.put(0xF10000BF); // cmp x5, #0
+        let back = (top as i64 - self.text.len() as i64) / 4;
+        self.put(0x54000000 | (back as u32 & 0x7FFFF) << 5 | 12); // b.gt
+        self.patch(out, 0xB4000002 | ((self.text.len() - out) as u32 / 4) << 5); // cbz x2
+        self.imm(0, 0);
+        let mut done = Vec::new();
+        for (pair, live) in r.live.iter().enumerate() {
+            let mut v = *live;
+            if let Some(bad) = r.bad.get(pair) {
+                self.rrr(0x4EA01C00, t, v, *bad);
+                v = t;
+            }
+            for high in [false, true] {
+                if high {
+                    self.put(0x4E183C02 | (v as u32) << 5); // mov x2, v.d[1]
+                } else {
+                    self.fmov_from(2, v);
+                }
+                done.push(self.text.len());
+                self.put(0);
+                self.put(0x91000400); // add x0, x0, #1
+            }
+        }
+        for at in done {
+            self.patch(at, 0xB7F80002 | ((self.text.len() - at) as u32 / 4) << 5); // tbnz x2, #63
+        }
+        move_sp(self, 0x91000000); // add
+        self.done(f, d, 0);
+        self.results = r.results.clone();
+    }
+
+    #[cfg(feature = "hypo")]
+    fn lane(&mut self, f: &Frame, d: V, n: usize) {
+        if n == 0 {
+            return self.done(f, d, 1);
+        }
+        let v = self.results[(n - 1) / 2] as u32;
+        self.put(if n % 2 == 1 { 0x9E660000 } else { 0x4E183C00 } | v << 5 | T0 as u32);
+        self.done(f, d, T0);
     }
 
     fn epilogue(&mut self, f: &Frame) {
@@ -979,7 +1134,7 @@ impl Asm {
 }
 
 pub fn generate(module: &Module, target: Target) -> Code {
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), flags: false, windows: target.windows(), #[cfg(feature = "hypo")] early: false };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), flags: false, windows: target.windows(), #[cfg(feature = "hypo")] early: false, #[cfg(feature = "hypo")] results: Vec::new() };
     // Entry: record the arguments, then run main, which never returns. A library has none.
     if module.exports.is_empty() {
         if target == Target::LinuxArm {
@@ -1013,6 +1168,7 @@ pub fn generate(module: &Module, target: Target) -> Code {
         let mut f = f.clone();
         #[cfg(feature = "hypo")]
         if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
+            crate::hypo_pairs::run(&mut f, &VECTORS, false);
             crate::hypo_simd::run(&mut f, &VECTORS);
         }
         let id = starts.len() - 1;

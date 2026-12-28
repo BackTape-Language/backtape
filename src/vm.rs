@@ -310,7 +310,7 @@ impl<'a> Vm<'a> {
                     frame.ip += 1;
                     match *inst {
                         #[cfg(feature = "hypo")]
-                        Inst::Lanes(..) | Inst::Entry(..) => unreachable!("only made right before machine code"),
+                        Inst::Lanes(..) | Inst::Entry(..) | Inst::Race(..) | Inst::Lane(..) => unreachable!("only made right before machine code"),
                         Inst::Mov(d, a) => set!(d, get!(a)),
                         Inst::Bin(k, d, a, b) => match k.eval(get!(a), get!(b)) {
                             Some(v) => set!(d, v),

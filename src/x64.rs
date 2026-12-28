@@ -85,6 +85,11 @@ struct Asm {
     /// The block being written runs before the frame is built.
     #[cfg(feature = "hypo")]
     early: bool,
+    /// Whether loops on lanes also get a form for AVX2, and the calls that ask the processor for it.
+    #[cfg(feature = "hypo")]
+    wide: bool,
+    #[cfg(feature = "hypo")]
+    asks: Vec<usize>,
 }
 
 struct Frame {
@@ -98,6 +103,45 @@ enum Src {
     Imm(i32),
     /// `[rbp + disp]`
     Mem(i32),
+}
+
+/// The last operand of an instruction: a register, or memory.
+#[cfg(feature = "hypo")]
+#[derive(Clone, Copy)]
+enum Rm {
+    Reg(u8),
+    Mem(u8, i32),
+}
+
+/// Without it, normal vector instructions are slow after wide ones.
+#[cfg(feature = "hypo")]
+const VZEROUPPER: [u8; 3] = [0xC5, 0xF8, 0x77];
+
+#[cfg(feature = "hypo")]
+fn lane_op(k: BinK) -> u8 {
+    match k {
+        BinK::Add => 0xD4,
+        BinK::Sub => 0xFB,
+        BinK::And => 0xDB,
+        BinK::Or => 0xEB,
+        BinK::Xor => 0xEF,
+        BinK::FAdd => 0x58,
+        BinK::FSub => 0x5C,
+        BinK::FMul => 0x59,
+        BinK::FDiv => 0x5E,
+        _ => unreachable!("not a lane operation"),
+    }
+}
+
+/// Which comparison of decimals, as `cmppd` counts them.
+#[cfg(feature = "hypo")]
+fn which(k: BinK) -> u8 {
+    match k {
+        BinK::FEq => 0,
+        BinK::FLt => 1,
+        BinK::FLe => 2,
+        _ => unreachable!("not a lane comparison"),
+    }
 }
 
 impl Asm {
@@ -593,7 +637,7 @@ impl Asm {
     /// in the registers that are used here.
     #[cfg(feature = "hypo")]
     fn lanes(&mut self, f: &Frame, d: V, l: &Lanes) {
-        use crate::hypo_simd::{Step, plan};
+        use crate::hypo_simd::plan;
         const POINTERS: [u8; 4] = [RDX, R8, R9, R10];
         let plan = plan(&l.ops, vectors(self.abi)).expect("planned before");
         for a in &l.args {
@@ -610,71 +654,450 @@ impl Asm {
             self.pop(POINTERS[p]);
         }
         self.pop(RCX);
-        self.imm(RAX, 0);
+        // Four at a time first, if the processor can. The narrow loop goes on from there: it does what is
+        // left, and finds the trip that would stop the program.
+        if self.wide {
+            let narrow = self.unless_wide();
+            self.imm(RAX, 0);
+            for &(x, _) in &plan.same {
+                self.vex([3, 1, 1], 0x18, x, x, Rm::Reg(x)); // vinsertf128
+                self.byte(1);
+            }
+            self.batches(&plan, &POINTERS[..l.pointers], true);
+            self.bytes(&VZEROUPPER);
+            self.byte(0xE9);
+            let both = self.text.len();
+            self.word(0);
+            self.land(narrow);
+            self.imm(RAX, 0);
+            self.land(both);
+        } else {
+            self.imm(RAX, 0);
+        }
+        self.batches(&plan, &POINTERS[..l.pointers], false);
+        self.done(f, d, RAX);
+    }
+
+    /// Whole batches of trips while there are enough left: adds them to rax and takes them from rcx.
+    #[cfg(feature = "hypo")]
+    fn batches(&mut self, plan: &crate::hypo_simd::Plan, pointers: &[u8], wide: bool) {
+        use crate::hypo_simd::Step;
+        let times = if wide { 2 } else { 1 };
+        let trips = plan.trips as i32 * times;
         let mut out = Vec::new();
-        self.rr(true, &[0x83], 7, RCX); // cmp rcx, trips
-        self.byte(plan.trips as u8);
+        self.arith(0x3B, 7, RCX, Src::Imm(trips));
         self.bytes(&[0x0F, 0x80 | L]);
         out.push(self.text.len());
         self.word(0);
         let top = self.text.len();
         for step in &plan.steps {
             match *step {
+                Step::Load { d, pointer, offset } if wide => self.vex([1, 1, 1], 0x10, d, 0, Rm::Mem(pointers[pointer], offset as i32 * 2)),
                 Step::Load { d, pointer, offset } => {
                     self.byte(0x66);
-                    self.rm(false, &[0x0F, 0x10], d, POINTERS[pointer], offset as i32); // movupd
+                    self.rm(false, &[0x0F, 0x10], d, pointers[pointer], offset as i32); // movupd
                 }
+                Step::Store { s, pointer, offset } if wide => self.vex([1, 1, 1], 0x11, s, 0, Rm::Mem(pointers[pointer], offset as i32 * 2)),
                 Step::Store { s, pointer, offset } => {
                     self.byte(0x66);
-                    self.rm(false, &[0x0F, 0x11], s, POINTERS[pointer], offset as i32);
+                    self.rm(false, &[0x0F, 0x11], s, pointers[pointer], offset as i32);
                 }
-                Step::Bin { k, d, a, b } => {
-                    self.movaps(d, a);
-                    let op = match k {
-                        BinK::Add => 0xD4,
-                        BinK::Sub => 0xFB,
-                        BinK::And => 0xDB,
-                        BinK::Or => 0xEB,
-                        BinK::Xor => 0xEF,
-                        BinK::FAdd => 0x58,
-                        BinK::FSub => 0x5C,
-                        BinK::FMul => 0x59,
-                        BinK::FDiv => 0x5E,
-                        _ => unreachable!("not a lane operation"),
-                    };
-                    self.packed(op, d, b);
-                }
-                Step::Shift { k, d, a, by } => {
-                    self.movaps(d, a);
-                    self.packed(0x73, if k == BinK::Shl { 6 } else { 2 }, d);
-                    self.byte(by);
-                }
-                Step::Sqrt { d, a } => self.packed(0x51, d, a),
                 Step::Check { a } => {
-                    self.packed(0x50, R11, a); // movmskpd: the two signs
+                    self.signs(R11, a, wide);
                     self.rr(false, &[0x85], R11, R11);
                     self.bytes(&[0x0F, 0x80 | NE]);
                     out.push(self.text.len());
                     self.word(0);
                 }
+                _ if wide => self.wide_step(step),
+                _ => self.step(step, [0; 2]),
             }
         }
-        for &p in &POINTERS[..l.pointers] {
-            self.rr(true, &[0x83], 0, p);
-            self.byte(plan.trips as u8 * 8);
+        for &p in pointers {
+            self.arith(0x03, 0, p, Src::Imm(trips * 8));
         }
-        self.rr(true, &[0x83], 0, RAX);
-        self.byte(plan.trips as u8);
-        self.rr(true, &[0x83], 5, RCX);
-        self.byte(plan.trips as u8);
-        self.rr(true, &[0x83], 7, RCX);
-        self.byte(plan.trips as u8);
+        self.arith(0x03, 0, RAX, Src::Imm(trips));
+        self.arith(0x2B, 5, RCX, Src::Imm(trips));
+        self.arith(0x3B, 7, RCX, Src::Imm(trips));
         self.bytes(&[0x0F, 0x80 | L ^ 1]);
         self.word((top as i64 - self.text.len() as i64 - 4) as i32);
         for at in out {
             self.land(at);
         }
-        self.done(f, d, RAX);
+    }
+
+    /// Jumps, to where the result is made to `land`, if the processor has no AVX2. Changes rax only.
+    #[cfg(feature = "hypo")]
+    fn unless_wide(&mut self) -> usize {
+        self.lea_sym(Sym::Bss(HAS_AVX2), RAX);
+        self.rm(true, &[0x8B], RAX, RAX, 0);
+        self.rr(false, &[0x85], RAX, RAX);
+        self.bytes(&[0x75, 5]); // jne, past the call
+        self.byte(0xE8);
+        self.asks.push(self.text.len());
+        self.word(0);
+        self.arith(0x3B, 7, RAX, Src::Imm(2));
+        self.bytes(&[0x0F, 0x80 | NE]);
+        self.word(0);
+        self.text.len() - 4
+    }
+
+    /// The function behind those calls: writes down whether the processor has AVX2 and the system keeps the
+    /// wide registers, and leaves it in rax. All other registers stay as they are.
+    #[cfg(feature = "hypo")]
+    fn answer(&mut self) {
+        if self.asks.is_empty() {
+            return;
+        }
+        let start = self.text.len();
+        for r in [RBX, RCX, RDX] {
+            self.push(r);
+        }
+        let mut no = Vec::new();
+        // The bits `mask` of register `r` all have to be set.
+        let all = |asm: &mut Self, r: u8, mask: i32, no: &mut Vec<usize>| {
+            asm.rr(false, &[0x81], 4, r);
+            asm.word(mask);
+            asm.rr(false, &[0x81], 7, r);
+            asm.word(mask);
+            asm.bytes(&[0x0F, 0x80 | NE]);
+            no.push(asm.text.len());
+            asm.word(0);
+        };
+        const CPUID: [u8; 2] = [0x0F, 0xA2];
+        self.imm(RAX, 0);
+        self.bytes(&CPUID);
+        self.rr(false, &[0x83], 7, RAX);
+        self.byte(7);
+        self.bytes(&[0x0F, 0x82]); // jb: it does not know question 7
+        no.push(self.text.len());
+        self.word(0);
+        self.imm(RAX, 1);
+        self.imm(RCX, 0);
+        self.bytes(&CPUID);
+        all(self, RCX, 1 << 27 | 1 << 28, &mut no); // xgetbv may be used, AVX
+        self.imm(RCX, 0);
+        self.bytes(&[0x0F, 0x01, 0xD0]); // xgetbv
+        all(self, RAX, 6, &mut no);
+        self.imm(RAX, 7);
+        self.imm(RCX, 0);
+        self.bytes(&CPUID);
+        all(self, RBX, 1 << 5, &mut no);
+        self.imm(RAX, 2);
+        self.bytes(&[0xEB, 5]); // over the other answer, which is 5 bytes
+        for at in no {
+            self.land(at);
+        }
+        self.imm(RAX, 1);
+        self.lea_sym(Sym::Bss(HAS_AVX2), RCX);
+        self.rm(true, &[0x89], RAX, RCX, 0);
+        for r in [RDX, RCX, RBX] {
+            self.pop(r);
+        }
+        self.byte(0xC3);
+        for at in std::mem::take(&mut self.asks) {
+            self.patch(at, (start as i64 - at as i64 - 4) as i32);
+        }
+    }
+
+    /// An instruction with a VEX prefix: `d` = `a` op `b`. `[map, pp, l]`: map 1 is 0F, 2 is 0F38 and 3 is
+    /// 0F3A; pp 1 is 66; l 1 is four numbers.
+    #[cfg(feature = "hypo")]
+    fn vex(&mut self, [map, pp, l]: [u8; 3], op: u8, d: u8, a: u8, b: Rm) {
+        let (Rm::Reg(rm) | Rm::Mem(rm, _)) = b;
+        let high = (d >> 3 ^ 1) << 7 | 1 << 6 | (rm >> 3 ^ 1) << 5;
+        self.bytes(&[0xC4, high | map, (!a & 15) << 3 | l << 2 | pp, op]);
+        match b {
+            Rm::Reg(rm) => self.byte(0xC0 | (d & 7) << 3 | rm & 7),
+            Rm::Mem(base, disp) => self.modrm_mem(d, base, disp),
+        }
+    }
+
+    /// One bit for the sign of each number in `x`.
+    #[cfg(feature = "hypo")]
+    fn signs(&mut self, r: u8, x: u8, wide: bool) {
+        if wide { self.vex([1, 1, 1], 0x50, r, 0, Rm::Reg(x)) } else { self.packed(0x50, r, x) }
+    }
+
+    /// `step` for four numbers.
+    #[cfg(feature = "hypo")]
+    fn wide_step(&mut self, step: &crate::hypo_simd::Step) {
+        use crate::hypo_simd::Step;
+        match *step {
+            Step::Bin { k, d, a, b } => self.vex([1, 1, 1], lane_op(k), d, a, Rm::Reg(b)),
+            Step::Shift { k, d, a, by } => {
+                self.vex([1, 1, 1], 0x73, if k == BinK::Shl { 6 } else { 2 }, d, Rm::Reg(a));
+                self.byte(by);
+            }
+            Step::Sqrt { d, a } => self.vex([1, 1, 1], 0x51, d, 0, Rm::Reg(a)),
+            Step::Mov { d, a } => {
+                if d != a {
+                    self.vex([1, 0, 1], 0x28, d, 0, Rm::Reg(a));
+                }
+            }
+            Step::Cmp { k: BinK::Eq, d, a, b } => self.vex([2, 1, 1], 0x29, d, a, Rm::Reg(b)),
+            Step::Cmp { k: BinK::Lt, d, a, b } => self.vex([2, 1, 1], 0x37, d, b, Rm::Reg(a)), // b > a
+            Step::Cmp { k, d, a, b } => {
+                self.vex([1, 1, 1], 0xC2, d, a, Rm::Reg(b));
+                self.byte(which(k));
+            }
+            Step::Pick { d, a, m } => {
+                self.vex([3, 1, 1], 0x4B, d, d, Rm::Reg(a)); // vblendvpd
+                self.byte(m << 4);
+            }
+            Step::Fill { d, place } => self.vex([1, 0, 1], 0x10, d, 0, Rm::Mem(RSP, 32 * place as i32)),
+            Step::Load { .. } | Step::Store { .. } | Step::Check { .. } => unreachable!("not a calculation"),
+        }
+    }
+
+    /// One calculation on two numbers. Comparing whole numbers and `Pick` need the registers in `t`.
+    #[cfg(feature = "hypo")]
+    fn step(&mut self, step: &crate::hypo_simd::Step, t: [u8; 2]) {
+        use crate::hypo_simd::Step;
+        match *step {
+            Step::Bin { k, d, a, b } => {
+                self.movaps(d, a);
+                self.packed(lane_op(k), d, b);
+            }
+            Step::Shift { k, d, a, by } => {
+                self.movaps(d, a);
+                self.packed(0x73, if k == BinK::Shl { 6 } else { 2 }, d);
+                self.byte(by);
+            }
+            Step::Sqrt { d, a } => self.packed(0x51, d, a),
+            Step::Mov { d, a } => self.movaps(d, a),
+            Step::Cmp { k: BinK::Eq, d, a, b } => {
+                self.movaps(d, a);
+                self.packed(0x76, d, b); // pcmpeqd: both halves have to be equal
+                self.packed(0x70, t[0], d);
+                self.byte(0xB1);
+                self.packed(0xDB, d, t[0]);
+            }
+            Step::Cmp { k: BinK::Lt, d, a, b } => {
+                // The upper halves decide. If they are equal, the sign of a - b does.
+                self.movaps(t[0], b);
+                self.packed(0x76, t[0], a);
+                self.movaps(t[1], a);
+                self.packed(0xFB, t[1], b);
+                self.packed(0xDB, t[0], t[1]);
+                self.movaps(t[1], b);
+                self.packed(0x66, t[1], a); // pcmpgtd
+                self.packed(0xEB, t[0], t[1]);
+                self.packed(0x70, d, t[0]);
+                self.byte(0xF5);
+            }
+            Step::Cmp { k, d, a, b } => {
+                self.movaps(d, a);
+                self.packed(0xC2, d, b); // cmppd
+                self.byte(which(k));
+            }
+            Step::Pick { d, a, m } => {
+                self.movaps(t[0], d);
+                self.packed(0xEF, t[0], a);
+                self.packed(0xDB, t[0], m);
+                self.packed(0xEF, d, t[0]);
+            }
+            Step::Fill { d, place } => self.rm(false, &[0x0F, 0x10], d, RSP, 16 * place as i32),
+            Step::Load { .. } | Step::Store { .. } | Step::Check { .. } => unreachable!("not a calculation"),
+        }
+    }
+
+    /// Leaves the rounds and the results on the stack, where the `Lane` instructions behind this one take them.
+    /// If there are lanes for registers of four, the narrow form uses the first half of them.
+    #[cfg(feature = "hypo")]
+    fn race(&mut self, f: &Frame, d: V, r: &crate::hypo_pairs::Race) {
+        let (same, starts) = r.args.split_at(r.same.len());
+        let each = r.starts.len() / r.live.len();
+        let lanes = starts.len() / each;
+        // The arguments are pushed so that what goes into one register is together in memory.
+        for a in same {
+            self.push_op(f, *a);
+        }
+        let per = lanes / r.live.len();
+        for first in (0..lanes).step_by(per) {
+            for s in 0..each {
+                for lane in (first..first + per).rev() {
+                    self.push_op(f, starts[lane * each + s]);
+                }
+            }
+        }
+        // From the top of the stack: values that wait for their turn, registers that Windows wants back, then
+        // the results as they are in the registers. Below them are the arguments. What this leaves goes to
+        // where the arguments end, which must not reach into the results.
+        let kept: &[u8] = if self.abi.shadow == 0 { &[] } else { &[6, 7, 8, 9, 10, 11, 12, 13, 14, 15] };
+        let kept_at = 8 * (per * r.places) as i32;
+        let raw_at = kept_at + 16 * kept.len() as i32;
+        let raw = 8 * (lanes * r.results.len() / r.live.len()) as i32;
+        let args = 8 * r.args.len() as i32;
+        // The stack is a multiple of 16 outside of this. Keep it so here: what waits in memory is read each round.
+        let pad = ((raw + 8 - args).max(0) + 15) / 16 * 16 + args % 16;
+        let args_at = raw_at + raw + pad;
+        let left_at = args_at + args - raw - 8;
+        self.rr(true, &[0x81], 5, RSP);
+        self.word(args_at);
+        for (n, x) in kept.iter().enumerate() {
+            self.rm(false, &[0x0F, 0x11], *x, RSP, kept_at + 16 * n as i32); // movups
+        }
+        if self.wide {
+            let narrow = self.unless_wide();
+            self.run_race(r, args_at, raw_at, 4);
+            self.bytes(&VZEROUPPER);
+            self.settle(r, raw_at, left_at, 4);
+            self.byte(0xE9);
+            let both = self.text.len();
+            self.word(0);
+            self.land(narrow);
+            self.run_race(r, args_at, raw_at, 2);
+            self.settle(r, raw_at, left_at, 2);
+            self.land(both);
+        } else {
+            self.run_race(r, args_at, raw_at, 2);
+            self.settle(r, raw_at, left_at, 2);
+        }
+        for (n, x) in kept.iter().enumerate() {
+            self.rm(false, &[0x0F, 0x10], *x, RSP, kept_at + 16 * n as i32);
+        }
+        self.rr(true, &[0x81], 0, RSP);
+        self.word(left_at);
+        self.done(f, d, RDX);
+    }
+
+    /// Puts the rounds and then the results of one lane after the other at `left_at`.
+    #[cfg(feature = "hypo")]
+    fn settle(&mut self, r: &crate::hypo_pairs::Race, raw_at: i32, left_at: i32, per: usize) {
+        self.rm(true, &[0x89], RAX, RSP, left_at);
+        let each = r.results.len() / r.live.len();
+        for lane in 0..per * r.live.len() {
+            for n in 0..each {
+                let from = per * (lane / per * each + n) + lane % per;
+                self.rm(true, &[0x8B], RCX, RSP, raw_at + 8 * from as i32);
+                self.rm(true, &[0x89], RCX, RSP, left_at + 8 * (1 + lane * each + n) as i32);
+            }
+        }
+    }
+
+    /// The rounds, with `per` numbers in a register. Leaves how many there were in rax, how many lanes are done
+    /// in rdx, and the results at `raw_at`.
+    #[cfg(feature = "hypo")]
+    fn run_race(&mut self, r: &crate::hypo_pairs::Race, args_at: i32, raw_at: i32, per: usize) {
+        use crate::hypo_pairs::Place;
+        let wide = per == 4;
+        let store = |asm: &mut Self, x: u8, at: i32| {
+            if wide { asm.vex([1, 0, 1], 0x11, x, 0, Rm::Mem(RSP, at)) } else { asm.rm(false, &[0x0F, 0x11], x, RSP, at) }
+        };
+        // How far apart registers of four are among the arguments, which are for both forms.
+        let (each, pairs) = (r.starts.len() / r.live.len(), r.live.len());
+        let apart = (r.args.len() - r.same.len()) / r.starts.len();
+        let end = args_at + 8 * r.args.len() as i32;
+        let t = r.scratch[0];
+        for (n, to) in r.same.iter().chain(&r.starts).enumerate() {
+            let x = match to {
+                Place::Reg(x) => *x,
+                Place::Memory(_) => t,
+            };
+            if n < r.same.len() {
+                let at = end - 8 * (n as i32 + 1);
+                if wide {
+                    self.vex([2, 1, 1], 0x19, x, 0, Rm::Mem(RSP, at)); // vbroadcastsd
+                } else {
+                    self.bytes(&[0xF2]);
+                    self.rm(false, &[0x0F, 0x10], x, RSP, at); // movsd
+                    self.packed(0x6C, x, x); // punpcklqdq
+                }
+            } else {
+                let (pair, s) = ((n - r.same.len()) / each, (n - r.same.len()) % each);
+                let lane = pair * per;
+                let at = end - 8 * (r.same.len() + (lane / apart * each + s + 1) * apart) as i32 + 8 * (lane % apart) as i32;
+                if wide {
+                    self.vex([1, 0, 1], 0x10, x, 0, Rm::Mem(RSP, at));
+                } else {
+                    // One by one: they were stored one by one just now.
+                    self.byte(0x66);
+                    self.rm(false, &[0x0F, 0x12], x, RSP, at); // movlpd
+                    self.byte(0x66);
+                    self.rm(false, &[0x0F, 0x16], x, RSP, at + 8); // movhpd
+                }
+            }
+            if let Place::Memory(at) = to {
+                store(self, x, 8 * (per * at) as i32);
+            }
+        }
+        for v in &r.live {
+            // All bits.
+            if wide { self.vex([1, 1, 1], 0x76, *v, *v, Rm::Reg(*v)) } else { self.packed(0x76, *v, *v) }
+        }
+        for v in &r.bad {
+            if wide { self.vex([1, 1, 1], 0xEF, *v, *v, Rm::Reg(*v)) } else { self.packed(0xEF, *v, *v) }
+        }
+        self.imm(RAX, 0);
+        // How many rounds more may be spent on guesses once this trip is done: some, and twice what it took.
+        self.imm(R8, 1024);
+        let top = self.text.len();
+        for step in &r.steps {
+            if wide { self.wide_step(step) } else { self.step(step, r.scratch) }
+        }
+        self.rr(true, &[0x83], 0, RAX);
+        self.byte(1);
+        // One bit in rdx for each lane that still runs.
+        for (pair, live) in r.live.iter().enumerate().rev() {
+            self.signs(RCX, *live, wide);
+            if let Some(bad) = r.bad.get(pair) {
+                self.signs(R10, *bad, wide);
+                self.rr(false, &[0xF7], 2, R10); // not
+                self.rr(false, &[0x21], R10, RCX);
+            }
+            if pair + 1 == pairs {
+                self.mov(RDX, RCX);
+            } else {
+                self.rr(false, &[0xC1], 4, RDX); // shl
+                self.byte(per as u8);
+                self.rr(false, &[0x09], RCX, RDX);
+            }
+        }
+        self.mov(RCX, RDX);
+        self.rr(false, &[0x83], 4, RCX); // and ecx, 1
+        self.byte(1);
+        for _ in 0..3 {
+            self.rr(true, &[0x01], RCX, R8);
+        }
+        self.rr(true, &[0x83], 5, R8);
+        self.byte(1);
+        self.bytes(&[0x0F, 0x8E]); // jle, on what is left of the rounds
+        let spent = self.text.len();
+        self.word(0);
+        self.rr(false, &[0x85], RDX, RDX);
+        self.bytes(&[0x0F, 0x85]); // jne
+        self.word((top as i64 - self.text.len() as i64 - 4) as i32);
+        self.land(spent);
+        // A lane that would stop the program is not finished either.
+        self.imm(R8, 0);
+        for (pair, live) in r.live.iter().enumerate().rev() {
+            self.signs(RCX, *live, wide);
+            if let Some(bad) = r.bad.get(pair) {
+                self.signs(R10, *bad, wide);
+                self.rr(false, &[0x09], R10, RCX);
+            }
+            self.rr(false, &[0xC1], 4, R8);
+            self.byte(per as u8);
+            self.rr(false, &[0x09], RCX, R8);
+        }
+        self.imm(RDX, 0);
+        let mut done = Vec::new();
+        for lane in 0..per * pairs {
+            self.rr(false, &[0xF7], 0, R8); // test
+            self.word(1 << lane);
+            self.bytes(&[0x0F, 0x85]);
+            done.push(self.text.len());
+            self.word(0);
+            self.rr(false, &[0x83], 0, RDX);
+            self.byte(1);
+        }
+        for at in done {
+            self.land(at);
+        }
+        for (n, v) in r.results.iter().enumerate() {
+            store(self, *v, raw_at + 8 * (per * n) as i32);
+        }
     }
 
     /// An instruction on two packed numbers.
@@ -688,6 +1111,13 @@ impl Asm {
         match i {
             #[cfg(feature = "hypo")]
             Inst::Lanes(d, l) => self.lanes(f, *d, l),
+            #[cfg(feature = "hypo")]
+            Inst::Race(d, r) => self.race(f, *d, r),
+            #[cfg(feature = "hypo")]
+            Inst::Lane(d, _) => {
+                self.pop(RAX);
+                self.done(f, *d, RAX);
+            }
             #[cfg(feature = "hypo")]
             Inst::Entry(d) => {
                 let rd = Self::dest(f, *d);
@@ -1192,7 +1622,7 @@ impl Asm {
 
 pub fn generate(module: &Module, target: Target) -> Code {
     let abi = if target == Target::WindowsX64 { &WIN } else { &SYSV };
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), abi, #[cfg(feature = "hypo")] early: false };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), abi, #[cfg(feature = "hypo")] early: false, #[cfg(feature = "hypo")] wide: crate::opt::hypo().0 & crate::hypo::Parts::CPU != 0, #[cfg(feature = "hypo")] asks: Vec::new() };
     // Entry: record the arguments, then run main, which never returns. A library has none.
     if module.exports.is_empty() {
         match target {
@@ -1235,12 +1665,16 @@ pub fn generate(module: &Module, target: Target) -> Code {
         let mut f = f.clone();
         #[cfg(feature = "hypo")]
         if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
+            // On Windows a `Race` puts back the registers that are not free to use.
+            crate::hypo_pairs::run(&mut f, vectors(&SYSV), asm.wide);
             crate::hypo_simd::run(&mut f, vectors(asm.abi));
         }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();
         asm.function(&mut f);
     }
+    #[cfg(feature = "hypo")]
+    asm.answer();
     for (at, func) in std::mem::take(&mut asm.calls).into_iter().chain(std::mem::take(&mut asm.addresses)) {
         let delta = starts[func] as i64 - (at as i64 + 4);
         asm.patch(at, delta as i32);

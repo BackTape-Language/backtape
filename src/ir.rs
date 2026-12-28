@@ -188,6 +188,13 @@ pub enum Inst {
     /// Where the stack was when this function was called. Made where `Lanes` is.
     #[cfg(feature = "hypo")]
     Entry(V),
+    /// Runs an inner loop for several trips of the loop around it, and gives how many of them, counted from
+    /// the first, are finished. All its `Lane` instructions follow it at once, in order.
+    #[cfg(feature = "hypo")]
+    Race(V, Box<crate::hypo_pairs::Race>),
+    /// What a `Race` leaves: the rounds it took (0), then its results.
+    #[cfg(feature = "hypo")]
+    Lane(V, usize),
 }
 
 /// What `Inst::Lanes` does. An operation is named by its place in `ops`.
@@ -280,7 +287,7 @@ impl Inst {
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d,
             Store(..) | Escape(..) => None,
             #[cfg(feature = "hypo")]
-            Lanes(d, _) | Entry(d) => Some(*d),
+            Lanes(d, _) | Entry(d) | Race(d, _) | Lane(d, _) => Some(*d),
         }
     }
 
@@ -292,7 +299,7 @@ impl Inst {
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d = Some(v),
             Store(..) | Escape(..) => {}
             #[cfg(feature = "hypo")]
-            Lanes(d, _) | Entry(d) => *d = v,
+            Lanes(d, _) | Entry(d) | Race(d, _) | Lane(d, _) => *d = v,
         }
     }
 
@@ -319,7 +326,9 @@ impl Inst {
             #[cfg(feature = "hypo")]
             Lanes(_, l) => l.args.iter_mut().for_each(f),
             #[cfg(feature = "hypo")]
-            Entry(_) => {}
+            Race(_, r) => r.args.iter_mut().for_each(f),
+            #[cfg(feature = "hypo")]
+            Entry(_) | Lane(..) => {}
             FuncAddr(..) | Data(..) | Bss(..) => {}
         }
     }
@@ -327,7 +336,7 @@ impl Inst {
     /// Changes the vector registers that a called function may change.
     pub fn is_lanes(&self) -> bool {
         #[cfg(feature = "hypo")]
-        return matches!(self, Inst::Lanes(..));
+        return matches!(self, Inst::Lanes(..) | Inst::Race(..));
         #[cfg(not(feature = "hypo"))]
         false
     }
