@@ -23,6 +23,9 @@ The newest section is the notes of the next release.
   `cpu`. `bt inspect` and `bt verify` know what was built. A `.btb` built this way still runs on a `bt` without the feature.
 - **Hyper-O part 1, `deep`,** moves range checks and list lookups out of loops: 17 to 18% fewer cycles for adding up or
   copying a list on an M5.
+  It also changes the shape of functions and loops: a call that returns at once builds no frame and checks no stack, a
+  loop has its test at the end, and on ARM an element of a list is read with one instruction. On an M5 that takes about
+  25% off `fib(40)` and 10% off a quicksort. Recursion that is too deep still stops with the same message.
 - **Hyper-O part 4, `simd`.** Loops that calculate each element of a list by itself, such as
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number

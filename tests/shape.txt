@@ -1,0 +1,106 @@
+//// returns_early: 0 fast
+fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn odd(n: int, a: int, b: int) -> int {
+    if n == 0 { return a - b }
+    if n < 0 { return b }
+    odd(n - 2, b, a + 1) - odd(n - 1, a, b)
+}
+fn half(n: int, x: float) -> float { if n == 0 { x } else { half(n - 1, x / 2.0) + 1.0 } }
+fn walk(n: int, text: str) -> str { if n == 0 { text } else { walk(n - 1, text + "{n}") } }
+fn many(n: int, a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int {
+    if n == 0 { return a - b * c + d - e * f + g - h }
+    many(n - 1, h, a, b, c, d, e, f, g) + n
+}
+print! fib(20), fib(1), fib(-3)
+for n in -2..12 { show! odd(n, 5, 9), "" }
+print! half(9, 3.0), walk(12, "x"), many(7, 1, 2, 3, 4, 5, 6, 7, 8)
+
+//// too_deep_after_an_early_return: 0 fast
+fn down(n: int) -> int { if n == 0 { 0 } else { down(n - 1) + 1 } }
+print! down(1000)
+print! down(-1)
+
+//// loops_are_turned: 0 fast
+fn scan(xs: [int], p: int) -> int {
+    i := 0
+    while xs[i] < p { i += 1 }
+    i
+}
+fn steps(n: int) -> int {
+    k := 0
+    while n != 1 { n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        k += 1 }
+    k
+}
+fn none(n: int) -> int {
+    k := 7
+    while n > 0 { n -= 1
+        if n == 5 { continue }
+        if n == 2 { break }
+        k += n }
+    k + n
+}
+fn nested(n: int) -> int {
+    t := 0
+    a := 0
+    while a < n { b := a
+        while b < n { t += a * b
+            b += 1 }
+        a += 1 }
+    t + a
+}
+xs := each i in 0..50 -> i * 3
+print! scan(xs, 0), scan(xs, 100), steps(27), steps(1), none(0), none(3), none(20), nested(0), nested(9)
+print! scan(xs, 1000)
+
+//// elements: 0 fast
+fn swap(xs: [int], i: int, j: int) {
+    t := xs[i]
+    xs[i] = xs[j]
+    xs[j] = t
+}
+fn turn(xs: [int], i: int) -> int { xs[xs[i]] = i
+    xs[i] + xs[xs[i]] }
+fn floats(xs: [float], i: int) -> float { xs[i] = xs[i] * 2.0 + xs[i + 1]
+    xs[i] }
+fn crowd(xs: [int], a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    xs[a] = xs[b] + xs[c]
+    xs[d] = xs[e] - xs[f]
+    xs[f] = 0
+    xs[a] * xs[d] + a * b + c * d + e * f + xs[b] * xs[c] * xs[e]
+}
+xs := [5, 3, 1, 0, 2, 4]
+swap(xs, 0, 5)
+swap(xs, 2, 2)
+print! xs, turn(xs, 1), xs, crowd(xs, 0, 1, 2, 3, 4, 5), xs
+fs := [1.5, 2.5, 3.5]
+print! floats(fs, 0), floats(fs, 1), fs
+swap(xs, 1, 6)
+
+//// sorts: 0 fast
+fn quick(xs: [int], lo: int, hi: int) {
+    if lo >= hi { return }
+    p := xs[(lo + hi) / 2]
+    i := lo
+    j := hi
+    while i <= j {
+        while xs[i] < p { i += 1 }
+        while xs[j] > p { j -= 1 }
+        if i <= j {
+            t := xs[i]
+            xs[i] = xs[j]
+            xs[j] = t
+            i += 1
+            j -= 1
+        }
+    }
+    quick(xs, lo, j)
+    quick(xs, i, hi)
+}
+for n in [1, 2, 3, 10, 500] {
+    xs := each i in 0..n -> (i * 7919 + 13) % 101
+    quick(xs, 0, n - 1)
+    ok := true
+    for i in 1..n { if xs[i - 1] > xs[i] { ok = false } }
+    print! n, ok, xs[0], xs[n - 1], sum(xs)
+}

@@ -869,6 +869,32 @@ impl Asm {
         self.done(f, d, T0);
     }
 
+    /// Reads or writes `base[index]` with one instruction, if the next three do just that. Returns whether it did.
+    #[cfg(feature = "hypo")]
+    fn element(&mut self, f: &Frame, insts: &[Inst]) -> bool {
+        let [Inst::Bin(BinK::Shl, t, Op::V(index), Op::C(3)), Inst::Bin(BinK::Add, u, Op::V(a), Op::V(b)), last, ..] = insts else { return false };
+        let base = if b == t { a } else { b };
+        if a == b || (a != t && b != t) || f.alloc.uses[*t as usize] != 1 || f.alloc.uses[*u as usize] != 1 {
+            return false;
+        }
+        let word = match last {
+            Inst::Load(_, Op::V(p), 0, 8) if p == u => 0xF8607800, // ldr d, [base, index, lsl #3]
+            Inst::Store(Op::V(p), 0, v, 8) if p == u && *v != Op::V(*u) => 0xF8207800,
+            _ => return false,
+        };
+        let (n, m) = (self.get(f, Op::V(*base), T1), self.get(f, Op::V(*index), T2));
+        let value = match last {
+            Inst::Store(_, _, v, _) => self.get(f, *v, T0),
+            Inst::Load(d, ..) => Self::dest(f, *d),
+            _ => unreachable!(),
+        };
+        self.rrr(word, value, n, m);
+        if let Inst::Load(d, ..) = last {
+            self.done(f, *d, value);
+        }
+        true
+    }
+
     fn epilogue(&mut self, f: &Frame) {
         if f.alloc.saved.is_empty() && f.alloc.fp_saved.is_empty() {
             self.put(0x910003BF); // mov sp, x29
@@ -945,7 +971,7 @@ impl Asm {
         }
     }
 
-    fn function(&mut self, func: &mut Func) {
+    fn function(&mut self, func: &mut Func, guard: Option<usize>) {
         let delay = delay_frame(func);
         let alloc = allocate(func, &REGS);
         let most_args = func
@@ -981,6 +1007,11 @@ impl Asm {
             !on_stack && seen.into_iter().all(ok)
         });
 
+        // A path that returns without a frame needs no stack, so with Hyper-O the check waits for the frame too.
+        let late = delay.is_some() && crate::opt::deep();
+        if let Some(overflow) = guard.filter(|_| !late) {
+            self.guard(overflow);
+        }
         if delay.is_none() {
             self.prologue(&frame);
         }
@@ -1005,6 +1036,9 @@ impl Asm {
         for (oi, &b) in order.iter().enumerate() {
             starts[b] = self.text.len();
             if delay.as_ref().is_some_and(|d| d.entry[b]) {
+                if let Some(overflow) = guard.filter(|_| late) {
+                    self.guard(overflow);
+                }
                 self.prologue(&frame);
             }
             #[cfg(feature = "hypo")]
@@ -1036,8 +1070,15 @@ impl Asm {
                 _ => None,
             };
             let n = block.insts.len() - checked.unwrap_or(fused.is_some() as usize + sign_of.is_some() as usize);
-            for i in &block.insts[..n] {
-                self.inst(&frame, i);
+            let mut at = 0;
+            while at < n {
+                #[cfg(feature = "hypo")]
+                if crate::opt::deep() && self.element(&frame, &block.insts[at..n]) {
+                    at += 3;
+                    continue;
+                }
+                self.inst(&frame, &block.insts[at]);
+                at += 1;
             }
             if checked.is_some() {
                 self.flags = true;
@@ -1177,18 +1218,19 @@ pub fn generate(module: &Module, target: Target) -> Code {
     for f in &module.funcs {
         starts.push(asm.text.len());
         let guard = module.overflow.filter(|_| module.guard[starts.len() - 1]);
-        if let Some(overflow) = guard {
-            asm.guard(overflow);
-        }
         let mut f = f.clone();
         #[cfg(feature = "hypo")]
         if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
             crate::hypo_pairs::run(&mut f, &VECTORS, false);
             crate::hypo_simd::run(&mut f, &VECTORS, crate::hypo_simd::Worth { total: 0, whole: 0 });
         }
+        #[cfg(feature = "hypo")]
+        if crate::opt::deep() {
+            crate::hypo_shape::turn_loops(&mut f);
+        }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();
-        asm.function(&mut f);
+        asm.function(&mut f, guard);
     }
     for (at, func) in std::mem::take(&mut asm.jumps) {
         let delta = (starts[func] as i64 - at as i64) / 4;

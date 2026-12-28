@@ -1471,7 +1471,7 @@ impl Asm {
         }
     }
 
-    fn function(&mut self, func: &mut Func) {
+    fn function(&mut self, func: &mut Func, guard: Option<usize>) {
         let abi = self.abi;
         let delay = delay_frame(func);
         let alloc = allocate(func, &abi.regs);
@@ -1511,6 +1511,10 @@ impl Asm {
             !on_stack && seen.into_iter().all(ok)
         });
 
+        let late = delay.is_some() && crate::opt::deep();
+        if let Some(overflow) = guard.filter(|_| !late) {
+            self.guard(overflow);
+        }
         if delay.is_none() {
             self.prologue(&frame, size);
         }
@@ -1553,6 +1557,9 @@ impl Asm {
         for (oi, &b) in order.iter().enumerate() {
             starts[b] = self.text.len();
             if delay.as_ref().is_some_and(|d| d.entry[b]) {
+                if let Some(overflow) = guard.filter(|_| late) {
+                    self.guard(overflow);
+                }
                 self.prologue(&frame, size);
             }
             #[cfg(feature = "hypo")]
@@ -1713,9 +1720,7 @@ pub fn generate(module: &Module, target: Target) -> Code {
             asm.byte(0xCC);
         }
         starts.push(asm.text.len());
-        if let Some(overflow) = module.overflow.filter(|_| module.guard[starts.len() - 1]) {
-            asm.guard(overflow);
-        }
+        let guard = module.overflow.filter(|_| module.guard[starts.len() - 1]);
         let mut f = f.clone();
         #[cfg(feature = "hypo")]
         if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
@@ -1725,9 +1730,13 @@ pub fn generate(module: &Module, target: Target) -> Code {
             let worth = crate::hypo_simd::Worth { total: 32, whole: if asm.wide { 32 } else { 128 } };
             crate::hypo_simd::run(&mut f, vectors(asm.abi), worth);
         }
+        #[cfg(feature = "hypo")]
+        if crate::opt::deep() {
+            crate::hypo_shape::turn_loops(&mut f);
+        }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();
-        asm.function(&mut f);
+        asm.function(&mut f, guard);
     }
     #[cfg(feature = "hypo")]
     asm.answer();
