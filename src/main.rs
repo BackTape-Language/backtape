@@ -18,6 +18,8 @@ mod hypo_ahead;
 #[cfg(feature = "hypo")]
 mod hypo_loops;
 #[cfg(feature = "hypo")]
+mod hypo_shape;
+#[cfg(feature = "hypo")]
 mod hypo_memo;
 #[cfg(feature = "hypo")]
 mod hypo_pairs;

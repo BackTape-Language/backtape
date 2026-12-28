@@ -488,7 +488,7 @@ def fuzz_lists(first, count, make=list_loops, target=None):
         with tempfile.TemporaryDirectory() as d:
             src, said = os.path.join(d, "p.bt"), []
             open(src, "w").write(make(seed))
-            ways = [(["-O0"], None), (["--hypo", "1+4+5+6"], None), (["--hypo", "4" if make is pair_loops else "ahead"], None)]
+            ways = [(["-O0"], None), (["--hypo", "1"], None), (["--hypo", "1+4+5+6"], None), (["--hypo", "4" if make is pair_loops else "ahead"], None)]
             if make in (lane_loops, pair_loops, total_loops) and (target or "").endswith("-x64"):
                 # Rosetta can run AVX2, but says so only when told to. Without it the program takes its narrow loops.
                 wide = "1+4+8" if make is total_loops else "cpu"

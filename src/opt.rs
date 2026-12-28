@@ -34,6 +34,11 @@ pub fn hypo() -> Parts {
     HYPO.get()
 }
 
+/// Whether part 1 of Hyper-O is on.
+pub fn deep() -> bool {
+    hypo().0 & Parts::DEEP != 0
+}
+
 pub fn optimize(m: &mut Module) {
     let level = level();
     // Most of the runtime is not used by any one program: do not spend time on it.
@@ -57,6 +62,11 @@ pub fn optimize(m: &mut Module) {
     #[cfg(feature = "hypo")]
     if hypo().0 & (Parts::DEEP | Parts::SIMD) != 0 {
         crate::hypo_loops::run(m);
+        tidy(m);
+    }
+    #[cfg(feature = "hypo")]
+    if deep() {
+        crate::hypo_shape::run(m);
         tidy(m);
     }
     prune(m);

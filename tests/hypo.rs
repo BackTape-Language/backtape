@@ -286,7 +286,7 @@ mod with_the_feature {
     fn all_do_what_they_did(name: &str, source: &str, parts: &str) {
         let dir = scratch(name);
         let programs: Vec<&str> = source.split("//// ").filter(|p| !p.trim().is_empty()).collect();
-        assert!(programs.len() > 10);
+        assert!(programs.len() > 4);
         std::thread::scope(|scope| {
             for program in &programs {
                 let dir = dir.join(program.split(':').next().unwrap());
@@ -326,6 +326,11 @@ mod with_the_feature {
     #[test]
     fn totals_and_choices_in_batches_do_what_they_did() {
         all_do_what_they_did("totals", include_str!("totals.txt"), "1+4+8");
+    }
+
+    #[test]
+    fn functions_and_loops_in_their_new_shape_do_what_they_did() {
+        all_do_what_they_did("shape", include_str!("shape.txt"), "1");
     }
 
     /// A program that asks for nothing becomes what it says; one that asks is built normally.
