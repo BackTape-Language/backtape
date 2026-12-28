@@ -14,12 +14,11 @@ const LOOP_INSTS: usize = 200;
 const ADDED_INSTS: usize = 2000;
 
 /// Where a list keeps its length and the address of its elements.
-const LENGTH: i64 = 8;
-const ELEMENTS: i64 = 24;
+pub const LENGTH: i64 = 8;
+pub const ELEMENTS: i64 = 24;
 
 pub fn run(m: &mut Module) {
-    let named = |name: &str| m.funcs.iter().position(|f| f.name == name);
-    let stops = Stops { index: named("__fail_index"), other: named("__fail") };
+    let stops = Stops::of(m);
     for f in &mut m.funcs {
         guard_loops(&stops, f);
     }
@@ -27,9 +26,16 @@ pub fn run(m: &mut Module) {
 
 /// The functions that end a program with a message. A program cannot define names like these, so a call
 /// of `index` proves that the check in front of it was written by the compiler, for a list or a text.
-struct Stops {
-    index: Option<usize>,
-    other: Option<usize>,
+pub struct Stops {
+    pub index: Option<usize>,
+    pub other: Option<usize>,
+}
+
+impl Stops {
+    pub fn of(m: &Module) -> Stops {
+        let named = |name: &str| m.funcs.iter().position(|f| f.name == name);
+        Stops { index: named("__fail_index"), other: named("__fail") }
+    }
 }
 
 /// Block and position in it.
@@ -461,7 +467,7 @@ fn step(f: &Func, lp: &Loop) -> Option<Op> {
 }
 
 /// Whether block `t` only ends the program, with a message of the function `with`.
-fn stops_with(f: &Func, t: usize, with: Option<usize>) -> bool {
+pub fn stops_with(f: &Func, t: usize, with: Option<usize>) -> bool {
     matches!(f.blocks[t].term, Term::Trap) && f.blocks[t].insts.iter().any(|i| matches!(i, Inst::Call(_, g, _) if Some(*g) == with))
 }
 
@@ -602,7 +608,8 @@ mod tests {
             let (before, after) = (loops(&plain, "f"), loops(&fast, "f"));
             assert_eq!(after.len(), before.len() + 1, "{body}: {before:?} {after:?}");
             assert!(after.iter().any(|l| l.0 == 0 && l.1 == 0), "{body}: {after:?}");
-            assert!(after.contains(&before[0]), "{body}: the loop as it was is gone: {before:?} {after:?}");
+            // `hypo_known` may leave out a check that repeats another, but not the first one.
+            assert!(after.iter().any(|l| l.0 > 0 && l.0 <= before[0].0), "{body}: no loop with range checks: {before:?} {after:?}");
         }
     }
 
