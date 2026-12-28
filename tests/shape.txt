@@ -104,3 +104,79 @@ for n in [1, 2, 3, 10, 500] {
     for i in 1..n { if xs[i - 1] > xs[i] { ok = false } }
     print! n, ok, xs[0], xs[n - 1], sum(xs)
 }
+
+//// lists_that_change_while_they_are_read: 0 fast
+fn fill(xs: [int], ys: [int]) -> int {
+    i := 0
+    while xs[i] < 50 {
+        ys.push(xs[i] + len(ys))
+        i += 1
+        if i == len(xs) { xs.push(60) }
+    }
+    i * 1000 + len(xs) * 100 + len(ys)
+}
+fn trade(a: [int], b: [int], n: int) -> int {
+    s := 0
+    i := 0
+    while i < n {
+        s += a[i] * 3 + b[i]
+        a[i] = s & 15
+        t := a
+        a = b
+        b = t
+        if i % 3 == 2 { b = [i, s, 7, 8, 9, 10, 11, 12] }
+        i += 1
+    }
+    s
+}
+fn rows(g: [[int]], n: int) -> int {
+    s := 0
+    for i in 0..n {
+        s += g[i % 2][i]
+        g[i % 2] = g[1]
+        g[1][0] = s & 7
+        s += g[i % 2][i] * 100
+    }
+    s
+}
+fn blocks(xs: [int], n: int) -> int {
+    s := 0
+    i := 0
+    while i < n {
+        s += [<
+            ys := [xs[i], i, 3]
+            ys.push(xs[i])
+            ys[3] + len(ys) + ys[0]
+        >]
+        s += xs[i] + len(xs)
+        i += 1
+    }
+    s
+}
+xs := [1, 2, 3, 40]
+print! fill(xs, xs), xs
+ys := [5, 6, 7]
+print! fill(ys, []), ys
+one := [1, 2, 3, 4, 5, 6, 7, 8]
+print! trade(one, one, 8), one
+print! trade([1, 2, 3, 4, 5, 6, 7, 8], [8, 7, 6, 5, 4, 3, 2, 1], 8)
+print! rows([[1, 2, 3, 4], [5, 6, 7, 8]], 4), blocks([4, 5, 6], 3)
+flags := [true, false, true]
+k := 0
+while flags[k] { flags[k + 1] = k == 0
+    k += 1 }
+print! k, flags
+
+//// an_index_is_checked_again_when_it_moved: 1 fast
+fn pairs(xs: [int], i: int) -> int {
+    s := 0
+    while xs[i] > 0 {
+        s += xs[i]
+        i += 1
+        xs[i] = xs[i] - 1
+        i += 1
+    }
+    s
+}
+print! pairs([3, 1, 4, 1, 0, 9], 0)
+print! pairs([3, 1, 4, 1, 5], 0)

@@ -66,6 +66,7 @@ pub fn optimize(m: &mut Module) {
     }
     #[cfg(feature = "hypo")]
     if deep() {
+        crate::hypo_known::run(m);
         crate::hypo_shape::run(m);
         tidy(m);
     }

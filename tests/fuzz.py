@@ -481,6 +481,51 @@ def core_loops(seed):
         out.append(f"go{f}!(xs, {lo}, {lo + trips}, {r.randrange(-5, 50)})")
     return ("// bt: wrapping\n" if r.random() < 0.25 else "") + "\n".join(out) + "\n"
 
+def known_lists(seed):
+    """Functions that read the same lists again and again, while names, indexes, lengths and rows change in between."""
+    r = random.Random(seed)
+    lists, ints = ["a", "b", "c"], ["i", "j", "k"]
+    def index():
+        return r.choice(ints * 6 + ["0", "2", "i + 1", "len(a) - 1", "(i + j) / 2", "k & 3"])
+    def place():
+        return r.choice([f"{r.choice(lists)}[{index()}]"] * 6 + [f"g[{r.choice(['0', '1', 'k & 1'])}][{index()}]"])
+    def value():
+        return r.choice([place(), place(), place(), "s", "i", str(r.randrange(-9, 9)), f"({place()} ^ {place()})"])
+    def test():
+        return r.choice([f"{place()} < {value()}", f"{index()} < len({r.choice(lists)})", f"{place()} & 1 == 0", "i <= j"])
+    def block(depth):
+        out = []
+        for _ in range(r.randrange(1, 5)):
+            x, y, v = r.choice(lists), r.choice(lists), r.choice(ints)
+            move = r.choice([f"{v} += {r.choice([1, 1, 2, 5])}", f"{v} -= 1", f"{v} = {r.choice(ints)}", f"{v} = len({x}) - 1"])
+            out += r.choice([
+                [f"s = (s ^ {value()}) & 65535"], [f"{place()} = {value()}"], [f"{place()} = {value()}"],
+                [f"{r.choice(ints)} = {r.choice(ints)}"], [f"{r.choice(ints)} += 1"], [f"{r.choice(ints)} -= 1"], [f"k = {place()} & 7"],
+                # The same element again, after its index moved on every way or on one of them.
+                [f"s += {x}[{v}] & 63", move, f"s += {x}[{v}] & 63"], [f"if {test()} {{", f"s += {x}[{v}] & 63", "}", f"s += {x}[{v}] & 63"],
+                [f"s += {x}[{v}] & 63", f"if {test()} {{", move, "}", f"{x}[{v}] = s"],
+                [f"t = {x}[i]", f"{x}[i] = {x}[j]", f"{x}[j] = t"], [f"q[{index()}] = {test()}"], [f"if q[{index()}] {{ s += 1 }}"],
+                [r.choice([f"if len({x}) < 40 {{ {x}.push({value()}) }}", f"{x} = {y}", f"g[k & 1] = {x}", f"{x} = g[k & 1]", f"s = s ^ more({x})", f"{x} = [s, i, j, 4, 5, 6]"])],
+            ])
+        if depth < 3:
+            for _ in range(r.randrange(0, 3)):
+                inner = block(depth + 1)
+                if r.random() < 0.5:
+                    out += [f"if {test()} {{", *inner, "}" if r.random() < 0.5 else "} else {"]
+                    if out[-1] != "}":
+                        out += block(depth + 1) + ["}"]
+                else:
+                    # A counter for each depth, so that a loop that ran often does not cut the next one short.
+                    out += [f"n{depth} = 0", f"while {test()} {{", f"n{depth} += 1", f"if n{depth} > {r.choice([3, 9, 20])} {{ {r.choice(['break', 'break', 'return s'])} }}", *inner, r.choice(["i += 1", "j -= 1", "k = (k + 1) & 3"]), "}"]
+        return out
+    out = ["fn more(xs: [int]) -> int {", "if len(xs) < 30 { xs.push(7) }", "xs[0]", "}"]
+    out += ["fn work(a: [int], b: [int], c: [int], g: [[int]], q: [bool], i: int, j: int) -> int {", "s := 0", "k := 1", "n0 := 0", "n1 := 0", "n2 := 0", "t := 0", *block(0), "s", "}"]
+    size = r.choice([6, 9, 14])
+    out += [f"x := each i in 0..{size} -> (i * 7 - 20) ^ 5", f"y := each i in 0..{r.choice([size, 5])} -> i * 3", f"q := each i in 0..{size + 6} -> i % 3 == 0", "g := [x, y]"]
+    for _ in range(3):
+        out += [f"print! work({r.choice('xy')}, {r.choice('xy')}, {r.choice('xy')}, g, q, {r.randrange(0, 4)}, {r.randrange(2, 6)})", "print! x, y, g, q"]
+    return "\n".join(out) + "\n"
+
 def fuzz_lists(first, count, make=list_loops, target=None):
     """-O0 against Hyper-O: output, message and exit code."""
     from concurrent.futures import ThreadPoolExecutor
@@ -528,7 +573,7 @@ def main():
         else:
             print("skipped: programs for Intel Macs, which need Rosetta")
     targets += ["wasm"] if NODE else []
-    failures = fuzz_lists(first, count * 10) if HYPO else 0
+    failures = fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) if HYPO else 0
     for t in (targets if HYPO else []):
         if t != "wasm":
             failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)

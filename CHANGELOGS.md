@@ -25,7 +25,10 @@ The newest section is the notes of the next release.
   copying a list on an M5.
   It also changes the shape of functions and loops: a call that returns at once builds no frame and checks no stack, a
   loop has its test at the end, and on ARM an element of a list is read with one instruction. On an M5 that takes about
-  25% off `fib(40)` and 10% off a quicksort. Recursion that is too deep still stops with the same message.
+  18% off `fib(40)` and 6% off a quicksort. Recursion that is too deep still stops with the same message.
+  Inside a function, the length and the place of a list are loaded once and kept until something may change them, and an
+  index that passed its range check is not checked again. That takes another 8% off the quicksort,
+  and 13% on an Intel Xeon.
 - **Hyper-O part 4, `simd`.** Loops that calculate each element of a list by itself, such as
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
