@@ -639,7 +639,8 @@ pub fn product_check(block: &Block, uses: &[u32]) -> Option<(usize, V, Op, Op)> 
     Some((made + 3, *p, *x, *y))
 }
 
-/// Whether the comparison a block ends in only asks if some bits of a number are all zero: the number and the bits.
+/// The number and the bits, if a block ends in `number & bits == 0` or `!= 0`. Which of the two it is, the caller
+/// knows from that comparison.
 #[cfg(feature = "hypo")]
 pub fn bits_test(block: &Block, uses: &[u32]) -> Option<(Op, Op)> {
     match &block.insts[..] {

@@ -108,7 +108,7 @@ impl Known {
                     self.scaled.insert(d, index);
                 }
             }
-            Inst::Bin(BinK::And, d, Op::V(of), Op::C(mask)) if mask > 0 && mask & (mask + 1) == 0 => {
+            Inst::Bin(BinK::And, d, Op::V(of), Op::C(mask)) if mask > 0 && mask & mask.wrapping_add(1) == 0 => {
                 let of = self.name(of);
                 self.overwrite(d);
                 if of != d {
@@ -334,6 +334,7 @@ mod tests {
     fn only_a_multiple_is_divided_by_a_shift() {
         assert_eq!(division(3, BinK::Eq, true, vec![]), 0);
         assert_eq!(division(7, BinK::Eq, true, vec![]), 0);
+        assert_eq!(division(i64::MAX, BinK::Eq, true, vec![]), 0);
         assert_eq!(division(3, BinK::Ne, false, vec![]), 0);
         // Even is not enough for 4, and 5 is not a row of bits.
         assert_eq!(division(1, BinK::Eq, true, vec![]), 1);
