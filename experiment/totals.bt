@@ -1,0 +1,61 @@
+fn total(xs: [int]) -> int {
+    t := 0
+    for i in 0..len(xs) { t += xs[i] }
+    t
+}
+fn most(xs: [int]) -> int {
+    m := -1000000
+    for i in 0..len(xs) { if xs[i] > m { m = xs[i] } }
+    m
+}
+fn count(xs: [int], k: int) -> int {
+    n := 0
+    for i in 0..len(xs) { if xs[i] > k { n += 1 } }
+    n
+}
+fn tops(xs: [float]) -> float {
+    m := -1000000.0
+    for i in 0..len(xs) { if xs[i] > m { m = xs[i] } }
+    m
+}
+fn clip(xs: [int], ys: [int], k: int) -> int {
+    for i in 0..len(xs) { ys[i] = if xs[i] > k { xs[i] } else { k } }
+    ys[0]
+}
+fn numbers(ys: [int]) -> int {
+    for i in 0..len(ys) { ys[i] = i * 3 + 1 }
+    ys[0]
+}
+best := each i in 0..6 -> 0
+for n in [8, 16, 24, 32, 48, 64, 128, 1000] {
+    xs := each i in 0..n -> (i * 7919) % 1003 - 500
+    fs := each x in xs -> float(x)
+    ys := each x in xs -> 0
+    r := 0
+    f := 0.0
+    times := 60000000 / n
+    for i in 0..6 { best[i] = 1000000 }
+    for round in 0..5 {
+        t := each i in 0..7 -> 0
+        t[0] = clock!()
+        for k in 0..times { xs[0] = k & 7
+ r = r ^ total(xs) }
+        t[1] = clock!()
+        for k in 0..times { xs[0] = k & 7
+ r = r ^ most(xs) }
+        t[2] = clock!()
+        for k in 0..times { xs[0] = k & 7
+ r = r ^ count(xs, 3) }
+        t[3] = clock!()
+        for k in 0..times { fs[0] = float(k & 7)
+ f = f + tops(fs) }
+        t[4] = clock!()
+        for k in 0..times { r = r ^ clip(xs, ys, k & 7) }
+        t[5] = clock!()
+        for k in 0..times { r = r ^ numbers(ys) }
+        t[6] = clock!()
+        for i in 0..6 { if t[i + 1] - t[i] < best[i] { best[i] = t[i + 1] - t[i] } }
+    }
+    print! n, "sum", best[0], "max", best[1], "count", best[2], "decimals", best[3], "clip", best[4], "line", best[5]
+    if r == 12345 { print! f }
+}
