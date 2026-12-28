@@ -308,6 +308,10 @@ fn guard(stops: &Stops, f: &mut Func, header: usize, body: &[bool], idom: &[usiz
             inside[n] = true;
         }
     }
+    // A list whose length was looked at is there, so where its elements are can be looked at as well.
+    for l in lists.iter_mut().filter(|l| l.length.is_some() && l.elements.is_none()) {
+        l.elements = Some(front.load(l.names[0], ELEMENTS));
+    }
     let gone: Vec<&Check> = checks.iter().filter(|c| list_of(&lists, c).is_some_and(|n| inside[n])).collect();
     if gone.is_empty() && lists.iter().all(|l| l.length.is_none() && l.elements.is_none()) {
         return None;

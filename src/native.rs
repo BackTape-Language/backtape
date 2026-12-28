@@ -5,7 +5,8 @@ use crate::ir::*;
 
 /// The BSS slot holding the lowest stack address the main thread may recurse to.
 pub const STACK_FLOOR: u32 = 10 * 8;
-/// Whether the processor has AVX2: 0 not asked yet, 1 no, 2 yes. The runtime does not use this word.
+/// Whether the processor has AVX2: 0 not asked yet, 1 no, 2 yes. This word is kept free for it: the runtime does
+/// not use it, and programs cannot name `__global`.
 #[cfg(feature = "hypo")]
 pub const HAS_AVX2: u32 = 12 * 8;
 /// Where a Python module keeps the low end of its own stack (word 2 of its state, after the 24576
@@ -736,5 +737,20 @@ mod alloc_tests {
         let mut f = add_one();
         let alloc = allocate(&mut f, &TEST_REGS);
         assert_eq!(alloc.spills, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "hypo")]
+    #[test]
+    fn the_runtime_leaves_the_word_for_avx2_alone() {
+        let word = format!("__global({})", super::HAS_AVX2 / 8);
+        for (name, text) in [("prelude", include_str!("prelude.bt")), ("clib", include_str!("clib.bt")), ("pyglue", include_str!("pyglue.bt"))] {
+            assert!(!text.contains(&word), "{name} uses {word}");
+        }
+        assert_ne!(super::HAS_AVX2, super::STACK_FLOOR);
+        let own = crate::compile::compile(&format!("print! peek64({word})\n"), std::path::Path::new("t.bt"), crate::compile::Target::LinuxX64);
+        assert!(own.is_err(), "a program could write to it");
     }
 }
