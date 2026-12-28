@@ -391,6 +391,21 @@ impl Asm {
         }
     }
 
+    /// Sets the flags for `a & mask`.
+    fn test(&mut self, f: &Frame, a: Op, mask: Op) {
+        let x = self.get(f, a, RAX);
+        match mask {
+            Op::C(c) if i32::try_from(c).is_ok() => {
+                self.rr(true, &[0xF7], 0, x);
+                self.word(c as i32);
+            }
+            _ => {
+                let y = self.get(f, mask, RCX);
+                self.rr(true, &[0x85], y, x);
+            }
+        }
+    }
+
     fn setcc(&mut self, cc: u8, r: u8) {
         self.bytes(&[0x0F, 0x90 | cc, 0xC0 | r]);
     }
@@ -1583,9 +1598,22 @@ impl Asm {
                 }
                 _ => None,
             };
-            let count = block.insts.len() - checked.unwrap_or(fused.is_some() as usize);
+            #[cfg(feature = "hypo")]
+            let (product, bits) = if crate::opt::deep() {
+                (crate::native::product_check(block, &frame.alloc.uses), fused.and_then(|_| crate::native::bits_test(block, &frame.alloc.uses)))
+            } else {
+                (None, None)
+            };
+            #[cfg(not(feature = "hypo"))]
+            let (product, bits) = (None::<(usize, V, Op, Op)>, None::<(Op, Op)>);
+            let ends = product.map(|p| p.0).or(checked).unwrap_or(fused.is_some() as usize + bits.is_some() as usize);
+            let count = block.insts.len() - ends;
             for i in &block.insts[..count] {
                 self.inst(&frame, i);
+            }
+            if let Some((_, p, a, b)) = product {
+                // `imul` sets the overflow flag, and the moves after it leave it be.
+                self.inst(&frame, &Inst::Bin(BinK::Mul, p, a, b));
             }
             if checked.is_some() {
                 // `add` and `sub` set the flags already, and the moves after them leave them be.
@@ -1601,6 +1629,11 @@ impl Asm {
                 }
                 Term::Br(c, yes, no) => {
                     let cc = match fused {
+                        _ if product.is_some() => NO,
+                        Some((k, ..)) if let Some((a, mask)) = bits => {
+                            self.test(&frame, a, mask);
+                            if k == BinK::Eq { E } else { NE }
+                        }
                         Some((k, a, v)) => self.compare(&frame, k, a, v),
                         None if checked.is_some() => NO,
                         None => {

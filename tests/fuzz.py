@@ -526,6 +526,33 @@ def known_lists(seed):
         out += [f"print! work({r.choice('xy')}, {r.choice('xy')}, {r.choice('xy')}, g, q, {r.randrange(0, 4)}, {r.randrange(2, 6)})", "print! x, y, g, q"]
     return "\n".join(out) + "\n"
 
+def tight_numbers(seed):
+    """Products next to the largest number, tests of single bits, and halves of numbers that are even only on some ways."""
+    r = random.Random(seed)
+    big = 9223372036854775807
+    names = ["x", "y", "z"]
+    def number():
+        c = r.choice([2, 3, 5, 7, 10, 1103515245])
+        return r.choice([str(r.randrange(-40, 40))] * 3 + [str(big // c + r.randrange(-1, 2)), f"(-{big // c + r.randrange(-1, 2)})", str(big - r.randrange(3)), str(1 << r.randrange(40, 63))])
+    def value():
+        v = r.choice(names)
+        return r.choice([v, f"{v} * {r.choice([2, 3, 3, 4, 5, 7, 10, 31, -3, 1103515245])}", f"{v} * {r.choice(names)}", f"{v} / {r.choice([2, 2, 4, 8, 3])}", f"{v} % {r.choice([2, 4, 1000])}", f"{v} >> 1", f"{v} + 1", f"{v} - {r.choice(names)}", str(r.randrange(-9, 9))])
+    def test(v):
+        m = r.choice([2, 2, 2, 4, 8])
+        return r.choice([f"{v} % {m} == 0"] * 3 + [f"{v} % {m} != 0", f"{v} & {m - 1} == 0", f"{v} & {r.choice([1, 2, 5, 6, 64, 1 << 40, -8])} {r.choice(['==', '!='])} 0", f"{v} & {r.choice(names)} == 0", f"{v} < {r.choice(names)}"])
+    def block(depth):
+        out = []
+        for _ in range(r.randrange(1, 4)):
+            v, w, by = r.choice(names), r.choice(names), r.choice([2, 2, 4, 8])
+            change = r.choice([[], [], [], [f"{v} += 1"], [f"{v} = {w}"], [f"if {test(w)} {{ {v} = {value()} }}"]])
+            out += r.choice([[f"{v} = {value()}"], [f"h = h ^ ({value()})"], [f"if {test(v)} {{", *change, f"{r.choice([v, w])} = {v} / {by}", f"}} else {{ {r.choice([f'{v} = 3 * {v} + 1', f'h = h ^ {v} / 2'])} }}"]])
+            if depth < 2 and r.random() < 0.5:
+                out += [f"n{depth} = 0", f"while {test(v)} {{", f"n{depth} += 1", f"if n{depth} > {r.choice([3, 20])} {{ break }}", *block(depth + 1), "}"]
+        return out
+    out = ["fn work(x: int, y: int, z: int) -> int {", "h := 0", "n0 := 0", "n1 := 0", *block(0), "h ^ x ^ y * 0 ^ z", "}"]
+    out += [f"print! work({number()}, {number()}, {number()})" for _ in range(6)]
+    return "\n".join(out) + "\n"
+
 def fuzz_lists(first, count, make=list_loops, target=None):
     """-O0 against Hyper-O: output, message and exit code."""
     from concurrent.futures import ThreadPoolExecutor
@@ -576,7 +603,7 @@ def main():
     failures = fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) if HYPO else 0
     for t in (targets if HYPO else []):
         if t != "wasm":
-            failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
+            failures += fuzz_lists(first, count * 10, tight_numbers, t) + fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
             src = os.path.join(d, "p.bt")

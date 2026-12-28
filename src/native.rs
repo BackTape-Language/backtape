@@ -613,6 +613,41 @@ pub fn overflow_check(block: &Block, uses: &[u32]) -> Option<usize> {
     None
 }
 
+/// Whether a block ends in `p = x * y` and a branch that is taken if that did not overflow: how many instructions
+/// it is, `p`, `x` and `y`. A constant `y` may have become a shift and an addition.
+#[cfg(feature = "hypo")]
+pub fn product_check(block: &Block, uses: &[u32]) -> Option<(usize, V, Op, Op)> {
+    let Term::Br(Op::V(t), ..) = &block.term else { return None };
+    let [before @ .., Inst::Bin(BinK::MulH, high, x, y), Inst::Bin(BinK::Sar, sign, Op::V(p), Op::C(63)), Inst::Bin(BinK::Eq, same, Op::V(l), Op::V(r))] = &block.insts[..]
+    else {
+        return None;
+    };
+    let single = |v: &V| uses[*v as usize] == 1;
+    if same != t || (l, r) != (high, sign) || ![high, sign, same].into_iter().all(single) || [*x, *y].contains(&Op::V(*p)) {
+        return None;
+    }
+    let made = match (before, y) {
+        ([.., Inst::Bin(BinK::Mul, d, a, b)], _) if d == p && (a, b) == (x, y) => 1,
+        ([.., Inst::Bin(BinK::Shl, d, a, Op::C(by))], Op::C(c)) if d == p && a == x && (1..62).contains(by) && *c == 1 << by => 1,
+        ([.., Inst::Bin(BinK::Shl, s, a, Op::C(by)), Inst::Bin(k @ (BinK::Add | BinK::Sub), d, Op::V(b), e)], Op::C(c))
+            if d == p && a == x && e == x && s == b && *x != Op::V(*s) && single(s) && (1..62).contains(by) && *c == (1 << by) + if *k == BinK::Add { 1 } else { -1 } =>
+        {
+            2
+        }
+        _ => return None,
+    };
+    Some((made + 3, *p, *x, *y))
+}
+
+/// Whether the comparison a block ends in only asks if some bits of a number are all zero: the number and the bits.
+#[cfg(feature = "hypo")]
+pub fn bits_test(block: &Block, uses: &[u32]) -> Option<(Op, Op)> {
+    match &block.insts[..] {
+        [.., Inst::Bin(BinK::And, d, a, mask), Inst::Bin(BinK::Eq | BinK::Ne, _, Op::V(v), Op::C(0))] if d == v && uses[*d as usize] == 1 => Some((*a, *mask)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod overflow_tests {
     use super::*;
@@ -621,6 +656,28 @@ mod overflow_tests {
         Block { insts, term: Term::Br(Op::V(9), 1, 2) }
     }
     const USES: [u32; 12] = [1; 12];
+
+    #[cfg(feature = "hypo")]
+    #[test]
+    fn products_are_recognised_only_when_the_result_is_the_product() {
+        use BinK::*;
+        let (x, y) = (Op::V(1), Op::V(2));
+        let check = |mut made: Vec<Inst>, by: Op| {
+            made.extend([Inst::Bin(MulH, 7, x, by), Inst::Bin(Sar, 8, Op::V(3), Op::C(63)), Inst::Bin(Eq, 9, Op::V(7), Op::V(8))]);
+            product_check(&block(made), &USES).map(|p| p.0)
+        };
+        let shifted = |k, by| vec![Inst::Bin(Shl, 4, x, Op::C(by)), Inst::Bin(k, 3, Op::V(4), x)];
+        assert_eq!(check(vec![Inst::Bin(Mul, 3, x, y)], y), Some(4));
+        assert_eq!(check(vec![Inst::Bin(Shl, 3, x, Op::C(3))], Op::C(8)), Some(4));
+        assert_eq!(check(shifted(Add, 1), Op::C(3)), Some(5));
+        assert_eq!(check(shifted(Sub, 3), Op::C(7)), Some(5));
+        // Another product, and something between the product and its test.
+        assert_eq!(check(vec![Inst::Bin(Mul, 3, x, x)], y), None);
+        assert_eq!(check(vec![Inst::Bin(Shl, 3, x, Op::C(3))], Op::C(9)), None);
+        assert_eq!(check(shifted(Add, 1), Op::C(1)), None);
+        assert_eq!(check(shifted(Sub, 2), Op::C(5)), None);
+        assert_eq!(check(vec![Inst::Bin(Mul, 3, x, y), Inst::Bin(Add, 1, x, Op::C(1))], y), None);
+    }
 
     #[test]
     fn constant_shapes() {

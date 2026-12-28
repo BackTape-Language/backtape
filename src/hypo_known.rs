@@ -1,5 +1,6 @@
-//! Hyper-O, part 1: what a function already knows about its lists. A length or an address of elements that is
-//! still in a register is not loaded again, and an index that passed its range check is not checked again.
+//! Hyper-O, part 1: what a function already knows about its lists and numbers. A length or an address of elements
+//! that is still in a register is not loaded again, and an index that passed its range check is not checked again.
+//! After `x % 2 == 0`, `x / 2` is a shift: the correction that rounds towards zero would add nothing.
 //!
 //! `Known` is what is sure at one point of the function, on every way there. A call, or a store that may
 //! change more than an element, makes it forget what is in memory. Only a range check proves that a register
@@ -27,6 +28,10 @@ struct Known {
     scaled: BTreeMap<V, V>,
     /// Address of an element in range, and its size.
     elements: BTreeMap<V, u8>,
+    /// The lowest bits of another register, and how many.
+    low_bits: BTreeMap<V, (V, u32)>,
+    /// How many of the lowest bits are zero.
+    multiples: BTreeMap<V, u32>,
 }
 
 impl Known {
@@ -48,6 +53,8 @@ impl Known {
         self.checked.retain(|(list, index)| *list != d && *index != Op::V(d));
         self.scaled.retain(|v, of| *v != d && *of != d);
         self.elements.remove(&d);
+        self.low_bits.retain(|v, (of, _)| *v != d && *of != d);
+        self.multiples.remove(&d);
     }
 
     fn forget_memory(&mut self) {
@@ -101,6 +108,13 @@ impl Known {
                     self.scaled.insert(d, index);
                 }
             }
+            Inst::Bin(BinK::And, d, Op::V(of), Op::C(mask)) if mask > 0 && mask & (mask + 1) == 0 => {
+                let of = self.name(of);
+                self.overwrite(d);
+                if of != d {
+                    self.low_bits.insert(d, (of, mask.count_ones()));
+                }
+            }
             Inst::Bin(BinK::Add, d, a, b) => {
                 let size = self.element(a, b);
                 self.overwrite(d);
@@ -132,6 +146,28 @@ impl Known {
         Some((list, self.name_op(*index), *good))
     }
 
+    /// What going from block `from` to block `to` proves.
+    fn enter(&mut self, stops: &Stops, f: &Func, from: usize, to: usize) {
+        if let Some((list, index, good)) = self.check(stops, f, from)
+            && good == to
+        {
+            self.lists.insert(list);
+            self.checked.insert((list, index));
+        }
+        let Block { insts, term: Term::Br(Op::V(test), yes, no) } = &f.blocks[from] else { return };
+        let (bits, zero) = match insts.last() {
+            Some(Inst::Bin(BinK::Eq, d, Op::V(bits), Op::C(0))) if d == test => (*bits, *yes),
+            Some(Inst::Bin(BinK::Ne, d, Op::V(bits), Op::C(0))) if d == test => (*bits, *no),
+            _ => (*test, *no),
+        };
+        if yes != no
+            && zero == to
+            && let Some(&(of, count)) = self.low_bits.get(&self.name(bits))
+        {
+            self.multiples.insert(of, count);
+        }
+    }
+
     /// Keeps what `other` knows too.
     fn meet(&mut self, other: &Known) {
         self.copies.retain(|k, v| other.copies.get(k) == Some(v));
@@ -140,6 +176,8 @@ impl Known {
         self.checked.retain(|k| other.checked.contains(k));
         self.scaled.retain(|k, v| other.scaled.get(k) == Some(v));
         self.elements.retain(|k, v| other.elements.get(k) == Some(v));
+        self.low_bits.retain(|k, v| other.low_bits.get(k) == Some(v));
+        self.multiples.retain(|k, v| other.multiples.get(k) == Some(v));
     }
 }
 
@@ -152,7 +190,8 @@ pub fn run(m: &mut Module) {
 
 fn known_lists(stops: &Stops, f: &mut Func) {
     let size: usize = f.blocks.iter().map(|b| b.insts.len()).sum();
-    if size > FUNC_INSTS || !(0..f.blocks.len()).any(|b| stops_with(f, b, stops.index)) {
+    let divides = |b: &Block| (0..b.insts.len()).any(|i| rounded(&b.insts, i).is_some());
+    if size > FUNC_INSTS || !(0..f.blocks.len()).any(|b| stops_with(f, b, stops.index) || divides(&f.blocks[b])) {
         return;
     }
     let (order, _, preds) = dominators(f);
@@ -166,12 +205,7 @@ fn known_lists(stops: &Stops, f: &mut Func) {
             let mut now = (b == 0).then(Known::default);
             for &p in &preds[b] {
                 let Some(mut from) = after[p].clone() else { continue };
-                if let Some((list, index, good)) = from.check(stops, f, p)
-                    && good == b
-                {
-                    from.lists.insert(list);
-                    from.checked.insert((list, index));
-                }
+                from.enter(stops, f, p, b);
                 match &mut now {
                     Some(now) => now.meet(&from),
                     None => now = Some(from),
@@ -196,11 +230,17 @@ fn known_lists(stops: &Stops, f: &mut Func) {
     }
     for b in 0..f.blocks.len() {
         let Some(mut now) = before[b].take() else { continue };
-        for i in &mut f.blocks[b].insts {
-            if let Some(held) = now.pass(i)
-                && let Inst::Load(d, ..) = *i
+        for i in 0..f.blocks[b].insts.len() {
+            let insts = &mut f.blocks[b].insts;
+            if let Some((d, x, by)) = rounded(insts, i)
+                && now.multiples.get(&now.name(x)).is_some_and(|zeros| *zeros >= by)
             {
-                *i = Inst::Mov(d, Op::V(held));
+                insts[i] = Inst::Bin(BinK::Sar, d, Op::V(x), Op::C(by as i64));
+            }
+            if let Some(held) = now.pass(&insts[i])
+                && let Inst::Load(d, ..) = insts[i]
+            {
+                insts[i] = Inst::Mov(d, Op::V(held));
             }
         }
         if let Some((list, index, good)) = now.check(stops, f, b)
@@ -210,6 +250,17 @@ fn known_lists(stops: &Stops, f: &mut Func) {
             f.blocks[b].term = Term::Jmp(good);
         }
     }
+}
+
+/// Whether instruction `i` is the end of `d = x / 2^by`, which adds `2^by - 1` to a negative `x` first.
+fn rounded(insts: &[Inst], i: usize) -> Option<(V, V, u32)> {
+    let [.., Inst::Bin(BinK::Sar, sign, Op::V(x), Op::C(63)), Inst::Bin(BinK::Shr, extra, Op::V(s), Op::C(left)), Inst::Bin(BinK::Add, sum, a, b), Inst::Bin(BinK::Sar, d, Op::V(t), Op::C(by))] =
+        &insts[..=i]
+    else {
+        return None;
+    };
+    let adds = (*a, *b) == (Op::V(*x), Op::V(*extra)) || (*b, *a) == (Op::V(*x), Op::V(*extra));
+    (s == sign && t == sum && adds && left + by == 64 && ![sign, extra, sum].contains(&x)).then_some((*d, *x, *by as u32))
 }
 
 #[cfg(test)]
@@ -256,5 +307,40 @@ mod tests {
         assert_eq!(left(vec![Inst::Store(Op::V(14), 8, Op::C(5), 8)]), (4, 2));
         // The register with the length is used for something else.
         assert_eq!(left(vec![Inst::Mov(10, Op::C(1))]), (3, 1));
+    }
+
+    /// `x & mask` picks a block, and that block starts with `between` and divides `x` by 4: what is left to do.
+    fn division(mask: i64, test: BinK, zero_goes_on: bool, between: Vec<Inst>) -> usize {
+        let first = vec![Inst::Bin(BinK::And, 5, Op::V(0), Op::C(mask)), Inst::Bin(test, 6, Op::V(5), Op::C(0))];
+        let mut then = between;
+        then.extend([
+            Inst::Bin(BinK::Sar, 7, Op::V(0), Op::C(63)),
+            Inst::Bin(BinK::Shr, 8, Op::V(7), Op::C(62)),
+            Inst::Bin(BinK::Add, 9, Op::V(0), Op::V(8)),
+            Inst::Bin(BinK::Sar, 10, Op::V(9), Op::C(2)),
+        ]);
+        let (yes, no) = if zero_goes_on { (1, 2) } else { (2, 1) };
+        let blocks = vec![
+            Block { insts: first, term: Term::Br(Op::V(6), yes, no) },
+            Block { insts: then, term: Term::Ret(Op::V(10)) },
+            Block { insts: vec![], term: Term::Ret(Op::C(0)) },
+        ];
+        let mut f = Func { name: "f".into(), params: 2, nvregs: 12, blocks };
+        known_lists(&Stops { index: None, other: None }, &mut f);
+        f.blocks[1].insts.iter().filter(|i| matches!(i, Inst::Bin(BinK::Sar, 10, Op::V(9), _))).count()
+    }
+
+    #[test]
+    fn only_a_multiple_is_divided_by_a_shift() {
+        assert_eq!(division(3, BinK::Eq, true, vec![]), 0);
+        assert_eq!(division(7, BinK::Eq, true, vec![]), 0);
+        assert_eq!(division(3, BinK::Ne, false, vec![]), 0);
+        // Even is not enough for 4, and 5 is not a row of bits.
+        assert_eq!(division(1, BinK::Eq, true, vec![]), 1);
+        assert_eq!(division(5, BinK::Eq, true, vec![]), 1);
+        // The way for all other numbers.
+        assert_eq!(division(3, BinK::Eq, false, vec![]), 1);
+        assert_eq!(division(3, BinK::Ne, true, vec![]), 1);
+        assert_eq!(division(3, BinK::Eq, true, vec![Inst::Bin(BinK::Add, 0, Op::V(0), Op::C(1))]), 1);
     }
 }
