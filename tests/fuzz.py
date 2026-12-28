@@ -515,10 +515,11 @@ def known_lists(seed):
                     if out[-1] != "}":
                         out += block(depth + 1) + ["}"]
                 else:
-                    out += [f"while {test()} {{", "n += 1", f"if n > {r.choice([20, 60, 200])} {{ {r.choice(['break', 'return s'])} }}", *inner, r.choice(["i += 1", "j -= 1", "k = (k + 1) & 3"]), "}"]
+                    # A counter for each depth, so that a loop that ran often does not cut the next one short.
+                    out += [f"n{depth} = 0", f"while {test()} {{", f"n{depth} += 1", f"if n{depth} > {r.choice([3, 9, 20])} {{ {r.choice(['break', 'break', 'return s'])} }}", *inner, r.choice(["i += 1", "j -= 1", "k = (k + 1) & 3"]), "}"]
         return out
     out = ["fn more(xs: [int]) -> int {", "if len(xs) < 30 { xs.push(7) }", "xs[0]", "}"]
-    out += ["fn work(a: [int], b: [int], c: [int], g: [[int]], q: [bool], i: int, j: int) -> int {", "s := 0", "k := 1", "n := 0", "t := 0", *block(0), "s", "}"]
+    out += ["fn work(a: [int], b: [int], c: [int], g: [[int]], q: [bool], i: int, j: int) -> int {", "s := 0", "k := 1", "n0 := 0", "n1 := 0", "n2 := 0", "t := 0", *block(0), "s", "}"]
     size = r.choice([6, 9, 14])
     out += [f"x := each i in 0..{size} -> (i * 7 - 20) ^ 5", f"y := each i in 0..{r.choice([size, 5])} -> i * 3", f"q := each i in 0..{size + 6} -> i % 3 == 0", "g := [x, y]"]
     for _ in range(3):
