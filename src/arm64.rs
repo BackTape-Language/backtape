@@ -63,7 +63,7 @@ struct Asm {
     /// The block being written runs before the frame is built.
     #[cfg(feature = "hypo")]
     early: bool,
-    /// Where the last `Race` left its results.
+    /// Where the last `Race` or `Lanes` left its results.
     #[cfg(feature = "hypo")]
     results: Vec<u8>,
 }
@@ -643,7 +643,7 @@ impl Asm {
     #[cfg(feature = "hypo")]
     fn lanes(&mut self, f: &Frame, d: V, l: &Lanes) {
         use crate::hypo_simd::{Step, plan};
-        let plan = plan(&l.ops, &VECTORS).expect("planned before");
+        let plan = plan(l, &VECTORS).expect("planned before");
         self.into(f, l.args[0], 7);
         for p in 0..l.pointers {
             self.into(f, l.args[1 + p], 1 + p as u8);
@@ -651,6 +651,12 @@ impl Asm {
         for &(v, arg) in &plan.same {
             let x = self.get(f, l.args[1 + l.pointers + arg], T0);
             self.put(0x4E080C00 | (x as u32) << 5 | v as u32); // dup v.2d, x
+        }
+        for (line, two) in plan.lines.iter().zip(l.args[l.args.len() - 2 * l.lines..].chunks(2)) {
+            let x = self.get(f, two[1], T0);
+            self.fmov_to(line.now, x);
+            let x = self.get(f, two[0], T0);
+            self.put(0x4E181C00 | (x as u32) << 5 | line.now as u32); // mov v.d[1], x
         }
         self.imm(0, 0);
         let mut out = Vec::new();
@@ -686,6 +692,10 @@ impl Asm {
         for (at, word) in out {
             self.patch(at, word | ((self.text.len() - at) as u32 / 4) << 5);
         }
+        for step in &plan.finish {
+            self.step(step);
+        }
+        self.results = plan.totals.iter().map(|t| t.1[0]).collect();
         self.done(f, d, 0);
     }
 
@@ -725,6 +735,11 @@ impl Asm {
                 self.rrr(0x6EE08C00, d, a, b);
             }
             Step::Pick { d, a, m } => self.rrr(0x6EA01C00, d, a, m), // bit
+            Step::Best { most, d, a, m } => {
+                let (x, y) = if most { (d, a) } else { (a, d) };
+                self.step(&Step::Cmp { k: BinK::FLt, d: m, a: x, b: y });
+                self.step(&Step::Pick { d, a, m });
+            }
             Step::Fill { d, place } => self.put(0x3DC003E0 | (place as u32) << 10 | d as u32), // ldr q, [sp]
             Step::Load { .. } | Step::Store { .. } | Step::Check { .. } => unreachable!("not a calculation"),
         }

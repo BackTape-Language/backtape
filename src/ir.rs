@@ -201,10 +201,15 @@ pub enum Inst {
 #[cfg(feature = "hypo")]
 #[derive(Clone, Debug)]
 pub struct Lanes {
-    /// The trips that are left, then the pointers, then the values that stay the same.
+    /// The trips that are left, then the pointers, then the values that stay the same, then for each line its
+    /// second and its first number.
     pub args: Vec<Op>,
     pub pointers: usize,
+    pub lines: usize,
     pub ops: Vec<LaneOp>,
+    /// What each total starts with in every lane, by its place among the values that stay the same. `Lane`
+    /// instructions behind this one take two parts of each total, counted from 1.
+    pub totals: Vec<(Join, usize)>,
 }
 
 #[cfg(feature = "hypo")]
@@ -214,13 +219,35 @@ pub enum LaneOp {
     Load(usize),
     /// A value that stays the same.
     Same(usize),
+    /// Numbers with the same distance from trip to trip. The second is the value that is twice this distance.
+    Line(usize, usize),
     Bin(BinK, usize, usize),
     Shift(BinK, usize, u8),
     Sqrt(usize),
+    /// All bits where it is true: `Lt`, `Eq`, `FLt`, `FLe` or `FEq`.
+    Cmp(BinK, usize, usize),
+    /// The second where the first is set, and the third elsewhere.
+    Pick(usize, usize, usize),
     /// Ends the work before this batch if the operation gave a negative number.
     Check(usize),
+    /// Ends it if the operation gave a number outside of -2^40..2^40. The second is the value 2^40.
+    Range(usize, usize),
     /// Pointer, operation.
     Store(usize, usize),
+    /// Total, operation.
+    Join(usize, usize),
+}
+
+/// How a total grows. The order of the numbers makes no difference to any of these.
+#[cfg(feature = "hypo")]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Join {
+    /// `Add`, `Sub`, `And`, `Or` or `Xor`.
+    Bin(BinK),
+    /// The number replaces the total if the total is less, by `Lt` or `FLt`.
+    Most(BinK),
+    /// The number replaces the total if it is less.
+    Least(BinK),
 }
 
 #[derive(Clone, Debug)]
