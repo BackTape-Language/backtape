@@ -1,0 +1,216 @@
+//// mandel: 1 shared
+total := 0
+for py in 0..40 { for px in 0..90 {
+ cx := float(px) / 45.0 - 1.5
+ cy := float(py) / 20.0 - 1.0
+ x := 0.0
+ y := 0.0
+ i := 0
+ while i < 200 and x * x + y * y <= 4.0 {
+  t := x * x - y * y + cx
+  y = 2.0 * x * y + cy
+  x = t
+  i += 1 }
+ total += i } }
+print! total
+//// wrong_guess: 1 shared
+total := 0
+s := 0
+for p in 0..300 {
+ cx := float(s % 50) / 100.0
+ cy := 0.1
+ x := 0.0
+ y := 0.0
+ i := 0
+ while i < 200 and x * x + y * y <= 4.0 {
+  t := x * x - y * y + cx
+  y = 2.0 * x * y + cy
+  x = t
+  i += 1 }
+ if (i + p) % 3 != 0 { s += 7 }
+ total = total * 3 % 1000003 + i }
+print! total, s
+//// old_guess: 1 shared
+total := 0
+for q in 0..30 {
+ cy := float(q) / 40.0
+ for p in 0..50 {
+  cx := 0.05
+  x := float(p % 2) * 0.1
+  y := 0.0
+  i := 0
+  while i < 200 and x * x + y * y <= 4.0 {
+  t := x * x - y * y + cx
+  y = 2.0 * x * y + cy
+  x = t
+  i += 1 }
+  total = total * 3 % 1000003 + i
+  if p == 21 { break } } }
+print! total
+//// stops: 1 shared
+fn go!(from: int) {
+ for p in 0..50 {
+  cx := float(p) / 100.0
+  cy := 0.0
+  x := 0.0
+  y := 0.0
+  i := from + p
+  while x * x + y * y <= 4.0 {
+   t := x * x - y * y + cx
+   y = 2.0 * x * y + cy
+   x = t
+   if i < 0 { break }
+   i += 1 }
+  print! p, i } }
+go!(9223372036854775000)
+//// stops_only_in_a_guess: 1 shared
+fn go!(most: int) {
+ for p in 0..50 {
+  cx := float(p) / 100.0
+  cy := 0.0
+  x := 0.0
+  y := 0.0
+  i := p * 1000000000000000000
+  k := 0
+  while k < 100 and x * x + y * y <= 4.0 {
+   t := x * x - y * y + cx
+   y = 2.0 * x * y + cy
+   x = t
+   k += 1
+   i += 60000000000000000 }
+  print! p, i
+  if p == most { break } } }
+go!(2)
+//// endless_only_in_a_guess: 1 shared
+for p in 0..50 {
+ cx := 0.1
+ cy := 0.01 * float(p)
+ x := 0.0
+ y := 0.0
+ i := p * 100
+ while i != 350 and x * x + y * y <= 9.0 {
+  t := x * x - y * y + cx
+  y = 2.0 * x * y + cy
+  x = t
+  i = ((i + 1) & 511) | ((p & 2) << 10) }
+ print! p, i
+ if p == 1 { break } }
+//// two_ways_out: 1 shared
+t0 := 0
+for p in 0..200 {
+ cx := float(p) / 70.0 - 1.5
+ cy := 0.2
+ x := 0.0
+ y := 0.0
+ i := 0
+ u := 0
+ while i < 60 and x * x + y * y <= 4.0 {
+  t := x * x - y * y + cx
+  u += 3
+  if t > 0.7 { break }
+  y = 2.0 * x * y + cy
+  x = t
+  i += 1 }
+ t0 = (t0 * 31 + i + u) % 1000003
+ print! p, i, u }
+print! t0
+//// gives_a_decimal: 1 shared
+for p in 0..200 {
+ cx := float(p) / 70.0 - 1.5
+ cy := 0.2
+ x := 0.0
+ y := 0.0
+ i := 0
+ while i < 60 and x * x + y * y <= 4.0 {
+  t := x * x - y * y + cx
+  if t > 0.7 { break }
+  y = 2.0 * x * y + cy
+  x = t
+  i += 1 }
+ print! p, i, bits(x) }
+//// odd_decimals: 1 shared
+nan := 0.0 / 0.0
+for p in 0..40 {
+ cx := 1.0 / float(p - 9)
+ cy := sqrt(float(p) - 5.0)
+ x := 0.0
+ y := -0.0
+ i := 0
+ while i < 30 and not (x * x + y * y > 9.0) {
+  t := x * x - y * y + cx
+  y = 2.0 * x * y + cy
+  x = t
+  i += 1 }
+ print! p, i, x == x, y == y }
+//// many_values: 1 shared
+fn go!(a: float, b: float, c: float, d: float, e: float, f: float, g: float, h: float, j: float, k: float) {
+ t0 := 0
+ for p in 0..200 {
+  x := float(p) / 100.0
+  y := 0.1
+  i := 0
+  while i < 90 and x * x + y * y <= k {
+   t := x * a + y * b + c - x * y * d
+   y = y * e + x * f - g * t + h
+   x = t * j
+   i += 1 }
+  t0 = (t0 * 7 + i) % 1000003 }
+ print! t0 }
+go!(0.9, 0.3, 0.1, 0.5, 0.7, 0.2, 0.4, 0.05, 1.01, 4.0)
+//// needs_the_last_trip: 0 shared
+x := 0.3
+t0 := 0
+for p in 0..100 {
+ cx := x * 0.1
+ cy := 0.1
+ a := x
+ y := 0.0
+ i := 0
+ while i < 90 and a * a + y * y <= 4.0 {
+  t := a * a - y * y + cx
+  y = 2.0 * a * y + cy
+  a = t
+  i += 1 }
+ x = a * 0.25
+ t0 = (t0 * 7 + i) % 1000003 }
+print! t0
+//// reads_a_list: 0 shared
+xs := [0.1, 0.2, 0.3]
+t0 := 0
+for p in 0..100 {
+ cx := 0.1
+ cy := 0.1
+ x := 0.0
+ y := 0.0
+ i := 0
+ while i < 90 and x * x + y * y <= 4.0 {
+  t := x * x - y * y + xs[i % 3]
+  y = 2.0 * x * y + cy
+  x = t
+  i += 1 }
+ t0 = (t0 * 7 + i) % 1000003 }
+print! t0
+//// asks_what_looks_like_an_overflow_check: 1 shared
+t0 := 0
+for p in 0..200 {
+ cx := float(p) / 70.0 - 1.5
+ cy := 0.2
+ x := 0.0
+ y := 0.0
+ i := p % 7 - 3
+ while i < 60 and x * x + y * y <= 4.0 {
+  t := x * x - y * y + cx
+  y = 2.0 * x * y + cy
+  x = t
+  if i + 3 <= i { break }
+  i += 1 }
+ t0 = (t0 * 31 + i + 9) % 1000003
+ print! p, i }
+print! t0
+//// ten_steady_decimals: 0 shared
+fn go!(xs: [float], a0: float, a1: float, a2: float, a3: float, a4: float, a5: float, a6: float, a7: float, a8: float, a9: float) {
+ for i in 0..len(xs) { xs[i] = xs[i] * a0 + xs[i] * a1 + xs[i] * a2 + xs[i] * a3 + xs[i] * a4 + xs[i] * a5 + xs[i] * a6 + xs[i] * a7 + xs[i] * a8 + xs[i] * a9 } }
+xs := each i in 0..40 -> float(i) + 0.5
+k := float(len(xs)) / 40.0
+go!(xs, k * 1.25, k * 2.25, k * 3.25, k * 4.25, k * 5.25, k * 6.25, k * 7.25, k * 8.25, k * 9.25, k * 10.25)
+print! xs

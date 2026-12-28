@@ -226,7 +226,7 @@ impl Writer {
         };
         match i {
             #[cfg(feature = "hypo")]
-            Inst::Lanes(..) | Inst::Entry(..) => unreachable!("only made right before machine code"),
+            Inst::Lanes(..) | Inst::Entry(..) | Inst::Race(..) | Inst::Lane(..) => unreachable!("only made right before machine code"),
             Inst::Mov(d, a) => {
                 tag(self, 0, *d);
                 self.op(*a);

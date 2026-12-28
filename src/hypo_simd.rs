@@ -290,6 +290,13 @@ pub enum Step {
     Bin { k: BinK, d: u8, a: u8, b: u8 },
     Shift { k: BinK, d: u8, a: u8, by: u8 },
     Sqrt { d: u8, a: u8 },
+    Mov { d: u8, a: u8 },
+    /// Fetches a value that waits in memory.
+    Fill { d: u8, place: usize },
+    /// All bits where it is true. `d` is not `b`.
+    Cmp { k: BinK, d: u8, a: u8, b: u8 },
+    /// `d` becomes `a` where the mask `m` is set.
+    Pick { d: u8, a: u8, m: u8 },
     /// Leave the batch if either number in `a` is negative. May change `a`.
     Check { a: u8 },
 }

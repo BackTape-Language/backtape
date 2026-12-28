@@ -28,6 +28,11 @@ The newest section is the notes of the next release.
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
   that overflows still stops the program at the same trip. WebAssembly and `.btb` files keep their normal loops.
   `bt decompile` cannot translate these loops back from a program built with `--strip`, and says where.
+  An inner loop that calculates with decimals, such as the one in `mandel`, now runs for up to eight trips of the loop
+  around it at once: the program guesses what the next trips start with, and uses an answer only if the guess was right to
+  the last bit. `mandel` takes 30 ms instead of 119 on an Apple M5, and the x64 program 48 instead of 177 on the same Mac.
+  When all guesses are wrong, the program soon stops guessing; very short loops then lose up to 9%. Not yet: inner loops
+  that read lists, multiply whole numbers, or have an `if` that does more than leave the loop.
 - **Hyper-O part 5, `threads`.** A `for` loop whose trips do not need each other runs on all cores. It may calculate, read
   lists, add up whole numbers, and keep the largest or smallest value so far and what belongs to it. On an Apple M5,
   `collatz` takes 30 ms instead of 160 and `mandel` 20 instead of 120, with 7 to 11% more processor time in all. Short loops stay

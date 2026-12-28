@@ -628,28 +628,6 @@ impl Asm {
                     self.byte(0x66);
                     self.rm(false, &[0x0F, 0x11], s, POINTERS[pointer], offset as i32);
                 }
-                Step::Bin { k, d, a, b } => {
-                    self.movaps(d, a);
-                    let op = match k {
-                        BinK::Add => 0xD4,
-                        BinK::Sub => 0xFB,
-                        BinK::And => 0xDB,
-                        BinK::Or => 0xEB,
-                        BinK::Xor => 0xEF,
-                        BinK::FAdd => 0x58,
-                        BinK::FSub => 0x5C,
-                        BinK::FMul => 0x59,
-                        BinK::FDiv => 0x5E,
-                        _ => unreachable!("not a lane operation"),
-                    };
-                    self.packed(op, d, b);
-                }
-                Step::Shift { k, d, a, by } => {
-                    self.movaps(d, a);
-                    self.packed(0x73, if k == BinK::Shl { 6 } else { 2 }, d);
-                    self.byte(by);
-                }
-                Step::Sqrt { d, a } => self.packed(0x51, d, a),
                 Step::Check { a } => {
                     self.packed(0x50, R11, a); // movmskpd: the two signs
                     self.rr(false, &[0x85], R11, R11);
@@ -657,6 +635,7 @@ impl Asm {
                     out.push(self.text.len());
                     self.word(0);
                 }
+                _ => self.step(step, [0; 2]),
             }
         }
         for &p in &POINTERS[..l.pointers] {
@@ -677,6 +656,204 @@ impl Asm {
         self.done(f, d, RAX);
     }
 
+    /// One calculation on two numbers. Comparing whole numbers and `Pick` need the registers in `t`.
+    #[cfg(feature = "hypo")]
+    fn step(&mut self, step: &crate::hypo_simd::Step, t: [u8; 2]) {
+        use crate::hypo_simd::Step;
+        match *step {
+            Step::Bin { k, d, a, b } => {
+                self.movaps(d, a);
+                let op = match k {
+                    BinK::Add => 0xD4,
+                    BinK::Sub => 0xFB,
+                    BinK::And => 0xDB,
+                    BinK::Or => 0xEB,
+                    BinK::Xor => 0xEF,
+                    BinK::FAdd => 0x58,
+                    BinK::FSub => 0x5C,
+                    BinK::FMul => 0x59,
+                    BinK::FDiv => 0x5E,
+                    _ => unreachable!("not a lane operation"),
+                };
+                self.packed(op, d, b);
+            }
+            Step::Shift { k, d, a, by } => {
+                self.movaps(d, a);
+                self.packed(0x73, if k == BinK::Shl { 6 } else { 2 }, d);
+                self.byte(by);
+            }
+            Step::Sqrt { d, a } => self.packed(0x51, d, a),
+            Step::Mov { d, a } => self.movaps(d, a),
+            Step::Cmp { k: BinK::Eq, d, a, b } => {
+                self.movaps(d, a);
+                self.packed(0x76, d, b); // pcmpeqd: both halves have to be equal
+                self.packed(0x70, t[0], d);
+                self.byte(0xB1);
+                self.packed(0xDB, d, t[0]);
+            }
+            Step::Cmp { k: BinK::Lt, d, a, b } => {
+                // The upper halves decide. If they are equal, the sign of a - b does.
+                self.movaps(t[0], b);
+                self.packed(0x76, t[0], a);
+                self.movaps(t[1], a);
+                self.packed(0xFB, t[1], b);
+                self.packed(0xDB, t[0], t[1]);
+                self.movaps(t[1], b);
+                self.packed(0x66, t[1], a); // pcmpgtd
+                self.packed(0xEB, t[0], t[1]);
+                self.packed(0x70, d, t[0]);
+                self.byte(0xF5);
+            }
+            Step::Cmp { k, d, a, b } => {
+                self.movaps(d, a);
+                self.packed(0xC2, d, b); // cmppd
+                self.byte(match k {
+                    BinK::FEq => 0,
+                    BinK::FLt => 1,
+                    BinK::FLe => 2,
+                    _ => unreachable!("not a lane comparison"),
+                });
+            }
+            Step::Pick { d, a, m } => {
+                self.movaps(t[0], d);
+                self.packed(0xEF, t[0], a);
+                self.packed(0xDB, t[0], m);
+                self.packed(0xEF, d, t[0]);
+            }
+            Step::Fill { d, place } => self.rm(false, &[0x0F, 0x10], d, RSP, 16 * place as i32),
+            Step::Load { .. } | Step::Store { .. } | Step::Check { .. } => unreachable!("not a calculation"),
+        }
+    }
+
+    /// Leaves the rounds and the results on the stack, where the `Lane` instructions behind this one take them.
+    #[cfg(feature = "hypo")]
+    fn race(&mut self, f: &Frame, d: V, r: &crate::hypo_pairs::Race) {
+        use crate::hypo_pairs::Place;
+        for a in &r.args {
+            self.push_op(f, *a);
+        }
+        // From the top of the stack: values that wait for their turn, registers that Windows wants back, then
+        // the rounds and the results. Below them are the arguments, until they are taken from there.
+        let kept: &[u8] = if self.abi.shadow == 0 { &[] } else { &[6, 7, 8, 9, 10, 11, 12, 13, 14, 15] };
+        let (kept_at, left_at) = (16 * r.places as i32, 16 * (r.places + kept.len()) as i32);
+        // The stack is a multiple of 16 outside of this. Keep it so here: what waits in memory is read each round.
+        let pad = 8 * ((r.args.len() + 1) % 2) as i32;
+        let args_at = left_at + 8 * (1 + 2 * r.results.len()) as i32 + pad;
+        self.rr(true, &[0x81], 5, RSP);
+        self.word(args_at);
+        for (n, x) in kept.iter().enumerate() {
+            self.rm(false, &[0x0F, 0x11], *x, RSP, kept_at + 16 * n as i32); // movups
+        }
+        let arg = |n: usize| args_at + 8 * (r.args.len() - 1 - n) as i32;
+        let t = r.scratch[0];
+        for (n, to) in r.same.iter().chain(&r.starts).enumerate() {
+            let first = if n < r.same.len() { n } else { 2 * n - r.same.len() };
+            let second = if n < r.same.len() { n } else { first + 1 };
+            let x = match to {
+                Place::Reg(x) => *x,
+                Place::Memory(_) => t,
+            };
+            self.byte(0x66);
+            self.rm(false, &[0x0F, 0x12], x, RSP, arg(first)); // movlpd
+            self.byte(0x66);
+            self.rm(false, &[0x0F, 0x16], x, RSP, arg(second)); // movhpd
+            if let Place::Memory(at) = to {
+                self.rm(false, &[0x0F, 0x11], t, RSP, 16 * *at as i32);
+            }
+        }
+        for v in &r.live {
+            self.packed(0x76, *v, *v); // all bits
+        }
+        for v in &r.bad {
+            self.packed(0xEF, *v, *v);
+        }
+        self.imm(RAX, 0);
+        // How many rounds more may be spent on guesses once this trip is done: some, and twice what it took.
+        self.imm(R8, 1024);
+        // One bit for each lane that still runs.
+        let running = |asm: &mut Self| {
+            for (pair, live) in r.live.iter().enumerate().rev() {
+                asm.packed(0x50, RCX, *live); // movmskpd
+                if let Some(bad) = r.bad.get(pair) {
+                    asm.packed(0x50, R10, *bad);
+                    asm.rr(false, &[0xF7], 2, R10); // not
+                    asm.rr(false, &[0x21], R10, RCX);
+                }
+                if pair + 1 == r.live.len() {
+                    asm.mov(RDX, RCX);
+                } else {
+                    asm.rr(false, &[0xC1], 4, RDX); // shl
+                    asm.byte(2);
+                    asm.rr(false, &[0x09], RCX, RDX);
+                }
+            }
+        };
+        let top = self.text.len();
+        for step in &r.steps {
+            self.step(step, r.scratch);
+        }
+        self.rr(true, &[0x83], 0, RAX);
+        self.byte(1);
+        running(self);
+        self.mov(RCX, RDX);
+        self.rr(false, &[0x83], 4, RCX); // and ecx, 1
+        self.byte(1);
+        for _ in 0..3 {
+            self.rr(true, &[0x01], RCX, R8);
+        }
+        self.rr(true, &[0x83], 5, R8);
+        self.byte(1);
+        self.bytes(&[0x0F, 0x8E]); // jle, on what is left of the rounds
+        let spent = self.text.len();
+        self.word(0);
+        self.rr(false, &[0x85], RDX, RDX);
+        self.bytes(&[0x0F, 0x85]); // jne
+        self.word((top as i64 - self.text.len() as i64 - 4) as i32);
+        self.land(spent);
+        // A lane that would stop the program is not finished either.
+        self.imm(R8, 0);
+        for (pair, live) in r.live.iter().enumerate().rev() {
+            self.packed(0x50, RCX, *live);
+            if let Some(bad) = r.bad.get(pair) {
+                self.packed(0x50, R10, *bad);
+                self.rr(false, &[0x09], R10, RCX);
+            }
+            self.rr(false, &[0xC1], 4, R8);
+            self.byte(2);
+            self.rr(false, &[0x09], RCX, R8);
+        }
+        self.imm(RDX, 0);
+        let mut done = Vec::new();
+        for lane in 0..2 * r.live.len() {
+            self.rr(false, &[0xF7], 0, R8); // test
+            self.word(1 << lane);
+            self.bytes(&[0x0F, 0x85]);
+            done.push(self.text.len());
+            self.word(0);
+            self.rr(false, &[0x83], 0, RDX);
+            self.byte(1);
+        }
+        for at in done {
+            self.land(at);
+        }
+        self.rm(true, &[0x89], RAX, RSP, left_at);
+        for (n, v) in r.results.iter().enumerate() {
+            self.rm(false, &[0x0F, 0x11], *v, RSP, left_at + 8 + 16 * n as i32);
+        }
+        for (n, x) in kept.iter().enumerate() {
+            self.rm(false, &[0x0F, 0x10], *x, RSP, kept_at + 16 * n as i32);
+        }
+        // The results go to where the arguments end, so that nothing is left behind them.
+        let up = 8 * r.args.len() as i32 + pad;
+        for n in (0..1 + 2 * r.results.len() as i32).rev() {
+            self.rm(true, &[0x8B], RCX, RSP, left_at + 8 * n);
+            self.rm(true, &[0x89], RCX, RSP, left_at + 8 * n + up);
+        }
+        self.rr(true, &[0x81], 0, RSP);
+        self.word(left_at + up);
+        self.done(f, d, RDX);
+    }
+
     /// An instruction on two packed numbers.
     #[cfg(feature = "hypo")]
     fn packed(&mut self, op: u8, d: u8, s: u8) {
@@ -688,6 +865,13 @@ impl Asm {
         match i {
             #[cfg(feature = "hypo")]
             Inst::Lanes(d, l) => self.lanes(f, *d, l),
+            #[cfg(feature = "hypo")]
+            Inst::Race(d, r) => self.race(f, *d, r),
+            #[cfg(feature = "hypo")]
+            Inst::Lane(d, _) => {
+                self.pop(RAX);
+                self.done(f, *d, RAX);
+            }
             #[cfg(feature = "hypo")]
             Inst::Entry(d) => {
                 let rd = Self::dest(f, *d);
@@ -1235,6 +1419,8 @@ pub fn generate(module: &Module, target: Target) -> Code {
         let mut f = f.clone();
         #[cfg(feature = "hypo")]
         if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
+            // On Windows a `Race` puts back the registers that are not free to use.
+            crate::hypo_pairs::run(&mut f, vectors(&SYSV));
             crate::hypo_simd::run(&mut f, vectors(asm.abi));
         }
         let id = starts.len() - 1;

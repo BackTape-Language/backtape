@@ -281,28 +281,36 @@ mod with_the_feature {
         }
     }
 
-    /// Loops that go on all cores, each at a point where a wrong step would show: every one of these found a
-    /// mistake that was made on purpose. The unit test in hypo_threads.rs checks which of them are shared.
-    #[test]
-    fn loops_on_all_cores_do_what_they_did() {
-        let dir = scratch("cores");
-        let source = include_str!("cores.txt");
-        let parts: Vec<&str> = source.split("//// ").filter(|p| !p.trim().is_empty()).collect();
-        assert!(parts.len() > 10);
+    /// Loops at the points where a wrong step would show: nearly every one of these found a mistake that was
+    /// made on purpose. Unit tests in hypo_threads.rs and hypo_pairs.rs check which of them are changed.
+    fn all_do_what_they_did(name: &str, source: &str, parts: &str) {
+        let dir = scratch(name);
+        let programs: Vec<&str> = source.split("//// ").filter(|p| !p.trim().is_empty()).collect();
+        assert!(programs.len() > 10);
         std::thread::scope(|scope| {
-            for part in &parts {
-                let dir = dir.join(part.split(':').next().unwrap());
+            for program in &programs {
+                let dir = dir.join(program.split(':').next().unwrap());
                 scope.spawn(move || {
                     std::fs::create_dir_all(&dir).unwrap();
-                    std::fs::write(dir.join("c.bt"), part.split_once('\n').unwrap().1).unwrap();
-                    let [want, got] = [["-O0"].as_slice(), &["--hypo", "1+4+5+6"]].map(|flags| {
+                    std::fs::write(dir.join("c.bt"), program.split_once('\n').unwrap().1).unwrap();
+                    let [want, got] = [["-O0"].as_slice(), &["--hypo", parts]].map(|flags| {
                         ok(&dir, &[&["build", "c.bt", "-o", "c.exe"], flags].concat());
                         said(Command::new(dir.join("c.exe")), &dir)
                     });
-                    assert_eq!(got, want, "{part}");
+                    assert_eq!(got, want, "{program}");
                 });
             }
         });
+    }
+
+    #[test]
+    fn loops_on_all_cores_do_what_they_did() {
+        all_do_what_they_did("cores", include_str!("cores.txt"), "1+4+5+6");
+    }
+
+    #[test]
+    fn inner_loops_that_run_for_several_trips_do_what_they_did() {
+        all_do_what_they_did("pairs", include_str!("pairs.txt"), "4");
     }
 
     /// A program that asks for nothing becomes what it says; one that asks is built normally.
