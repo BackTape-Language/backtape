@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BackTape: the language you can rewind</title>
+<meta name="description" content="BackTape compiles to small native programs for macOS, Linux and Windows, and turns them back into source.">
+<meta name="color-scheme" content="only light">
+<meta name="theme-color" content="#fafafa">
+<meta property="og:type" content="website">
+<meta property="og:title" content="BackTape">
+<meta property="og:description" content="The language you can rewind. Compiles to small native programs, and turns them back into source.">
+<meta property="og:url" content="https://backtape.vercel.app/">
+<meta property="og:image" content="https://backtape.vercel.app/poster.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://backtape.vercel.app/">
+<link rel="icon" href="logo.png">
+<link rel="preload" href="fonts/google-sans.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: "Google Sans"; src: url(fonts/google-sans.woff2) format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url(fonts/jetbrains-mono.woff2) format("woff2"); font-weight: 400 700; font-display: swap; }
+/* Three colours, in light mode only: background, text, and buttons with the logo. */
+:root { color-scheme: only light; --ground: #fafafa; --text: #333333; --accent: #111111; }
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--ground); color: var(--text); font: 17px/1.55 "Google Sans", system-ui, sans-serif; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 max(5vw, 16px); }
+a { color: inherit; text-underline-offset: .2em; }
+a:focus-visible, button:focus-visible, pre:focus-visible, video:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+h1, h2, h3, p, pre, dl, dd, figure { margin: 0; }
+h1, h2, h3 { font-weight: 700; text-wrap: balance; }
+h1 { font-size: clamp(2.6rem, 6.4vw, 5rem); line-height: 1.02; letter-spacing: -.03em; }
+h2 { font-size: clamp(1.8rem, 3.4vw, 2.6rem); line-height: 1.1; letter-spacing: -.02em; }
+h3 { font-size: 1.1rem; line-height: 1.3; }
+code, pre { font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; font-variant-ligatures: none; }
+code { font-size: .9em; white-space: nowrap; }
+code.long { white-space: normal; }
+pre { font-size: 14px; line-height: 1.65; overflow-x: auto; }
+
+header .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 28px; padding-block: 14px; }
+header a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; }
+header nav a:hover, footer a:hover { text-decoration: underline; }
+.home { gap: 12px; font-size: 1.2rem; font-weight: 700; }
+.home svg { width: 46px; }
+nav { display: flex; flex-wrap: wrap; gap: 0 24px; }
+svg { display: block; height: auto; fill: var(--accent); }
+
+.hero { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 48px 64px; align-items: center; padding-block: clamp(40px, 7vw, 96px); }
+.hero p { margin: 24px 0 32px; max-width: 34em; font-size: 1.2rem; }
+.hero svg { width: 100%; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; }
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 24px; border: 2px solid var(--accent);
+  background: var(--accent); color: var(--ground); font: inherit; font-weight: 500; text-decoration: none; cursor: pointer; }
+.button.plain, .button:hover { background: var(--ground); color: var(--accent); }
+.button.plain:hover { background: var(--accent); color: var(--ground); }
+
+section { padding-block: clamp(32px, 4.5vw, 60px); }
+section > .wrap > p { margin-top: 16px; max-width: 40em; }
+video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border: 2px solid var(--accent); background: var(--ground); }
+figcaption { margin-top: 12px; }
+
+.trip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 40px; border: 2px solid var(--accent); }
+.trip > div { padding: 24px; }
+.trip > div + div { border-left: 2px solid var(--accent); }
+.trip pre { margin-top: 16px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 36px 48px; margin-top: 40px; }
+.facts h3 { padding-top: 14px; border-top: 2px solid var(--accent); }
+.facts p { margin-top: 8px; }
+
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 32px 64px; align-items: start; }
+.split p { margin-top: 16px; }
+.split > pre { padding: 24px; border: 2px solid var(--accent); }
+
+.install { margin-top: 40px; border-bottom: 2px solid var(--accent); }
+.install div { display: grid; grid-template-columns: 13em minmax(0, 1fr) auto; gap: 8px 24px; align-items: center; padding: 14px 0; border-top: 2px solid var(--accent); }
+.install dt { font-weight: 500; }
+.install pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.install dd { display: contents; }
+.install .button { min-height: 44px; min-width: 6em; padding: 0 16px; }
+
+footer { background: var(--accent); color: var(--ground); }
+footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px 48px; padding-block: 32px; }
+footer a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; }
+footer a:focus-visible { outline-color: var(--ground); }
+footer p { align-self: center; }
+
+@media (max-width: 820px) {
+  .hero, .split, .trip { grid-template-columns: minmax(0, 1fr); }
+  .hero svg { max-width: 420px; }
+  .trip > div + div { border-left: 0; border-top: 2px solid var(--accent); }
+  .install div { grid-template-columns: minmax(0, 1fr) auto; }
+  .install dt { grid-column: 1 / -1; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="home" href="/">
+      <svg viewBox="12 12 624 288" aria-hidden="true"><path id="tape" d="M108 12H216L295 84L290 90L386 179L391 174L456 236H504L556 156L504 76H456L376 153L327 107L432 12H540L636 156L540 300H432L353 227L358 221L262 133L257 138L192 76H144L92 156L144 236H192L273 160L321 204L216 300H108L12 156Z"/></svg>
+      BackTape
+    </a>
+    <nav aria-label="Main">
+      <a href="#install">Install</a>
+      <a href="https://backtape-language.github.io/backtape/">Playground</a>
+      <a href="https://github.com/BackTape-Language/backtape#the-language">Docs</a>
+      <a href="https://github.com/BackTape-Language/backtape">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <div>
+      <h1>The language you can rewind</h1>
+      <p>BackTape compiles to small native programs for macOS, Linux and Windows, and turns them back into source.</p>
+      <div class="row">
+        <a class="button" href="#install">Install BackTape</a>
+        <a class="button plain" href="https://backtape-language.github.io/backtape/">Try it in your browser</a>
+      </div>
+    </div>
+    <svg viewBox="12 12 624 288" aria-hidden="true"><use href="#tape"/></svg>
+  </div>
+
+  <div class="wrap">
+    <figure>
+      <video controls playsinline preload="none" poster="poster.jpg" width="2560" height="1440" aria-label="BackTape 2.1 demo">
+        <source src="demo.mp4" type="video/mp4">
+        <a href="demo.mp4">Download the demo video</a>
+      </video>
+      <figcaption>BackTape 2.1 in two minutes. Real commands and real output, with music and no speech.</figcaption>
+    </figure>
+  </div>
+
+  <section>
+    <div class="wrap">
+      <h2>Lost the source? Ask the program.</h2>
+      <p>A program built by <code>bt</code> carries its source, so <code>bt decompile</code> gives it back as you wrote it. Build with <code>--strip</code> to leave the source out.</p>
+      <div class="trip">
+        <div>
+          <h3>You write this</h3>
+          <pre>fn mean(xs: [float]) -&gt; float {
+    sum xs / float(len(xs))
+}
+
+scores := [72.5, 88.0, 91.5, 64.0]
+print! "mean: {mean(scores)}"</pre>
+        </div>
+        <div>
+          <h3>You ship a program</h3>
+          <pre>$ bt build mean.bt -o mean
+$ ./mean
+mean: 79.0
+$ rm mean.bt</pre>
+        </div>
+        <div>
+          <h3>You get it back</h3>
+          <pre>$ bt decompile mean
+fn mean(xs: [float]) -&gt; float {
+    sum xs / float(len(xs))
+}
+
+scores := [72.5, 88.0, 91.5, 64.0]
+print! "mean: {mean(scores)}"</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap split">
+      <div>
+        <h2>Memory rewinds too</h2>
+        <p>Everything made between <code>[&lt;</code> and <code>&gt;]</code> is freed at the end, and only the result is kept. There is no garbage collector and no borrow checker.</p>
+        <p><code>each</code> runs on all your cores when the work is big enough. <code>$</code> does its work while compiling.</p>
+      </div>
+      <pre tabindex="0" aria-label="Example program">limit := $ 10 * 1000
+
+total := [&lt;
+    nums    := each n in 0..limit -&gt; n % 100
+    squares := each n in nums -&gt; n * n
+    sum squares
+&gt;]
+
+print! total</pre>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>What it does for you</h2>
+      <div class="facts">
+        <div><h3>Builds for other systems</h3><p>Use <code>--target</code> to build for macOS, Linux or Windows from any of them. Use <code>--polyglot</code> for one file that runs on all three.</p></div>
+        <div><h3>Shows what touches the outside</h3><p>A name ending in <code>!</code> can use files, the screen or the network. Nothing else can.</p></div>
+        <div><h3>Says where it stopped</h3><p>You get <code class="long">crash.bt:4: index 3 is out of bounds (length 3)</code>, not a segmentation fault.</p></div>
+        <div><h3>Never wraps in silence</h3><p>A whole number that grows too big stops the program and names the line. Wrapping is there when you ask for it.</p></div>
+        <div><h3>Uses the GPU</h3><p><code>gpu each</code> runs loops over whole numbers on the GPU: Metal on Apple silicon, Vulkan on Linux after <code>bt feature add vulkan</code>. Anywhere else, the processor does the work.</p></div>
+        <div><h3>Takes the code you have</h3><p><code>bt translate</code> turns C, C++ and Rust into BackTape, after one <code>bt feature add</code>. <code>bt build --python</code> makes a Python module.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <h2>Install</h2>
+      <p>BackTape is young: every 2.x release may still change the language, and the <a href="https://github.com/BackTape-Language/backtape/blob/main/CHANGELOGS.md">changelog</a> says when one does.</p>
+      <dl class="install">
+        <div><dt>Any system, with pip</dt><dd><pre>pip install backtape</pre></dd></div>
+        <div><dt>macOS and Linux, with Homebrew</dt><dd><pre>brew install BackTape-Language/tap/backtape</pre></dd></div>
+        <div><dt>macOS and Linux, script</dt><dd><pre>curl -fsSL https://raw.githubusercontent.com/BackTape-Language/backtape/main/install.sh | sh</pre></dd></div>
+        <div><dt>Windows, script</dt><dd><pre>irm https://raw.githubusercontent.com/BackTape-Language/backtape/main/install.ps1 | iex</pre></dd></div>
+        <div><dt>Windows, with Scoop</dt><dd><pre>scoop bucket add backtape https://github.com/BackTape-Language/scoop-bucket
+scoop install backtape</pre></dd></div>
+        <div><dt>With Rust</dt><dd><pre>cargo install backtape --locked</pre></dd></div>
+      </dl>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>BackTape is free software under the BSD 3-Clause licence.</p>
+    <nav aria-label="Elsewhere">
+      <a href="https://github.com/BackTape-Language/backtape/releases">Releases</a>
+      <a href="https://pypi.org/project/backtape/">PyPI</a>
+      <a href="https://crates.io/crates/backtape">crates.io</a>
+      <a href="https://github.com/BackTape-Language/backtape/issues">Report a problem</a>
+    </nav>
+  </div>
+</footer>
+<script>
+for (const command of document.querySelectorAll(".install pre")) {
+  const button = document.createElement("button");
+  button.className = "button";
+  button.type = "button";
+  button.textContent = "Copy";
+  button.setAttribute("aria-label", `Copy: ${command.textContent}`);
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      button.textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren(command);
+      button.textContent = "Selected";
+    }
+    setTimeout(() => { button.textContent = "Copy"; }, 2000);
+  };
+  command.after(button);
+}
+</script>
+</body>
+</html>
