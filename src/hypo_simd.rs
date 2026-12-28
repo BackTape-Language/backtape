@@ -430,6 +430,15 @@ impl<'a> Reader<'a> {
                 ops.push(op);
             }
         }
+        // The back ends count the lines that are left.
+        let mut lines = Vec::new();
+        for op in &mut ops {
+            if let LaneOp::Line(n, _) = op {
+                lines.push(self.lines[*n]);
+                *n = lines.len() - 1;
+            }
+        }
+        self.lines = lines;
         self.ops = ops;
     }
 
@@ -1106,5 +1115,26 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Nothing reads the first line of this loop, so the second has to move up to its registers.
+    #[test]
+    fn an_unused_line_leaves_nothing_behind() {
+        crate::opt::set_level(3);
+        crate::opt::set_hypo(crate::hypo::Parts(crate::hypo::Parts::DEEP | crate::hypo::Parts::SIMD));
+        let source = "fn f(ys: [int], n: int) -> int {\nif n > 99 { return f(ys, 99) }\nfor i in 0..len(ys) { ys[i] = i * 3 - 7 }\nn\n}\nprint! f([1], 2)\n";
+        let m = compile(source, std::path::Path::new("t.bt"), Target::LinuxX64).unwrap();
+        let mut f = m.funcs.into_iter().find(|f| f.name == "f").unwrap();
+        for header in (0..f.blocks.len()).filter(|b| counts_up(&f, *b)).collect::<Vec<_>>() {
+            let (Inst::Bin(_, _, counter, _), Term::Br(_, first, _)) = (f.blocks[header].insts[0].clone(), f.blocks[header].term.clone()) else { unreachable!() };
+            let d = f.nvregs;
+            f.nvregs += 2;
+            f.blocks[first].insts.splice(0..0, [Inst::Bin(BinK::Mul, d, counter, Op::C(5)), Inst::Bin(BinK::Xor, d + 1, Op::V(d), Op::C(1))]);
+        }
+        run(&mut f, &(0..24).collect::<Vec<u8>>(), Worth { total: 0, whole: 0 });
+        let lanes: Vec<&Lanes> = f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let Inst::Lanes(_, l) = i { Some(&**l) } else { None }).collect();
+        assert_eq!(lanes.len(), 1);
+        let used: Vec<usize> = lanes[0].ops.iter().filter_map(|o| if let LaneOp::Line(n, _) = o { Some(*n) } else { None }).collect();
+        assert_eq!((used, lanes[0].lines), (vec![0], 1));
     }
 }
