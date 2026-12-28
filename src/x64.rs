@@ -1721,7 +1721,9 @@ pub fn generate(module: &Module, target: Target) -> Code {
         if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
             // On Windows a `Race` puts back the registers that are not free to use.
             crate::hypo_pairs::run(&mut f, vectors(&SYSV), asm.wide);
-            crate::hypo_simd::run(&mut f, vectors(asm.abi));
+            // Without AVX2 it takes ten instructions to compare whole numbers.
+            let worth = crate::hypo_simd::Worth { total: 32, whole: if asm.wide { 32 } else { 128 } };
+            crate::hypo_simd::run(&mut f, vectors(asm.abi), worth);
         }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();

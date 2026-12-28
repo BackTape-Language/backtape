@@ -76,8 +76,16 @@ struct Found {
     lanes: Lanes,
 }
 
+/// From how many trips on batches are faster than the loop, if it has a total and if it looks for the most
+/// or least whole number. Measured; less than a batch means always.
+#[derive(Clone, Copy)]
+pub struct Worth {
+    pub total: i64,
+    pub whole: i64,
+}
+
 /// `regs` are the vector registers that may be used.
-pub fn run(f: &mut Func, regs: &[u8]) {
+pub fn run(f: &mut Func, regs: &[u8], worth: Worth) {
     let (order, idom, preds) = dominators(f);
     let loops = natural_loops(f, &order, &idom, &preds);
     let mut writes = vec![0u32; f.nvregs as usize];
@@ -105,7 +113,13 @@ pub fn run(f: &mut Func, regs: &[u8]) {
         let live = live.get_or_insert_with(|| live_in(f));
         let Some(found) = Reader::read(f, *header, body, &uses, &elements, live) else { continue };
         let Some(trips) = plan(&found.lanes, regs).map(|p| p.trips) else { continue };
-        put_in_front(f, *header, body, found, trips as i64);
+        let whole = |t: &(V, Join)| matches!(t.1, Join::Most(BinK::Lt) | Join::Least(BinK::Lt));
+        let least = match &found.totals[..] {
+            [] => 0,
+            all if all.iter().any(whole) => worth.whole,
+            _ => worth.total,
+        };
+        put_in_front(f, *header, body, found, least.max(trips as i64));
     }
 }
 
@@ -1082,7 +1096,7 @@ mod tests {
             let m = compile(source, std::path::Path::new("t.bt"), Target::LinuxX64).unwrap();
             for count in [24, 16] {
                 let fast = m.funcs.iter().filter(|f| !f.name.starts_with("__")).cloned().map(|mut f| {
-                    run(&mut f, &registers[..count]);
+                    run(&mut f, &registers[..count], Worth { total: 0, whole: 0 });
                     f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Lanes(..))).count()
                 });
                 let fast = fast.sum::<usize>();

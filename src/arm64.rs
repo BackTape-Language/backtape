@@ -1184,7 +1184,7 @@ pub fn generate(module: &Module, target: Target) -> Code {
         #[cfg(feature = "hypo")]
         if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
             crate::hypo_pairs::run(&mut f, &VECTORS, false);
-            crate::hypo_simd::run(&mut f, &VECTORS);
+            crate::hypo_simd::run(&mut f, &VECTORS, crate::hypo_simd::Worth { total: 0, whole: 0 });
         }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();

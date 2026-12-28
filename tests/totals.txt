@@ -101,8 +101,8 @@ for odd in [0.0, -0.0, nan, inf, -inf, 1.0e-310, 7.5] {
     }
 }
 // Both zeros, in both orders: the first one stays.
-for at in 0..20 {
-    xs := each i in 0..20 -> if i == at { 0.0 } else if i == (at * 7 + 3) % 20 { -0.0 } else { -1.0 }
+for at in 0..40 {
+    xs := each i in 0..40 -> if i == at { 0.0 } else if i == (at * 7 + 3) % 40 { -0.0 } else { -1.0 }
     ys := each x in xs -> if x == 0.0 { x } else { 1.0 }
     print! bits(most(xs, -9.0)), bits(least(ys, 9.0)), bits(most(xs, -0.0)), bits(least(ys, 0.0))
 }
@@ -298,3 +298,37 @@ fn careful(xs: [int], at: int) -> int {
     t
 }
 print! careful(each i in 0..40 -> i, 0)
+
+//// the_other_way_round: 3 fast
+fn low(xs: [int], ys: [int], k: int) {
+    for i in 0..len(xs) { ys[i] = if xs[i] <= k { xs[i] - k } else { k << 1 } }
+}
+fn apart(xs: [int], k: int) -> int {
+    t := 0
+    for i in 0..len(xs) { if xs[i] != k { t += xs[i] } else { t += 1000 } }
+    t
+}
+fn odd(xs: [int], k: int) -> int {
+    t := 0
+    for i in 0..len(xs) { if xs[i] >= k { t = t ^ xs[i] } }
+    t
+}
+for n in 0..40 {
+    xs := each i in 0..n -> (i * 7919) % 11
+    ys := each x in xs -> 0
+    low(xs, ys, 4)
+    print! ys, apart(xs, 3), odd(xs, 6)
+}
+
+//// memory_moves_over_itself: 4 fast
+fn move(from: int, to: int, n: int) {
+    for i in 0..n { poke64(to + i * 8, peek64(from + i * 8) + 1) }
+}
+at := bytes(100 * 8)
+for by in [1, 2, 3, 7, 8, 9, 16, 17, 40] {
+    for i in 0..100 { poke64(at + i * 8, i) }
+    move(at, at + by * 8, 50)
+    move(at + 50 * 8, at + (50 - by) * 8, 50)
+    move(at + 4, at + by * 8, 40)
+    print! each i in 0..100 -> peek64(at + i * 8)
+}
