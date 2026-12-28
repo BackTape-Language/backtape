@@ -736,6 +736,7 @@ impl Asm {
     fn race(&mut self, f: &Frame, d: V, r: &crate::hypo_pairs::Race) {
         use crate::hypo_pairs::Place;
         let (same, starts) = r.args.split_at(r.same.len());
+        let each = r.starts.len() / r.live.len();
         let t = r.scratch[0];
         let memory = 16 * r.places as u32;
         let move_sp = |asm: &mut Self, base: u32| {
@@ -744,7 +745,10 @@ impl Asm {
             }
         };
         move_sp(self, 0xD1000000); // sub
-        let twos = same.iter().map(|a| [*a, *a]).chain(starts.chunks(2).map(|t| [t[0], t[1]]));
+        let twos = same.iter().map(|a| [*a, *a]).chain((0..r.starts.len()).map(|n| {
+            let (pair, s) = (n / each, n % each);
+            [starts[2 * pair * each + s], starts[(2 * pair + 1) * each + s]]
+        }));
         for (to, two) in r.same.iter().chain(&r.starts).zip(twos) {
             let v = match to {
                 Place::Reg(v) => *v,
@@ -1164,7 +1168,7 @@ pub fn generate(module: &Module, target: Target) -> Code {
         let mut f = f.clone();
         #[cfg(feature = "hypo")]
         if crate::opt::hypo().0 & crate::hypo::Parts::SIMD != 0 {
-            crate::hypo_pairs::run(&mut f, &VECTORS);
+            crate::hypo_pairs::run(&mut f, &VECTORS, false);
             crate::hypo_simd::run(&mut f, &VECTORS);
         }
         let id = starts.len() - 1;

@@ -26,7 +26,7 @@ const SHORT: i64 = 8;
 /// What `Inst::Race` does, with the registers chosen.
 #[derive(Clone, Debug)]
 pub struct Race {
-    /// The values all lanes share, then for each pair of lanes and each start the values of both.
+    /// The values all lanes share, then the starts of each lane.
     pub args: Vec<Op>,
     pub same: Vec<Place>,
     pub starts: Vec<Place>,
@@ -102,11 +102,12 @@ struct Round {
     results: Vec<V>,
 }
 
-/// Puts everything into a function that it can.
-pub fn run(f: &mut Func, regs: &[u8]) {
+/// Puts everything into a function that it can. `wide`: a register may turn out to hold four numbers, so there
+/// are values for twice as many lanes.
+pub fn run(f: &mut Func, regs: &[u8], wide: bool) {
     shorten(f);
     // A loop that was done has another way in, so it is not found again.
-    while one(f, regs) {}
+    while one(f, regs, wide) {}
 }
 
 /// A test whose answer is known from the test in front of it is skipped: `a and b` makes those.
@@ -133,7 +134,7 @@ fn shorten(f: &mut Func) {
     }
 }
 
-fn one(f: &mut Func, regs: &[u8]) -> bool {
+fn one(f: &mut Func, regs: &[u8], wide: bool) -> bool {
     let (order, idom, preds) = dominators(f);
     let loops = natural_loops(f, &order, &idom, &preds);
     let live = live_in(f);
@@ -145,7 +146,7 @@ fn one(f: &mut Func, regs: &[u8]) -> bool {
         let mut front = preds[*header].iter().filter(|p| !body[**p]);
         let (Some(&front), None) = (front.next(), front.next()) else { continue };
         let Some((round, leave)) = round(f, *header, body, &live) else { continue };
-        if share(f, regs, &live, round, &preds, front, *header, leave, body, (*outer, around)) {
+        if share(f, (regs, wide), &live, round, &preds, front, *header, leave, body, (*outer, around)) {
             return true;
         }
     }
@@ -459,7 +460,7 @@ impl Guess<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn share(f: &mut Func, regs: &[u8], live: &[Vec<u64>], mut round: Round, preds: &[Vec<usize>], front: usize, header: usize, leave: usize, body: &[bool], outer: (usize, &[bool])) -> bool {
+fn share(f: &mut Func, (regs, wide): (&[u8], bool), live: &[Vec<u64>], mut round: Round, preds: &[Vec<usize>], front: usize, header: usize, leave: usize, body: &[bool], outer: (usize, &[bool])) -> bool {
     let changes = written(f, outer.1);
     // The blocks every trip goes through, from the front of the inner loop back.
     let mut way = vec![front];
@@ -513,10 +514,10 @@ fn share(f: &mut Func, regs: &[u8], live: &[Vec<u64>], mut round: Round, preds: 
     if varies.is_empty() {
         return false;
     }
-    let Some((pairs, race, starts)) = [4, 3, 2, 1].into_iter().find_map(|pairs| {
+    let Some((pairs, race, starts)) = [4, 3, 2, 1].into_iter().skip(if wide { 2 } else { 0 }).find_map(|pairs| {
         (0..round.ops.len()).find_map(|wait| plan(&round, regs, pairs, wait)).map(|(r, s)| (pairs, r, s))
     }) else { return false };
-    let lanes = 2 * pairs;
+    let lanes = if wide { 4 * pairs } else { 2 * pairs };
     let first = f.nvregs;
     let mut next = first;
     let mut new = |n: usize| {
@@ -540,26 +541,22 @@ fn share(f: &mut Func, regs: &[u8], live: &[Vec<u64>], mut round: Round, preds: 
     }
 
     let mut race = race;
-    for pair in 0..pairs {
+    for (k, guess) in guesses.iter().enumerate() {
         for s in &starts {
             let Slot::Var(v) = round.slots[*s] else { unreachable!() };
-            for k in [2 * pair, 2 * pair + 1] {
-                race.args.push(match (constant(v), varies.iter().position(|x| *x == v)) {
-                    (Some(c), _) => c,
-                    (None, Some(n)) if k > 0 => Op::V(guesses[k][n]),
-                    _ => Op::V(v),
-                });
-            }
+            race.args.push(match (constant(v), varies.iter().position(|x| *x == v)) {
+                (Some(c), _) => c,
+                (None, Some(n)) if k > 0 => Op::V(guess[n]),
+                _ => Op::V(v),
+            });
         }
     }
     let give = |k: usize| results.iter().zip(&found[k]).map(|(v, r)| Inst::Mov(*v, Op::V(*r))).collect::<Vec<_>>();
     go.push(Inst::Race(count, Box::new(race)));
     go.push(Inst::Lane(rounds, 0));
-    for pair in 0..pairs {
-        for n in 0..results.len() {
-            for side in 0..2 {
-                go.push(Inst::Lane(found[2 * pair + side][n], 1 + 2 * (pair * results.len() + n) + side));
-            }
+    for (k, found) in found.iter().enumerate() {
+        for (n, to) in found.iter().enumerate() {
+            go.push(Inst::Lane(*to, 1 + 2 * (k / 2 * results.len() + n) + k % 2));
         }
     }
 
@@ -905,9 +902,9 @@ mod tests {
         for part in include_str!("../tests/pairs.txt").split("//// ").filter(|p| !p.trim().is_empty()) {
             let m = compile(part.split_once('\n').unwrap().1, std::path::Path::new("t.bt"), Target::LinuxX64).unwrap();
             let want = part.split([':', '\n']).nth(1).unwrap().trim();
-            for count in [24, 16] {
+            for (count, wide) in [(24, false), (16, false), (16, true)] {
                 let shared = m.funcs.iter().filter(|f| !f.name.starts_with("__")).cloned().map(|mut f| {
-                    run(&mut f, &registers[..count]);
+                    run(&mut f, &registers[..count], wide);
                     f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Race(..))).count()
                 });
                 assert_eq!(format!("{} shared", shared.sum::<usize>()), want, "{count} registers: {part}");
