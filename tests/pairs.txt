@@ -214,3 +214,58 @@ xs := each i in 0..40 -> float(i) + 0.5
 k := float(len(xs)) / 40.0
 go!(xs, k * 1.25, k * 2.25, k * 3.25, k * 4.25, k * 5.25, k * 6.25, k * 7.25, k * 8.25, k * 9.25, k * 10.25)
 print! xs
+//// a_list_overflows_at_16: 0 shared
+fn go!(xs: [int], ys: [int], k: int) {
+ for i in 0..len(xs) { ys[i] = xs[i] + k } }
+xs := each i in 0..45 -> i * 3
+ys := each i in 0..45 -> 0
+xs[16] = 9223372036854775000
+go!(xs, ys, 5)
+print! ys
+go!(xs, ys, 900)
+print! "not reached", ys
+//// a_list_overflows_at_17: 0 shared
+fn go!(xs: [int], ys: [int], k: int) {
+ for i in 0..len(xs) { ys[i] = xs[i] + k } }
+xs := each i in 0..45 -> i * 3
+ys := each i in 0..45 -> 0
+xs[17] = 9223372036854775000
+go!(xs, ys, 5)
+print! ys
+go!(xs, ys, 900)
+print! "not reached", ys
+//// a_list_overflows_at_18: 0 shared
+fn go!(xs: [int], ys: [int], k: int) {
+ for i in 0..len(xs) { ys[i] = xs[i] + k } }
+xs := each i in 0..45 -> i * 3
+ys := each i in 0..45 -> 0
+xs[18] = 9223372036854775000
+go!(xs, ys, 5)
+print! ys
+go!(xs, ys, 900)
+print! "not reached", ys
+//// a_list_overflows_at_19: 0 shared
+fn go!(xs: [int], ys: [int], k: int) {
+ for i in 0..len(xs) { ys[i] = xs[i] + k } }
+xs := each i in 0..45 -> i * 3
+ys := each i in 0..45 -> 0
+xs[19] = 9223372036854775000
+go!(xs, ys, 5)
+print! ys
+go!(xs, ys, 900)
+print! "not reached", ys
+//// lists_of_every_length: 0 shared
+fn whole!(xs: [int], ys: [int], k: int) {
+ for i in 0..len(xs) { ys[i] = ((xs[i] << 3) ^ (ys[i] << 5) | k) & (xs[i] - k) } }
+fn parts!(xs: [float], ys: [float], k: float) {
+ for i in 0..len(xs) { ys[i] = sqrt(abs(xs[i] * k - ys[i])) / (xs[i] + 0.5) } }
+fn show!(v: [float]) { for x in v { print! bits(x) } }
+for n in 0..40 {
+ xs := each i in 0..n -> i * 77777777777 - 999999999999
+ ys := each i in 0..n -> 0 - i * 123456789012345
+ whole!(xs, ys, n)
+ print! ys
+ fs := each i in 0..n -> float(i) * 1.7 - 9.0
+ gs := each i in 0..n -> 1.0 / float(i + 1)
+ parts!(fs, gs, 0.3)
+ show!(gs) }
