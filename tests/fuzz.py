@@ -526,6 +526,40 @@ def known_lists(seed):
         out += [f"print! work({r.choice('xy')}, {r.choice('xy')}, {r.choice('xy')}, g, q, {r.randrange(0, 4)}, {r.randrange(2, 6)})", "print! x, y, g, q"]
     return "\n".join(out) + "\n"
 
+def mixed_calls(seed):
+    """Functions with one to nine parameters that call each other with those parameters in another order."""
+    r = random.Random(seed)
+    kinds = [["int"] + [("float" if r.random() < 0.15 else "int") for _ in range(r.randrange(9))] for _ in range(r.randrange(1, 4))]
+    if r.random() < 0.7:
+        kinds = [["int"] * len(k) for k in kinds]
+    out = []
+    for f, params in enumerate(kinds):
+        ints = [f"p{i}" for i, k in enumerate(params) if k == "int"]
+        kept = [f"k{i}" for i in range(r.choice([0, 0, 1, 3, 12]))]
+        def argument(kind):
+            if kind == "float":
+                return r.choice([f"p{i}" for i, k in enumerate(params) if k == "float"] + ["0.5", f"float({r.choice(ints)})"])
+            return r.choice([r.choice(ints)] * 6 + kept[:3] + [f"({r.choice(ints)} ^ {r.choice(ints)})", f"{r.choice(ints)} % 100 + {r.randrange(9)}", str(r.randrange(-9, 9)), str(1 << r.randrange(31, 62))])
+        def call():
+            g = r.randrange(len(kinds))
+            args = [argument(k) for k in kinds[g][1:]]
+            if r.random() < 0.4 and kinds[g] == params:
+                args = [f"p{i}" for i in range(1, len(params))]
+                for i, k in enumerate(params[1:]):
+                    j = r.randrange(len(args))
+                    if params[j + 1] == k:
+                        args[i], args[j] = args[j], args[i]
+            return f"f{g}({', '.join([r.choice(['p0 - 1', 'p0 - 1', 'p0 - 2'])] + args)})"
+        mix = " ^ ".join(f"int({p} * 4.0) % 1000 * {i + 1}" if k == "float" else f"({p} % 100003) * {i + 1}" for i, (p, k) in enumerate((f"p{i}", k) for i, k in enumerate(params)))
+        out += [f"fn f{f}({', '.join(f'p{i}: {k}' for i, k in enumerate(params))}) -> int {{", f"if p0 < 1 {{ return {mix} }}"]
+        out += [f"{k} := {r.choice(ints)} % 1009 + {i}" for i, k in enumerate(kept)]
+        out += [f"a := {call()}"] + ([f"b := {call()}"] if r.random() < 0.6 else ["b := 1"])
+        out += [f"a % 100019 * 3 ^ b ^ {' ^ '.join([mix] + kept)}", "}"]
+    for _ in range(5):
+        f = r.randrange(len(kinds))
+        out.append(f"print! f{f}({', '.join([str(r.randrange(9))] + [str(r.randrange(-99, 99)) if k == 'int' else str(r.randrange(99) / 4) for k in kinds[f][1:]])})")
+    return "\n".join(out) + "\n"
+
 def tight_numbers(seed):
     """Products next to the largest number, tests of single bits, and halves of numbers that are even only on some ways."""
     r = random.Random(seed)
@@ -603,7 +637,7 @@ def main():
     failures = fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) if HYPO else 0
     for t in (targets if HYPO else []):
         if t != "wasm":
-            failures += fuzz_lists(first, count * 10, tight_numbers, t) + fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
+            failures += fuzz_lists(first, count * 10, tight_numbers, t) + fuzz_lists(first, count * 8, mixed_calls, t) + fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
             src = os.path.join(d, "p.bt")
