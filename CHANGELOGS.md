@@ -30,8 +30,8 @@ The newest section is the notes of the next release.
   `bt decompile` cannot translate these loops back from a program built with `--strip`, and says where.
   Loops that add up whole numbers, count, join bits or look for the largest or smallest value work in the same way, and
   so do an `if` that chooses between two values and a list filled from the counter, such as `ys.push(i * 3 + k)`. For
-  lists of 1000, compared with part 1 alone, sums take about half the time on an Apple M5 and the others a fifth or less;
-  on an AMD EPYC 7763 with `cpu` as well, all of them take a sixth to a fifteenth. Short lists gain less: on x64, sums and the like
+  lists of 1000, compared with part 1 alone, sums and fills take about half the time on an Apple M5 and the others about a fifth;
+  on an AMD EPYC 7763 with `cpu` as well, all of them take a ninth to a fourteenth. Short lists gain less: on x64, sums and the like
   start at 32 numbers, and the largest whole number at 128 without `cpu`. Not yet: sums of decimals, whose result depends on the
   order, sums with numbers beyond 2^40, the place of the largest value, and an `if` around a store.
   An inner loop that calculates with decimals, such as the one in `mandel`, now runs for up to eight trips of the loop
