@@ -354,7 +354,8 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
                 weight[v as usize] += heat;
                 if !is_live(&live, v) {
                     live[v as usize / 64] |= 1 << (v % 64);
-                    open[v as usize] = at + 1;
+                    // Its arguments are read one by one while it already fills vector registers.
+                    open[v as usize] = if i.is_lanes() { at + 2 } else { at + 1 };
                 }
             }
         }

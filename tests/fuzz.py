@@ -285,6 +285,86 @@ def recursions(seed):
         out.append(f"print! {name}({r.randrange(0, 13)}{rest})" if r.random() < 0.7 else f"print! each i in 0..{r.choice([5, 200])} -> {name}(i % 12{rest})")
     return ("// bt: wrapping\n" if r.random() < 0.3 else "") + "\n".join(out) + "\n"
 
+def pair_loops(seed):
+    """Inner loops with decimals that run for several trips at once: guesses that are wrong, never end or would stop."""
+    r = random.Random(seed)
+    big = 9223372036854775807
+    out = ["fn show(x: float) -> int { if x == x { bits(x) } else { 1 } }"]
+    # Most of a loop has to be ordinary, or it ends at once and tests nothing.
+    odd_one = lambda usual, others: r.choice(others) if r.random() < 0.12 else r.choice(usual)
+    for f in range(r.randrange(1, 3)):
+        out.append(f"fn go{f}!(n: int, most: int, h: float, k: float, xs: [float]) {{")
+        out += ["t := 0", "s := 0.0", "last := 0", "z := 0.5", "w := 3", "c0 := 0.1", "g := 0"]
+        rows = r.random() < 0.6
+        # Changes by the same amount, but not on every trip: a guess that is sometimes wrong.
+        odd = r.random() < 0.5
+        if rows:
+            out.append("for q in 0..4 {")
+        style = r.randrange(4)
+        if style == 0:
+            out += ["p := 0", "while p < n {"]
+        else:
+            out.append(f"for p in {r.choice(['0', '0', '0', '1', '-5'])}..n {{")
+        a = odd_one(["float(p) / 40.0 - 1.5", "float(p) / 90.0 - 0.6", "float(p % 7) * 0.3 - 1.0", "h * float(p) * 0.03"], ["h", "h * float(p)", "1.0 / float(p - 9)", "sqrt(float(p) - 5.0)", "xs[(p % 20 + 20) % 20]"])
+        if odd:
+            a = r.choice(["float(g % 9) * 0.1 - 0.4", "float(g) * 0.01", "float(p % 3) * 0.2 + float(g % 4) * 0.1"])
+        row = ["float(q) * 0.2 - 0.3"] * 3 if rows else []
+        out += [f"cx := {a}", f"cy := {odd_one(['k', 'k', 'float(p) / 150.0'] + row, ['h - k', 'z', '0.0 / 0.0'])}"]
+        out.append(f"x := {odd_one(['0.0', '0.0', 'cx', 'float(p % 3) * 0.1'], ['h', 'z', 's'])}")
+        out.append(f"y := {odd_one(['0.0', '0.0', 'cy'], ['-0.0', '1.0e308'])}")
+        start = odd_one(["0", "0", "0", "p % 5"] + (["g % 6"] if odd else []), ["-1", "p", str(big - 40), "last", f"{big - 9}", "g"])
+        out += [f"i := {start}", "u := 0"]
+        limit = odd_one(["most", "most", "200", "50", "20 + p % 30", "p * 3"], ["13 - p % 5", "3"])
+        body = [
+            r.choice(["v := x * x - y * y + cx", "v := x * x - y * y + cx", "v := x * 0.5 + cx - y * 0.25", "v := (x + cx) / (y + 1.5) - h"]),
+            r.choice(["y = 2.0 * x * y + cy", "y = 2.0 * x * y + cy", "y = y * 0.9 + cy * x", "y = -y * x + abs(cy)", "y = sqrt(y * y + cy) - x"]),
+            "x = v",
+        ]
+        if r.random() < 0.3:
+            body.insert(2, "v = v * 0.75 + y")
+        if r.random() < 0.15:
+            body.append("x = y\ny = v")
+        r.random() < 0.3 and body.insert(r.randrange(len(body) + 1), r.choice(["u += i & 3", "u = u ^ i", "u = (u << 1) ^ i", f"u += {big // 60}", "u = ushr(u, 1) + 7", "u -= 5"]))
+        plus = odd_one(["i += 1", "i += 1", "i += 2", "i = i + 3"], [f"i += {big // 100}", "i -= 1"])
+        body.insert(r.choice([len(body), len(body), 0]), plus)
+        inside = r.choice(["x * x + y * y <= 4.0"] * 3 + ["x * x + y * y < 1.0e300", "not (x * x + y * y > 9.0)", "x != y or x * y < 3.0", "abs(x) < 50.0", "x + y * h != 0.25"])
+        test = f"i < {limit}"
+        kind = r.randrange(6)
+        if kind < 3:
+            head = r.choice([f"{test} and {inside}", f"{inside} and {test}"])
+        elif kind == 3:
+            head = test
+            body.insert(r.randrange(len(body) + 1), f"if {r.choice(['x > 2.0', 'y * y > 3.0', 'x * y == 0.75', 'x != x', 'u > 40'])} {{ break }}")
+        elif kind == 4:
+            head = f"{test} and {inside}"
+            body.insert(r.randrange(len(body) + 1), r.choice(["if y > 1.5 { break }", "if i == 11 { break }", "if u == 6 { break }", "if x < -1.9 { u = 9\n break }"]))
+        else:
+            # Some of these never end, but only on trips that are not reached.
+            head = inside
+            body.insert(0, f"if i >= {r.choice(['400', 'most * 2'])} and p < {r.randrange(5, 60)} {{ break }}")
+            out.insert(len(out) - 0, f"if p >= {r.randrange(1, 9)} and p % 5 == 4 {{ break }}" if r.random() < 0.5 else "if p > 4 { break }")
+            if style == 0:
+                out[-1] = "if p > 4 { break }"
+        out += [f"while {head} {{"] + body + ["}"]
+        after = ["t += i % 1000", "t = (t * 31 + u % 1000) % 1000003", "s = s * 0.5 + x", "last = i % 9", "z = y * 0.1", "w = w ^ i", "if i == 7 { print! p, i }", "print! p, i, show(x), show(y)",
+                 "h = h + 0.01", "if p == 23 { t += int(xs[i % 40]) }", "if i > 45 and p > 30 { break }", "c0 = x", "if p % 11 == 3 { p2 := p\n t += p2 }"]
+        if odd:
+            out.append(r.choice(["if p % 3 != 1 { g += 1 }", "if i > 5 { g += 2 }", "if (t + i) % 4 != 0 { g += 1 }", "if t % 9 == 2 { g += 5 }", "if u != 3 { g -= 1 }"]))
+        out += r.sample(after, r.randrange(1, 5)) + ["t = (t + i % 100 + u % 100) % 1000000"]
+        if r.random() < 0.4:
+            out.append("s = s * 0.5 + x + y")
+        if style == 0:
+            out.append(r.choice(["p += 1", "p += 1", "p += 2", "if i % 3 == 0 { p += 1 } else { p += 2 }"]))
+        out.append("}")
+        if rows:
+            out.append("print! q, t")
+            out.append("}")
+        out += ["print! t, show(s), last, show(z), w, show(h), show(c0)", "}"]
+        out.append(f"go{f}!(60, {r.choice(['200', '90'])}, 0.3, {r.choice(['0.25', '-0.1'])}, each j in 0..40 -> float(j) * 0.1 - 1.0)")
+        for _ in range(r.randrange(0, 3)):
+            out.append(f"go{f}!({r.choice(['60', '41', '9', '2', '1', '0', '150'])}, {r.choice(['200', '30', '7', '1', '0', '1500'])}, {r.choice(['0.3', '-0.7', '0.0', '0.0 / 0.0'])}, {r.choice(['0.25', '-0.1', '1.0e200', '0.0'])}, each j in 0..{r.choice(['20', '40'])} -> float(j) * 0.1 - 1.0)")
+    return ("// bt: wrapping\n" if r.random() < 0.3 else "") + "\n".join(out) + "\n"
+
 def core_loops(seed):
     """Loops long enough for all cores: totals, the best so far, stops, and one odd thing in some of them."""
     r = random.Random(seed)
@@ -348,10 +428,15 @@ def fuzz_lists(first, count, make=list_loops, target=None):
         with tempfile.TemporaryDirectory() as d:
             src, said = os.path.join(d, "p.bt"), []
             open(src, "w").write(make(seed))
-            for flags in (["-O0"], ["--hypo", "1+4+5+6"], ["--hypo", "ahead"]):
+            for flags in (["-O0"], ["--hypo", "1+4+5+6"], ["--hypo", "4" if make is pair_loops else "ahead"]):
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
                 built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d)
-                said.append(run([exe], d) if built[0] == 0 else ("build", built[2]))
+                try:
+                    said.append(run([exe], d, 3 if make is pair_loops and not said else 60) if built[0] == 0 else ("build", built[2]))
+                except subprocess.TimeoutExpired:
+                    if not said:
+                        return seed, True, 0  # It never ends, so there is nothing to compare.
+                    said.append("never ends")
             # When several threads stop at once, their messages mix in another way each time.
             if "each i in" in make(seed) and said[0][0] not in (0, "build"):
                 said = [(s[0],) for s in said]
@@ -362,8 +447,8 @@ def fuzz_lists(first, count, make=list_loops, target=None):
     print(f"{count} programs of {make.__name__}, {sum(r[2] != 0 for r in results)} of them stop, {len(bad)} failing" + (f": seeds {bad[:10]}" if bad else ""))
     return len(bad)
 
-def run(cmd, cwd):
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=60)
+def run(cmd, cwd, timeout=60):
+    p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=timeout)
     return p.returncode, p.stdout, p.stderr
 
 def main():
@@ -380,7 +465,7 @@ def main():
     failures = fuzz_lists(first, count * 10) if HYPO else 0
     for t in (targets if HYPO else []):
         if t != "wasm":
-            failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t)
+            failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
             src = os.path.join(d, "p.bt")
