@@ -31,7 +31,9 @@ NIGHTLY = re.compile(r"v\d+\.\d+\.\d+-nightly\.\d{8}\.\d+")
 NO_MACHINE = "was not acquired by Runner"
 SLOWER = 1.25  # how much slower counts, if it is also 2 ms or more
 QUIET_DAYS = 7  # the same complaint is not repeated for this long
-CIRCLECI = "https://circleci.com/api/v2/project/circleci/UKZEMjA8B4je2oqGjyfq2o/RwgkKxgYETu45oEUpwNXSf/pipeline/run"
+CIRCLECI = "https://circleci.com/api/v2/"
+CIRCLECI_PROJECT = "project/circleci/UKZEMjA8B4je2oqGjyfq2o/RwgkKxgYETu45oEUpwNXSf"
+CIRCLECI_ACCOUNT = "omvgxxtzz@mozmail.com"  # its public pages show who starts a run, so only this one may
 CIRCLECI_TESTS = "5bfdf10b-2350-4e2f-b837-4b7ba7538ac8"  # its name for .circleci/config.yml
 HYPO = "1+4+8"  # the parts whose programs still do the work when they run, so that there is something to time
 
@@ -167,15 +169,26 @@ def reply(run_id, task, issue):
     api(f"repos/{REPO}/issues/{issue}/comments", "-f", f"body={text}")
 
 
-def circleci(sha):
+def circleci(sha, send=None):
     """Starts the Mac tests of this commit on CircleCI. Gives whether it agreed."""
-    body = {"definition_id": CIRCLECI_TESTS, "config": {"branch": "main"}, "checkout": {"branch": "main"}, "parameters": {"commit": sha}}
     headers = {"Circle-Token": os.environ.get("CIRCLECI_TOKEN", ""), "Content-Type": "application/json", "User-Agent": "backtape-bot"}
+
+    def ask(path, body=None):
+        data = json.dumps(body).encode() if body else None
+        with urllib.request.urlopen(urllib.request.Request(CIRCLECI + path, data, headers), timeout=60) as r:
+            return json.load(r)
+
+    send = send or ask
     try:
-        with urllib.request.urlopen(urllib.request.Request(CIRCLECI, json.dumps(body).encode(), headers), timeout=60) as r:
-            print("CircleCI said", r.status)
-            return r.status == 201
-    except OSError as e:
+        me = send("me")
+        if CIRCLECI_ACCOUNT not in (me.get("login"), me.get("name")):
+            print("::error::CIRCLECI_TOKEN belongs to another account, so nothing was started")
+            return False
+        body = {"definition_id": CIRCLECI_TESTS, "config": {"branch": "main"}, "checkout": {"branch": "main"}, "parameters": {"commit": sha}}
+        run = send(f"{CIRCLECI_PROJECT}/pipeline/run", body)
+        print("CircleCI started run", run.get("number"))
+        return "id" in run
+    except (OSError, ValueError) as e:
         print("CircleCI said no:", e)
         return False
 
@@ -456,6 +469,12 @@ def test():
     due = {"name": "Channels", "event": "schedule", "created_at": "2027-02-01T03:20:00Z"}
     assert scheduled_channel(due) == "stable" and scheduled_channel({**due, "created_at": "2027-01-15T05:17:00Z"}) == "beta"
     assert not scheduled_channel({**due, "event": "push"}) and not scheduled_channel({**due, "name": "CI"})
+    sent = []
+    def pretend(who):
+        return lambda path, body=None: sent.append(path) or ({"login": who} if path == "me" else {"id": "x", "number": 1})
+    assert circleci("a", pretend(CIRCLECI_ACCOUNT)) and sent == ["me", f"{CIRCLECI_PROJECT}/pipeline/run"]
+    sent.clear()
+    assert not circleci("a", pretend("somebody else")) and sent == ["me"], "nothing may start in another name"
     said = complaint({"name": "CI", "html_url": "u", "event": "push"}, [("x", "failure", 3, ["Process completed with exit code 1.", "bad ``` @someone"]), ("y", "success", 3, [])])
     assert "@someone" in said and said.count("```") == 2 and "y" not in said.split("failed:")[1].replace("someone", ""), said
     run = {"name": "BackTape Bot", "html_url": "u", "event": "workflow_dispatch"}
