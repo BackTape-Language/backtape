@@ -40,6 +40,9 @@ The newest section is the notes of the next release.
   and 4% (M5) to 16% (Xeon) off a program that builds texts.
   Finding a key in a map is copied to where it is needed as well: 8% and 15% off a program that counts words, and 26%
   and 36% off one that counts numbers.
+  A number that is never negative needs fewer steps for `/` and `%` by a constant. `bt` works out which numbers those
+  are, also from overflow checks that passed. That takes 43% (M5) and 45% (Xeon) off a loop that makes random numbers,
+  and 33% and 44% off one that adds up digits.
 - **Hyper-O part 4, `simd`.** Loops that calculate each element of a list by itself, such as
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number

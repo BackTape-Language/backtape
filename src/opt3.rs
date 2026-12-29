@@ -5,6 +5,11 @@ use crate::ir::*;
 
 pub fn run(m: &mut Module) {
     for f in &mut m.funcs {
+        if crate::opt::deep() {
+            // Before `strength`, which hides what a remainder says about its result.
+            ranges(f);
+            never_negative(f);
+        }
         strength(f);
         unroll(f);
         ranges(f);
@@ -625,6 +630,8 @@ fn binary(k: BinK, a: Iv, b: Iv) -> Iv {
         SRem if single && b.lo > 0 => {
             if a.nonneg() { Iv { lo: 0, hi: a.hi.min(b.lo - 1) } } else { Iv { lo: 1 - b.lo, hi: b.lo - 1 } }
         }
+        // One factor may use all 64 bits, so the high half is at most the other one.
+        UMulH if a.nonneg() && crate::opt::deep() => Iv { lo: 0, hi: a.hi },
         URem if single && b.lo > 0 => Iv { lo: 0, hi: b.lo - 1 },
         Eq => bool_iv(a.lo == a.hi && single && a.lo == b.lo, a.hi < b.lo || b.hi < a.lo),
         Ne => bool_iv(a.hi < b.lo || b.hi < a.lo, a.lo == a.hi && single && a.lo == b.lo),
@@ -667,32 +674,29 @@ fn pair(i: Option<&Inst>, k: BinK) -> Option<(Op, Op)> {
     }
 }
 
-/// Is this compare one of the lowering's "did it overflow" tests on arithmetic that cannot
-/// overflow? Then it always passes.
-fn cannot_overflow(k: BinK, a: Op, b: Op, seen: &Recent, state: &State) -> bool {
+/// If this compare is one of the lowering's "did it overflow" tests: the operation (`Add`, `Sub` or `Mul`),
+/// its inputs, and the register with the result.
+fn tested(k: BinK, a: Op, b: Op, seen: &Recent) -> Option<(BinK, Op, Op, Op)> {
     use BinK::*;
-    let range = |o: Op| iv(state, o);
-    let sum = |x: Op, y: Op| fits(range(x).lo as i128 + range(y).lo as i128, range(x).hi as i128 + range(y).hi as i128);
-    let diff = |x: Op, y: Op| fits(range(x).lo as i128 - range(y).hi as i128, range(x).hi as i128 - range(y).lo as i128);
     match k {
         // `r = x + c` then `x <= r` (c >= 0) or `r <= x` (c < 0); `r = x - c` the other way round.
         Le if a != Op::C(0) => {
             match recent_of(seen, b) {
-                Some(Inst::Bin(Add, _, y, Op::C(c))) if *y == a && *c >= 0 => return sum(a, Op::C(*c)),
-                Some(Inst::Bin(Sub, _, y, Op::C(c))) if *y == a && *c < 0 => return diff(a, Op::C(*c)),
+                Some(Inst::Bin(Add, _, y, Op::C(c))) if *y == a && *c >= 0 => return Some((Add, a, Op::C(*c), b)),
+                Some(Inst::Bin(Sub, _, y, Op::C(c))) if *y == a && *c < 0 => return Some((Sub, a, Op::C(*c), b)),
                 _ => {}
             }
             match recent_of(seen, a) {
-                Some(Inst::Bin(Add, _, y, Op::C(c))) if *y == b && *c < 0 => sum(b, Op::C(*c)),
-                Some(Inst::Bin(Sub, _, y, Op::C(c))) if *y == b && *c >= 0 => diff(b, Op::C(*c)),
-                _ => false,
+                Some(Inst::Bin(Add, _, y, Op::C(c))) if *y == b && *c < 0 => Some((Add, b, Op::C(*c), a)),
+                Some(Inst::Bin(Sub, _, y, Op::C(c))) if *y == b && *c >= 0 => Some((Sub, b, Op::C(*c), a)),
+                _ => None,
             }
         }
         // `0 <= p & q` where p and q are the xors of a sum's inputs with its result (or, for a
         // difference, of its inputs, and of the first input with the result).
         Le => {
-            let Some((p, q)) = pair(recent_of(seen, b), And) else { return false };
-            let (Some(px), Some(qx)) = (pair(recent_of(seen, p), Xor), pair(recent_of(seen, q), Xor)) else { return false };
+            let (p, q) = pair(recent_of(seen, b), And)?;
+            let (px, qx) = (pair(recent_of(seen, p), Xor)?, pair(recent_of(seen, q), Xor)?);
             for ((u1, u2), (v1, v2)) in [(px, qx), (qx, px)] {
                 // sum: u = {x, r}, v = {y, r}, r = x + y
                 for (x, r) in [(u1, u2), (u2, u1)] {
@@ -700,32 +704,47 @@ fn cannot_overflow(k: BinK, a: Op, b: Op, seen: &Recent, state: &State) -> bool 
                         if other == r
                             && let Some((l, rr)) = pair(recent_of(seen, r), Add)
                             && ((l == x && rr == y) || (l == y && rr == x))
-                            && sum(l, rr)
                         {
-                            return true;
+                            return Some((Add, l, rr, r));
                         }
                     }
                 }
                 // difference: u = {x, y}, v = {x, r}, r = x - y
                 for (x, y) in [(u1, u2), (u2, u1)] {
                     for (r, other) in [(v1, v2), (v2, v1)] {
-                        if other == x && pair(recent_of(seen, r), Sub) == Some((x, y)) && diff(x, y) {
-                            return true;
+                        if other == x && pair(recent_of(seen, r), Sub) == Some((x, y)) {
+                            return Some((Sub, x, y, r));
                         }
                     }
                 }
             }
-            false
+            None
         }
         // `mulh(x, y) == (x * y) >> 63`.
         Eq => {
-            let (Some((x, y)), Some((r, shift))) = (pair(recent_of(seen, a), MulH), pair(recent_of(seen, b), Sar)) else { return false };
-            let (Some((x2, y2)), true) = (pair(recent_of(seen, r), Mul), shift == Op::C(63)) else { return false };
-            let (lo, hi) = corners(range(x), range(y));
-            ((x == x2 && y == y2) || (x == y2 && y == x2)) && fits(lo, hi)
+            let ((x, y), (r, shift)) = (pair(recent_of(seen, a), MulH)?, pair(recent_of(seen, b), Sar)?);
+            let (x2, y2) = pair(recent_of(seen, r), Mul)?;
+            (shift == Op::C(63) && ((x == x2 && y == y2) || (x == y2 && y == x2))).then_some((Mul, x, y, r))
         }
-        _ => false,
+        _ => None,
     }
+}
+
+/// The range of `Add`, `Sub` or `Mul` before the result is cut to 64 bits.
+fn uncut(k: BinK, a: Iv, b: Iv) -> (i128, i128) {
+    match k {
+        BinK::Add => (a.lo as i128 + b.lo as i128, a.hi as i128 + b.hi as i128),
+        BinK::Sub => (a.lo as i128 - b.hi as i128, a.hi as i128 - b.lo as i128),
+        _ => corners(a, b),
+    }
+}
+
+/// Is this compare an overflow test on arithmetic that cannot overflow? Then it always passes.
+fn cannot_overflow(k: BinK, a: Op, b: Op, seen: &Recent, state: &State) -> bool {
+    tested(k, a, b, seen).is_some_and(|(k, x, y, _)| {
+        let (lo, hi) = uncut(k, iv(state, x), iv(state, y));
+        fits(lo, hi)
+    })
 }
 
 /// Runs a block over `state`; gives what is still known about how its registers were made.
@@ -809,6 +828,15 @@ fn edges(block: &Block, seen: &Recent, state: &State) -> Vec<(usize, State)> {
                     if s.is_empty() {
                         continue;
                     }
+                    // Behind a test that passed, the result is the true one: positive times positive is positive.
+                    if taken
+                        && crate::opt::deep()
+                        && let Some((k, x, y, Op::V(r))) = tested(*k, *a, *b, seen)
+                    {
+                        let (lo, hi) = uncut(k, iv(state, x), iv(state, y));
+                        let Some(m) = s[r as usize].clamp(lo, hi) else { continue };
+                        s[r as usize] = m;
+                    }
                 }
                 out.push((to, s));
             }
@@ -820,10 +848,64 @@ fn edges(block: &Block, seen: &Recent, state: &State) -> Vec<(usize, State)> {
 /// Finds branches that always go one way, from the ranges the registers can have, and makes them
 /// plain jumps. That removes the overflow checks of arithmetic that cannot overflow.
 pub fn ranges(f: &mut Func) {
+    let Some(entry) = entries(f) else { return };
+    for (b, start) in entry.into_iter().enumerate() {
+        let Some(mut state) = start else { continue };
+        let Term::Br(_, yes, no) = f.blocks[b].term else { continue };
+        let seen = step(&f.blocks[b], &mut state);
+        let live = edges(&f.blocks[b], &seen, &state);
+        let (goes_yes, goes_no) = (live.iter().any(|e| e.0 == yes), live.iter().any(|e| e.0 == no));
+        if goes_yes != goes_no && yes != no {
+            f.blocks[b].term = Term::Jmp(if goes_yes { yes } else { no });
+        }
+    }
+}
+
+/// Division of a number that is never negative needs no steps that round towards zero.
+fn never_negative(f: &mut Func) {
+    if !f.blocks.iter().flat_map(|b| &b.insts).any(|i| matches!(i, Inst::Bin(BinK::SDiv | BinK::SRem, _, _, Op::C(2..)))) {
+        return;
+    }
+    let Some(entry) = entries(f) else { return };
+    let mut next = f.nvregs;
+    for (block, start) in f.blocks.iter_mut().zip(entry) {
+        let Some(mut state) = start else { continue };
+        let mut out = Vec::with_capacity(block.insts.len());
+        for inst in std::mem::take(&mut block.insts) {
+            match inst {
+                Inst::Bin(k @ (BinK::SDiv | BinK::SRem), d, a, Op::C(c @ 2..)) if iv(&state, a).nonneg() => divide(&mut next, &mut out, k, d, a, c),
+                _ => out.push(inst.clone()),
+            }
+            step(&Block { insts: vec![inst], term: Term::Trap }, &mut state);
+        }
+        block.insts = out;
+    }
+    f.nvregs = next;
+}
+
+/// `d = a / c` or `d = a % c` for `a >= 0` and `c >= 2`. For the 63 bits of such a number, a multiplier of 64 bits
+/// is always exact (figure 4.1 of the paper at `magic_signed`, with N = 63).
+fn divide(next: &mut u32, out: &mut Vec<Inst>, k: BinK, d: V, a: Op, c: i64) {
+    let bits = 64 - ((c - 1) as u64).leading_zeros();
+    if (c as u64).is_power_of_two() {
+        out.push(if k == BinK::SDiv { Inst::Bin(BinK::Shr, d, a, Op::C(bits as i64)) } else { Inst::Bin(BinK::And, d, a, Op::C(c - 1)) });
+        return;
+    }
+    let m = (1u128 << (63 + bits)).div_ceil(c as u128) as u64;
+    let (high, q) = (*next, if k == BinK::SDiv { d } else { *next + 1 });
+    *next += 2;
+    out.push(Inst::Bin(BinK::UMulH, high, a, Op::C(m as i64)));
+    out.push(Inst::Bin(BinK::Shr, q, Op::V(high), Op::C(bits as i64 - 1)));
+    remainder(next, out, k == BinK::SRem, d, a, q, c);
+}
+
+/// What the registers can hold where each block starts, or `None` for a block that nothing reaches. Nothing at all
+/// for a function that takes too long.
+fn entries(f: &Func) -> Option<Vec<Option<State>>> {
     let n = f.blocks.len();
     let regs = f.nvregs as usize;
     if n * regs > 2_000_000 {
-        return;
+        return None;
     }
     let mut entry: Vec<Option<State>> = vec![None; n];
     entry[0] = Some(vec![TOP; regs]);
@@ -837,7 +919,7 @@ pub fn ranges(f: &mut Func) {
     let mut fuel = 40 * n + 100;
     while let Some(b) = work.pop_front() {
         if fuel == 0 {
-            return;
+            return None;
         }
         fuel -= 1;
         let mut state = entry[b].clone().unwrap();
@@ -866,16 +948,7 @@ pub fn ranges(f: &mut Func) {
             }
         }
     }
-    for b in 0..n {
-        let Some(mut state) = entry[b].clone() else { continue };
-        let Term::Br(_, yes, no) = f.blocks[b].term else { continue };
-        let seen = step(&f.blocks[b], &mut state);
-        let live = edges(&f.blocks[b], &seen, &state);
-        let (goes_yes, goes_no) = (live.iter().any(|e| e.0 == yes), live.iter().any(|e| e.0 == no));
-        if goes_yes != goes_no && yes != no {
-            f.blocks[b].term = Term::Jmp(if goes_yes { yes } else { no });
-        }
-    }
+    Some(entry)
 }
 
 #[cfg(test)]
@@ -972,6 +1045,30 @@ mod tests {
         strength(&mut f);
         for x in EDGES {
             assert_eq!(run_insts(&f.blocks[0].insts, x), x % 4 + (x % 4 == 0) as i64, "{x}");
+        }
+    }
+
+    /// The short forms, against the hardware, for every kind of divisor and up to the largest number.
+    #[test]
+    fn dividing_what_is_never_negative_gives_the_hardware_result() {
+        let mut x = 88172645463325252u64;
+        let mut random = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> (x % 63)) as i64 & i64::MAX
+        };
+        let mut divisors: Vec<i64> = (2..200).chain([1000, 65536, 1_000_003, 1 << 31, (1 << 31) - 1, 1 << 62, (1 << 62) + 1, i64::MAX, i64::MAX - 1]).collect();
+        divisors.extend((0..300).map(|_| random().max(2)));
+        for c in divisors {
+            let near = (0..5).flat_map(|i| [c.wrapping_add(i - 2), (i64::MAX / c * c).wrapping_add(i - 2), i64::MAX - i, i]);
+            for a in near.chain((0..200).map(|_| random())).filter(|a| *a >= 0) {
+                for (k, want) in [(BinK::SDiv, a / c), (BinK::SRem, a % c)] {
+                    let (mut next, mut out) = (100, Vec::new());
+                    divide(&mut next, &mut out, k, 99, Op::V(0), c);
+                    assert_eq!(run_insts(&out, a), want, "{a} {k:?} {c}");
+                }
+            }
         }
     }
 

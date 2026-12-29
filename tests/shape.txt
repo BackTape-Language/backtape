@@ -262,3 +262,28 @@ fn thin(n: int) -> int {
     100 / n + thin(n - 1)
 }
 print! thin(9)
+
+//// never_negative_or_almost: 0 fast
+fn digits(n: int) -> int {
+    t := 0
+    x := n
+    while x > 0 { t += x % 10; x = x / 10 }
+    t
+}
+fn dice(n: int) -> int {
+    s := 12345
+    t := 0
+    for i in 0..n { s = (s * 1103515245 + 12345) % 2147483648; t += (s / 65536) % 6 }
+    t
+}
+fn below(n: int) -> str {
+    x := n
+    while x > -20 { x = x - 7 }
+    "{x % 8} {x / 8} {x % 10} {x / 10}"
+}
+fn away(n: int) -> int { s := n; for i in 0..5 { s = (s * 31 - 9) % 1000 }; s }
+print! digits(0), digits(9223372036854775807), digits(-5), dice(50), below(3), below(-30), away(0), away(-7), away(9)
+
+//// it_grows_until_it_overflows: 1 fast
+fn grow!(n: int) -> int { s := n; for i in 0..100 { s = s * 3 + 1; if s % 1000 == 7 { print! s / 10 } }; s }
+print! grow!(2)
