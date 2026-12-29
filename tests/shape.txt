@@ -224,3 +224,41 @@ fn turn(n: int, a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) 
 fn swap(n: int, a: int, b: int) -> int { if n == 0 { a * 10 + b } else { swap(n - 1, b, a) + swap(n - 1, a, a) } }
 fn mixed(n: int, x: float, a: int, y: float, b: int) -> float { if n == 0 { x * 8.0 + y + float(a * 3 - b) } else { mixed(n - 1, y, b, x, a) - mixed(n - 1, 0.5, a, y, a) } }
 for i in 0..9 { print! turn(i, 1, i, 3, 4, 5, 6, 7, 8), swap(i, 3, 4), mixed(i, 1.5, 2, 2.25, i) }
+
+//// calls_copied_into_themselves: 0 fast
+fn gcd(a: int, b: int) -> int { if b == 0 { a } else { gcd(b, a % b) } }
+fn even(n: int) -> bool { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: int) -> bool { if n == 0 { false } else { even(n - 1) } }
+fn ack(m: int, n: int) -> int { if m == 0 { n + 1 } else if n == 0 { ack(m - 1, 1) } else { ack(m - 1, ack(m, n - 1)) } }
+fn note(xs: [int], n: int) -> str {
+    push(xs, n)
+    if n < 2 { return "{len(xs)}" }
+    "{note(xs, n - 1)}.{note(xs, n - 2)}"
+}
+fn tree(n: int, k: int) -> int {
+    if n < 1 { return k }
+    t := 0
+    for i in 0..3 { t += tree(n - 1, k + i) }
+    while t > 1000 { t = t - tree(n - 2, t) % 7 - 900 }
+    t
+}
+print! gcd(1071, 462), gcd(0, 5), gcd(5, 0), gcd(17, 4)
+for i in 0..9 { print! even(i), odd(i), ack(2, i), fib(i) }
+fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+print! note([], 6)
+print! tree(6, 1)
+
+//// a_copy_stops_on_its_own_line: 1 fast
+fn down!(xs: [int], i: int) -> int {
+    if i > 100 { return 0 }
+    print! i
+    xs[i] +
+        down!(xs, i + 1)
+}
+print! down!([1, 2, 3, 4, 5, 6], 0)
+
+//// a_copy_divides_by_zero: 1 fast
+fn thin(n: int) -> int {
+    100 / n + thin(n - 1)
+}
+print! thin(9)

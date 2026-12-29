@@ -11,6 +11,16 @@ fn inline_limits() -> (usize, usize, usize) {
     if level() >= 3 { (48, 16, 800) } else { (24, 8, 400) }
 }
 
+/// Hyper-O also copies functions of this size, unless they have a loop: there the loop takes the time.
+const DEEP_LIMITS: (usize, usize) = (80, 50);
+
+/// Hyper-O copies a function that calls itself into itself this many times over, so that most of its
+/// calls disappear. Measured on fib: 1 saves 16% of the cycles, 2 saves 37%, 3 saves 40%.
+const SELF_COPIES: usize = 3;
+
+/// Copies that only Hyper-O makes stop once a function has grown by this many instructions.
+const GROWTH: usize = 3000;
+
 thread_local! {
     static LEVEL: Cell<u8> = const { Cell::new(2) };
     static HYPO: Cell<Parts> = const { Cell::new(Parts::NONE) };
@@ -92,28 +102,45 @@ fn calls_self(f: &Func, id: usize) -> bool {
     f.blocks.iter().flat_map(|b| &b.insts).any(|i| matches!(i, Inst::Call(_, g, _) if *g == id))
 }
 
+fn has_loop(f: &Func) -> bool {
+    let (order, idom, preds) = crate::opt3::dominators(f);
+    !crate::opt3::natural_loops(f, &order, &idom, &preds).is_empty()
+}
+
 fn inline(m: &mut Module) {
     let (max_insts, max_blocks, calls) = inline_limits();
+    let own: Vec<bool> = m.funcs.iter().enumerate().map(|(id, f)| calls_self(f, id)).collect();
     let small: Vec<bool> = m
         .funcs
         .iter()
         .enumerate()
-        .map(|(id, f)| {
-            id != m.main && f.blocks.len() <= max_blocks && size(f) <= max_insts && !calls_self(f, id)
-        })
+        .map(|(id, f)| id != m.main && f.blocks.len() <= max_blocks && size(f) <= max_insts && !own[id])
+        .collect();
+    let looping: Vec<bool> = m.funcs.iter().map(|f| deep() && has_loop(f)).collect();
+    let medium: Vec<bool> = m
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(id, f)| deep() && id != m.main && !small[id] && !looping[id] && size(f) <= DEEP_LIMITS.0 && f.blocks.len() <= DEEP_LIMITS.1)
         .collect();
     let originals = m.funcs.clone();
     for id in 0..m.funcs.len() {
         let mut budget = calls;
+        let mut growth = GROWTH;
+        // For each block: how many copies of functions that call themselves it is inside of, and whether it is in
+        // a copy that only Hyper-O makes. A loop in there is mostly a rare path, such as moving a full list.
+        let mut copies = vec![(0, false); m.funcs[id].blocks.len()];
         let mut b = 0;
         while b < m.funcs[id].blocks.len() {
             // At -O3 a call on the way to a stop is left alone: copying the failure code into every
             // check made the hot function bigger and, measured on fib, twice as slow.
             let cold = level() >= 3 && matches!(m.funcs[id].blocks[b].term, Term::Trap);
-            let found = m.funcs[id].blocks[b]
-                .insts
-                .iter()
-                .position(|i| !cold && matches!(i, Inst::Call(_, g, _) if small[*g] && *g != id));
+            let (depth, extra) = copies[b];
+            let wanted = |g: usize| {
+                (small[g] && !(extra && looping[g]) || medium[g] && size(&originals[g]) <= growth)
+                    && if own[g] { depth < SELF_COPIES } else { g != id }
+            };
+            let found = m.funcs[id].blocks[b].insts.iter().position(|i| !cold && matches!(i, Inst::Call(_, g, _) if wanted(*g)));
             let Some(at) = found.filter(|_| budget > 0) else {
                 b += 1;
                 continue;
@@ -123,6 +150,8 @@ fn inline(m: &mut Module) {
             let rest = f.blocks[b].insts.split_off(at + 1);
             let Some(Inst::Call(dst, callee, args)) = f.blocks[b].insts.pop() else { unreachable!() };
             let g = &originals[callee];
+            growth -= if medium[callee] { size(g) } else { 0 };
+            let inside = (depth + own[callee] as usize, extra || medium[callee]);
             let base_v = f.nvregs;
             let base_b = f.blocks.len();
             f.nvregs += g.nvregs;
@@ -148,8 +177,10 @@ fn inline(m: &mut Module) {
                     nb.term = Term::Jmp(after);
                 }
                 f.blocks.push(nb);
+                copies.push(inside);
             }
             f.blocks.push(Block { insts: rest, term });
+            copies.push(copies[b]);
             b += 1;
         }
     }
