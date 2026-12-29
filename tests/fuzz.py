@@ -584,6 +584,35 @@ def maps(seed):
             out.append(f"print! m{m}[{key('123456')}]")
     return "\n".join(out) + "\n"
 
+def signs(seed):
+    """Numbers that stay above zero, or almost do, and are divided by constants."""
+    r = random.Random(seed)
+    out = []
+    by = lambda: r.choice(["2", "3", "7", "8", "10", "64", "100", "1000", "65536", "2147483648", "1000003", "4611686018427387904", "9223372036854775807"])
+    for f in range(r.randrange(1, 4)):
+        names = ["a", "b", "n"]
+        some = lambda: r.choice(names)
+        def value(depth=0):
+            if depth > 1 or r.random() < 0.3:
+                return r.choice([some(), some(), str(r.choice([0, 1, 2, 5, 255, 12345]))])
+            k = r.choice(["+", "+", "*", "-", "%", "%", "/", "/", "&", ">>"])
+            return f"({value(depth + 1)} {k} {by() if k in '%/' else r.randrange(1, 40) if k == '>>' else value(depth + 1)})"
+        out.append(f"fn f{f}(n: int, b: int) -> int {{\na := {r.choice(['0', '1', '12345', 'n', '9223372036854775807', '-1'])}")
+        if r.random() < 0.5:
+            out.append(f"if {r.choice(['n', 'b'])} {r.choice(['<', '<='])} {r.choice(['0', '1', '-1'])} {{ return {value()} }}")
+        loop = r.choice([f"for i in 0..{r.choice(['5', '40', 'n % 30'])} {{", "i := 0\nwhile i < 25 {\ni += 1", "i := 60\nwhile i > 0 {\ni = i / 2", "i := 20\nwhile i >= 0 {\ni = i - 3"])
+        out.append(loop)
+        names.append("i")
+        for _ in range(r.randrange(1, 4)):
+            x = r.choice(["a", "a", "b"])
+            line = r.choice([f"{x} = {value()}", f"{x} = {value()} % {by()}", f"{x} = {some()} / {by()}", f"{x} += {some()} % {by()}", f"{x} = ({x} * {r.choice(['3', '1103515245', '31'])} + {some()}) % {by()}", f"{x} = {x} - {r.choice(['1', 'i', '100'])}", f"{x} = (({x} & 9223372036854775807) + ({some()} & 9223372036854775807)) {r.choice(['%', '/'])} {by()}", f"{x} += {x}"])
+            out.append(f"if {some()} {r.choice(['>', '>=', '<', '=='])} {r.choice(['0', '1', '10', some()])} {{ {line} }}" if r.random() < 0.3 else line)
+        out.append("}")
+        names.pop()
+        out.append(f"(a % {by()}) ^ (b / {by()}) ^ ({value()})\n}}")
+        out += [f"print! f{f}({n}, {b})" for n, b in [(r.choice([0, 1, 7, 100, 1 << 40]), r.choice([0, 1, 9, 5000, 1 << 62])) for _ in range(3)] + [(r.randrange(-50, 50), r.randrange(-99, 99))]]
+    return ("// bt: wrapping\n" if r.random() < 0.4 else "") + "\n".join(out) + "\n"
+
 def tight_numbers(seed):
     """Products next to the largest number, tests of single bits, and halves of numbers that are even only on some ways."""
     r = random.Random(seed)
@@ -658,7 +687,7 @@ def main():
         else:
             print("skipped: programs for Intel Macs, which need Rosetta")
     targets += ["wasm"] if NODE else []
-    failures = fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) + fuzz_lists(first, count * 10, maps) if HYPO else 0
+    failures = fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) + fuzz_lists(first, count * 10, maps) + fuzz_lists(first, count * 10, signs) if HYPO else 0
     for t in (targets if HYPO else []):
         if t != "wasm":
             failures += fuzz_lists(first, count * 10, tight_numbers, t) + fuzz_lists(first, count * 8, mixed_calls, t) + fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
