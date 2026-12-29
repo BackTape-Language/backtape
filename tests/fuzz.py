@@ -9,6 +9,9 @@ WASM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasm", "run.mjs
 BT = os.path.abspath(os.environ.get("BT", "target/release/bt" + (".exe" if os.name == "nt" else "")))
 # BT_HYPO=1 also tests Hyper-O; BT must then be a bt with the hypo feature.
 HYPO = os.environ.get("BT_HYPO") == "1"
+# Two Macs can share the Hyper-O programs. "intel": only those for this computer's own processor. "arm": all others, and
+# of those for Intel only what Rosetta alone can do, which is to hide AVX2 from a program.
+HALF = os.environ.get("BT_HYPO_HALF")
 INTS = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]
 CMPS = ["<", "<=", ">", ">=", "==", "!="]
 EDGE = [0, 1, -1, 2, 3, 7, 8, 63, 255, 4095, 4096, 65535, 65536, 2147483647, -2147483648,
@@ -658,7 +661,9 @@ def fuzz_lists(first, count, make=list_loops, target=None):
             if make in (lane_loops, pair_loops, total_loops) and (target or "").endswith("-x64"):
                 # Rosetta can run AVX2, but says so only when told to. Without it the program takes its narrow loops.
                 wide = "deep+simd+cpu" if make is total_loops else "cpu"
-                ways += [(["--hypo", wide], "1")] + ([(["--hypo", wide], "0")] if target == "macos-x64" else [])
+                ways += [(["--hypo", wide], "1")] + ([(["--hypo", wide], "0")] if target == "macos-x64" and HALF != "intel" else [])
+                if HALF == "arm":
+                    ways = [ways[0], ways[-1]]
             for flags, avx in ways:
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
                 built = timed("building", [BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 180)
@@ -697,10 +702,14 @@ def main():
         else:
             print("skipped: programs for Intel Macs, which need Rosetta")
     targets += ["wasm"] if NODE else []
-    failures = fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) + fuzz_lists(first, count * 10, maps) + fuzz_lists(first, count * 10, signs) if HYPO else 0
+    failures = 0 if HALF == "intel" else fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) + fuzz_lists(first, count * 10, maps) + fuzz_lists(first, count * 10, signs) if HYPO else 0
     for t in (targets if HYPO else []):
-        if t != "wasm":
+        if t == "macos-x64" and HALF == "arm":
+            failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
+        elif t != "wasm":
             failures += fuzz_lists(first, count * 10, tight_numbers, t) + fuzz_lists(first, count * 8, mixed_calls, t) + fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
+    if HALF == "intel":
+        sys.exit(1 if failures else 0)
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
             src = os.path.join(d, "p.bt")

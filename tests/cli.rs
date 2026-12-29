@@ -1312,3 +1312,26 @@ fn slices_and_filled_lists_stop_where_they_should() {
         }
     }
 }
+
+/// Each thread writes its message in pieces, so only the first one that stops may write.
+#[test]
+fn threads_that_stop_together_give_one_message() {
+    let dir = std::env::temp_dir().join(format!("bt-one-message-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stops = "fn f(n: int) -> int { 10 / (n % 7) }\nprint! \"before\"\nprint! each i in 0..2000 -> f(i)\n";
+    let index = "xs := [1, 2, 3]\nprint! \"before\"\nprint! each i in 0..2000 -> xs[i / 1000 + 3]\n";
+    for (name, source, want) in [("stops", stops, "stops.bt:1: division by zero\n"), ("index", index, "index.bt:3: index ")] {
+        std::fs::write(dir.join(format!("{name}.bt")), source).unwrap();
+        let program = dir.join(format!("{name}.exe"));
+        let built = Command::new(env!("CARGO_BIN_EXE_bt")).args(["build", &format!("{name}.bt"), "-o"]).arg(&program).current_dir(&dir).output().unwrap();
+        assert!(built.status.success(), "{built:?}");
+        for _ in 0..40 {
+            let out = Command::new(&program).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.starts_with(want) && said.lines().count() == 1 && said.matches(".bt:").count() == 1, "{said}");
+            assert_eq!((String::from_utf8_lossy(&out.stdout).replace('\r', ""), out.status.code()), ("before\n".into(), Some(1)));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

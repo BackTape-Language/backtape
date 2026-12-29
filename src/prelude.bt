@@ -1532,6 +1532,8 @@ os "exe" {
     }
 
     fn __fail(place: int, message: int) {
+        alone := peek64(__global(62))
+        if alone != 0 { __callptr3(alone, 0, 0, 0) }
         __f_close_all()
         __flush()
         __err(place)
@@ -2089,7 +2091,17 @@ os "loops-on-cores" {
 // module (pyglue.bt) adds the thread's identity, a done flag and an area to escape to.
 os "exe" {
     fn __job_size() -> int { 56 }
-    fn __par_begin(jobs: int, threads: int) { }
+    fn __par_begin(jobs: int, threads: int) { poke64(__global(62), __funcptr("__first_to_stop")) }
+    // Threads can stop at the same moment. The first one writes its message and ends the program; the others wait
+    // for that. One that is still here after a second goes on, so that a program never hangs while it stops.
+    fn __first_to_stop(a: int, b: int, c: int) -> int {
+        left := 1000
+        while left > 0 and not __os_first(__global(61)) {
+            __os_sleep(1)
+            left -= 1
+        }
+        0
+    }
     fn __par_end(jobs: int, threads: int) { }
     fn __worker_bail() { }
     fn __thread_entry(job: int) -> int { __slices(job) }
@@ -2112,6 +2124,7 @@ os "vm" {
     extern "vm" "ncpu" fn __os_ncpu() -> int
     extern "vm" "spawn" fn __os_spawn(f: int, arg: int, slot: int) -> int
     extern "vm" "join" fn __os_join(handle: int)
+    fn __os_first(lock: int) -> bool { true }
     // The interpreter's memory is its own.
     fn __os_release(at: int, n: int) {}
 }
@@ -2213,6 +2226,7 @@ os "wasm" {
         __wasi_clock(1, 1000, s)
         peek64(s) / 1000000
     }
+    fn __os_first(lock: int) -> bool { true }
     fn __os_sleep(ms: int) {
         s := __wasi_scratch() + 96
         i := 0
@@ -2305,6 +2319,9 @@ os "macos" {
     fn __os_ncpu() -> int { __c_sysconf(58) }
     fn __os_clock() -> int { __c_nsec(8) / 1000000 }
     fn __os_sleep(ms: int) { __c_usleep(ms * 1000) }
+    extern "libSystem" "_os_unfair_lock_trylock" fn __c_trylock(lock: int) -> int
+    // Whether nobody has had this lock yet. It is never given back.
+    fn __os_first(lock: int) -> bool { __c_trylock(lock) & 255 != 0 }
     fn __os_spawn(f: int, arg: int, slot: int) -> int {
         out := __alloc(8)
         // The default 512 KB is too little for a loop body that recurses.
@@ -2482,6 +2499,9 @@ os "linux-x64" "linux-arm64" {
         syscall!(__nr_clock(), 1, ts)
         peek64(ts) * 1000 + peek64(ts + 8) / 1000000
     }
+    // The kernel gives the lock to one thread (FUTEX_TRYLOCK_PI, private). Busy is -11, or -35 for the owner itself;
+    // a kernel without such locks lets everyone through.
+    fn __os_first(lock: int) -> bool { syscall!(__nr_futex(), lock, 136, 0, 0, 0, 0) != -11 }
     fn __os_sleep(ms: int) {
         ts := __global(0) + 70656 + 400
         poke64(ts, ms / 1000)
@@ -2740,6 +2760,8 @@ os "windows" {
     extern "kernel32" "GetSystemInfo" fn __w_info(out: int)
     extern "kernel32" "GetTickCount64" fn __os_clock() -> int
     extern "kernel32" "Sleep" fn __os_sleep(ms: int)
+    extern "kernel32" "TryAcquireSRWLockExclusive" fn __w_trylock(lock: int) -> int
+    fn __os_first(lock: int) -> bool { __w_trylock(lock) & 255 != 0 }
     extern "kernel32" "GetConsoleMode" fn __w_mode(h: int, out: int) -> int
     extern "kernel32" "GetCommandLineA" fn __w_command() -> int
 
