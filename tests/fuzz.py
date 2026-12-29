@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential testing: random programs must print the same under the interpreter, every -O level, every native
 target this machine can run, WebAssembly under Node, and a stripped binary translated back and rebuilt."""
-import os, random, shutil, subprocess, sys, tempfile, platform
+import os, platform, random, shutil, subprocess, sys, tempfile, time
 
 NODE = shutil.which("node")
 WASM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasm", "run.mjs")
@@ -643,6 +643,13 @@ def tight_numbers(seed):
 def fuzz_lists(first, count, make=list_loops, target=None):
     """-O0 against Hyper-O: output, message and exit code."""
     from concurrent.futures import ThreadPoolExecutor
+    began, spent = time.time(), {"building": [], "running": []}
+    def timed(what, *args):
+        start = time.time()
+        try:
+            return run(*args)
+        finally:
+            spent[what].append(time.time() - start)
     def one(seed):
         with tempfile.TemporaryDirectory() as d:
             src, said = os.path.join(d, "p.bt"), []
@@ -654,9 +661,9 @@ def fuzz_lists(first, count, make=list_loops, target=None):
                 ways += [(["--hypo", wide], "1")] + ([(["--hypo", wide], "0")] if target == "macos-x64" else [])
             for flags, avx in ways:
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
-                built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 180)
+                built = timed("building", [BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 180)
                 try:
-                    said.append(run([exe], d, 3 if make is pair_loops and not said else 60, avx) if built[0] == 0 else ("build", built[2]))
+                    said.append(timed("running", [exe], d, 3 if make is pair_loops and not said else 60, avx) if built[0] == 0 else ("build", built[2]))
                 except subprocess.TimeoutExpired:
                     if not said:
                         return seed, True, 0  # It never ends, so there is nothing to compare.
@@ -670,6 +677,8 @@ def fuzz_lists(first, count, make=list_loops, target=None):
         results = list(pool.map(one, range(first, first + count)))
     bad = [r[0] for r in results if not r[1]]
     print(f"{count} programs of {make.__name__}, {sum(r[2] != 0 for r in results)} of them stop, {len(bad)} failing" + (f": seeds {bad[:10]}" if bad else ""))
+    each = ", ".join(f"{what} {sum(t) / max(len(t), 1) * 1000:.0f} ms (longest {max(t, default=0):.0f} s)" for what, t in spent.items())
+    print(f"    {target or 'this computer'}, {time.time() - began:.0f} s; each program: {each}", flush=True)
     return len(bad)
 
 def run(cmd, cwd, timeout=60, avx=None):
