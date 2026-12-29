@@ -7,7 +7,7 @@ use std::fmt;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Parts(pub u8);
 
-/// Part 1 first.
+/// Part 1 first. `learn` and `search` were measured and gained too little for 2.2, so no message offers them.
 const NAMES: [&str; 8] = ["deep", "learn", "search", "simd", "threads", "memo", "ahead", "cpu"];
 
 impl Parts {
@@ -35,9 +35,12 @@ impl fmt::Display for Parts {
 }
 
 pub const NEEDS_CHOICE: &str = "--hypo needs a choice: all, or parts by number or name, such as 1 or 1+4: \
-1 deep, 2 learn, 3 search, 4 simd, 5 threads, 6 memo, 7 ahead, 8 cpu";
+1 deep, 4 simd, 5 threads, 6 memo, 7 ahead, 8 cpu";
 
-pub const NOT_INSTALLED: &str = "Hyper-O is an optional feature: run `bt feature add hypo` to install it";
+/// Why this `bt` cannot do it.
+pub fn not_installed() -> &'static str {
+    crate::feature::withheld(crate::feature::HYPO).unwrap_or("Hyper-O is an optional feature: run `bt feature add hypo` to install it")
+}
 
 /// `1`, `simd`, `2+3`, `1&3` or `all`, in any order.
 pub fn parse_any(text: &str) -> Result<Parts, String> {

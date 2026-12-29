@@ -255,7 +255,7 @@ const HELP: &str = "BackTape
   bt lsp                     language server for editors: shows mistakes while you type, formats on request (stdin and stdout)
   -O0 -O1 -O2 -O3            optimisation level for run, build and check (default -O2); none changes any result
       --hypo PARTS           (build only) Hyper-O: a slower build for a faster program; needs bt feature add hypo.
-                             PARTS is 1 (deeper optimiser), 2 (learn from a run), 3 (search), several such as 1+2, or all
+                             PARTS is all, or some of 1 deep, 4 simd, 5 threads, 6 memo, 7 ahead, 8 cpu, such as 1+4 or deep+simd
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
   bt inspect FILE            say what a built file is: kind, target, version, -O level, mirrored or stripped
@@ -708,7 +708,7 @@ fn build(args: &[String]) -> Result<i32, String> {
     }
     if let Some(parts) = parts {
         if !cfg!(feature = "hypo") {
-            return Err(hypo::NOT_INSTALLED.into());
+            return Err(hypo::not_installed().into());
         }
         opt::set_level(3);
         opt::set_hypo(hypo::ready(parts)?);

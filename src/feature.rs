@@ -33,6 +33,15 @@ pub fn built_in(name: &str) -> bool {
     }
 }
 
+/// Why this `bt` cannot be given a feature at all. Nightlies have Hyper-O, for testing.
+pub fn withheld(name: &str) -> Option<&'static str> {
+    withheld_from(VERSION, name)
+}
+
+fn withheld_from(version: &str, name: &str) -> Option<&'static str> {
+    (name == HYPO && version.contains("-beta.")).then_some("Hyper-O is not in the beta; it comes with the stable release")
+}
+
 /// Hyper-O answers to both of its names.
 pub fn canonical(name: &str) -> &str {
     if name == "hypero" { HYPO } else { name }
@@ -100,6 +109,9 @@ pub fn elsewhere(name: &str) -> Vec<String> {
 
 /// Why a feature cannot be used: not installed, or installed for another version.
 fn missing(name: &str) -> String {
+    if let Some(why) = withheld(name) {
+        return why.into();
+    }
     match elsewhere(name).as_slice() {
         [] => format!("the {name} feature is not installed; {}", install_hint(name)),
         old => format!(
@@ -166,6 +178,9 @@ pub fn size(name: &str) -> Option<u64> {
 
 pub fn add(name: &str) -> Result<(), String> {
     check_name(name)?;
+    if let Some(why) = withheld(name) {
+        return Err(why.into());
+    }
     let target = Target::host().ok_or("features are built for macOS, Linux and Windows on x86-64 and arm64")?.name();
     let base = release_base();
     let file = asset(name, target);
@@ -241,6 +256,10 @@ pub fn list() -> Result<String, String> {
             out.push_str(&format!("{name:<13} built in\n"));
             continue;
         }
+        if let Some(why) = withheld(name) {
+            out.push_str(&format!("{name:<13} {why}\n"));
+            continue;
+        }
         match installed(name)? {
             Some(path) => out.push_str(&format!("{name:<13} {VERSION}  {}\n", path.display())),
             None => match elsewhere(name).as_slice() {
@@ -267,4 +286,18 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
         _ => return Err(usage.into()),
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_beta_goes_without_hyper_o() {
+        assert!(withheld_from("2.2.0-beta.1", HYPO).is_some());
+        for version in ["2.2.0", "2.2.0-nightly.20270110.42"] {
+            assert_eq!(withheld_from(version, HYPO), None, "{version}");
+        }
+        assert_eq!(withheld_from("2.2.0-beta.1", "rust"), None);
+    }
 }

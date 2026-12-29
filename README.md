@@ -594,6 +594,7 @@ bt build FILE [options]    compile (-O0 to -O3 sets the optimisation; see below)
     --strip                leave the source out
     --python               a Python module of the 'export fn' functions
     --lib [--mirror]       a C library of them, with its header
+    --hypo PARTS           a slower build for a faster program (see Hyper-O)
 bt check FILE              report mistakes without building
 bt ezwrap FILE.ez [-o FILE.bt]   the plain BackTape for an EZwrap file (see EZwrap)
 bt fmt [--check] FILE|FOLDER...   put files in the standard layout; --check only lists the files that would
@@ -693,6 +694,39 @@ There is no LLVM: these are small passes over BackTape's own instruction set, so
 more compile time and makes the file bigger, and it helps most on loops of arithmetic. It cannot prove
 a sum (`total + i`) stays in range, so those checks stay, and a bounds check against a list's length
 stays. A `-O3` build is a normal build: `inspect` shows the level and `verify` rebuilds it at that level.
+
+## Hyper-O: a slower build for a faster program
+
+For a program you build once and run many times. It is an optional feature, so install it first:
+
+```
+bt feature add hypo
+bt build --hypo all primes.bt
+```
+
+`all` turns on every part. You can also choose, by number or by name: `--hypo 1+4` is the same as `--hypo deep+simd`.
+
+| Part | What it does | Helps |
+|---|---|---|
+| 1 `deep` | copies more functions into their callers, moves checks out of loops, divides with fewer steps | nearly every program |
+| 4 `simd` | works on several numbers with one instruction | loops over lists, calculations with decimals |
+| 5 `threads` | runs the trips of a loop on all processor cores | long loops that only calculate |
+| 6 `memo` | a function that only calculates remembers its answers | recursion that meets the same numbers again |
+| 7 `ahead` | runs a program that asks for nothing while it is built, and stores what it prints | programs that always print the same |
+| 8 `cpu` | uses the wider instructions of newer x64 processors where there are any; includes `simd` | the loops of `simd`, on x64 |
+
+**The program prints the same and stops with the same message on the same line**, whichever parts you choose. The tests
+and the fuzzer compare programs with and without Hyper-O. What changes:
+
+- The build takes longer. With `ahead` that can be 5 to 10 seconds; past its limit the program is built normally.
+- The program can be larger, and `threads` and `memo` use more memory while it runs.
+- `threads` uses all cores, so it finishes sooner but does not use less processor time.
+
+How much it gains depends on the program: some run several times faster, some not at all. `CHANGELOGS.md` has the
+measurements. `--hypo` starts from `-O3`, works with `bt build` only, and goes with every target, but WebAssembly and
+`.btb` files get less out of it. `bt inspect` shows the parts, and `bt verify` rebuilds with them.
+
+Hyper-O is in the stable releases from 2.2 on and in the nightlies, not in the betas.
 
 ## Call it from Python
 
