@@ -654,7 +654,7 @@ def fuzz_lists(first, count, make=list_loops, target=None):
                 ways += [(["--hypo", wide], "1")] + ([(["--hypo", wide], "0")] if target == "macos-x64" else [])
             for flags, avx in ways:
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
-                built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d)
+                built = run([BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 180)
                 try:
                     said.append(run([exe], d, 3 if make is pair_loops and not said else 60, avx) if built[0] == 0 else ("build", built[2]))
                 except subprocess.TimeoutExpired:
@@ -665,7 +665,8 @@ def fuzz_lists(first, count, make=list_loops, target=None):
             if "each i in" in make(seed) and said[0][0] not in (0, "build"):
                 said = [(s[0],) for s in said]
             return seed, all(s == said[0] for s in said) and said[0][0] != "build", said[0][0]
-    with ThreadPoolExecutor(4) as pool:
+    # macOS checks each new program for about 0.3 seconds before its first run, and only waits meanwhile.
+    with ThreadPoolExecutor(12 if platform.system() == "Darwin" else 4) as pool:
         results = list(pool.map(one, range(first, first + count)))
     bad = [r[0] for r in results if not r[1]]
     print(f"{count} programs of {make.__name__}, {sum(r[2] != 0 for r in results)} of them stop, {len(bad)} failing" + (f": seeds {bad[:10]}" if bad else ""))
