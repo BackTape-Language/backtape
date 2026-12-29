@@ -11,8 +11,13 @@ fn inline_limits() -> (usize, usize, usize) {
     if level() >= 3 { (48, 16, 800) } else { (24, 8, 400) }
 }
 
-/// Hyper-O also copies functions of this size, unless they have a loop: there the loop takes the time.
+/// Hyper-O also copies functions of this size: instructions and blocks.
 const DEEP_LIMITS: (usize, usize) = (80, 50);
+
+/// The same for functions with a loop, but only those of the runtime: finding a key in a map just fits, and
+/// copying that takes 12% off a program that counts words. In a program's own functions the loop takes the time,
+/// not the call, and in its new place it may no longer run in batches.
+const LOOP_LIMITS: (usize, usize) = (64, 24);
 
 /// Hyper-O copies a function that calls itself into itself this many times over, so that most of its
 /// calls disappear. Measured on fib: 1 saves 16% of the cycles, 2 saves 37%, 3 saves 40%.
@@ -121,7 +126,11 @@ fn inline(m: &mut Module) {
         .funcs
         .iter()
         .enumerate()
-        .map(|(id, f)| deep() && id != m.main && !small[id] && !looping[id] && size(f) <= DEEP_LIMITS.0 && f.blocks.len() <= DEEP_LIMITS.1)
+        .map(|(id, f)| {
+            let (insts, blocks) = if looping[id] { LOOP_LIMITS } else { DEEP_LIMITS };
+            let suits = !looping[id] || f.name.starts_with("__") && !own[id];
+            deep() && id != m.main && !small[id] && suits && size(f) <= insts && f.blocks.len() <= blocks
+        })
         .collect();
     let originals = m.funcs.clone();
     for id in 0..m.funcs.len() {

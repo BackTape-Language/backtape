@@ -560,6 +560,30 @@ def mixed_calls(seed):
         out.append(f"print! f{f}({', '.join([str(r.randrange(9))] + [str(r.randrange(-99, 99)) if k == 'int' else str(r.randrange(99) / 4) for k in kinds[f][1:]])})")
     return "\n".join(out) + "\n"
 
+def maps(seed):
+    """Maps that grow, lose keys and are searched in loops, with keys that share a place in the table."""
+    r = random.Random(seed)
+    out = []
+    for m in range(r.randrange(1, 4)):
+        text = r.random() < 0.5
+        key = (lambda e: f'"{r.choice(["", "k", "a longer key "])}{{{e}}}"') if text else (lambda e: e)
+        step = r.choice(["1", "7", "1024", "4294967296", "-3"])
+        some = lambda: key(f"(i * {r.choice(['1', '1', '5'])} + {r.randrange(9)}) % {r.choice([3, 40, 700])} * {step}")
+        out.append(f"m{m}: {{{'str' if text else 'int'}: int}} := {{}}\nt{m} := 0")
+        for _ in range(r.randrange(2, 6)):
+            body = [r.choice([
+                f"m{m}[{some()}] = (m{m}[{some()}] ?? {r.randrange(5)}) + i % 7",
+                f"m{m}[{some()}] = i",
+                f"t{m} += m{m}[{some()}] ?? -1",
+                f"if (m{m}[{some()}] ?? 0) > 3 {{ t{m} += 1 }}",
+                f"if i % 3 == 0 {{ remove(m{m}, {some()}) }}",
+            ]) for _ in range(r.randrange(1, 4))]
+            out.append(f"for i in 0..{r.choice([5, 60, 900])} {{\n" + "\n".join(body) + "\n}")
+        out.append(f"s{m} := 0\nfor k in keys(m{m}) {{ s{m} = (s{m} * 31 + (m{m}[k] ?? 0)) % 1000003 }}\nprint! len(m{m}), t{m}, s{m}, keys(m{m})")
+        if r.random() < 0.2:
+            out.append(f"print! m{m}[{key('123456')}]")
+    return "\n".join(out) + "\n"
+
 def tight_numbers(seed):
     """Products next to the largest number, tests of single bits, and halves of numbers that are even only on some ways."""
     r = random.Random(seed)
@@ -634,7 +658,7 @@ def main():
         else:
             print("skipped: programs for Intel Macs, which need Rosetta")
     targets += ["wasm"] if NODE else []
-    failures = fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) if HYPO else 0
+    failures = fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) + fuzz_lists(first, count * 10, maps) if HYPO else 0
     for t in (targets if HYPO else []):
         if t != "wasm":
             failures += fuzz_lists(first, count * 10, tight_numbers, t) + fuzz_lists(first, count * 8, mixed_calls, t) + fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
