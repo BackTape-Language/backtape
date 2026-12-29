@@ -1,8 +1,13 @@
 # Hyper-O: slower builds, faster programs
 
 Status: approved by the owner, 2026-12-27. Parts 4 to 8 were added the same day: the owner approved the list,
-the order and this text. Built so far: the flag, the install, and the first pass
-of part 1.
+the order and this text.
+
+**Changed on 2026-12-29:** 2.2 ships with six parts: 1, 4, 5, 6, 7 and 8. Parts 2 and 3 were measured first, as planned
+below, and the owner dropped them from 2.2. Part 2: what a practice run gains in C comes from copying calls, and a fixed
+rule in part 1 gets the same. Part 3: over 51 programs only 12 small patterns were right for every input, and using them
+changed the times by -2% to +3.4%. Their numbers stay reserved. In place of part 3, part 1 learned which numbers are
+never negative. The beta of 2.2 has no Hyper-O; nightlies and the stable release have it.
 
 ## Intent
 

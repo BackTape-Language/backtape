@@ -29,7 +29,7 @@ pub fn verify(file: &[u8], file_name: &str, given: Option<&str>) -> Verdict {
     opt::set_level(marker.level);
     let parts = hypo::recorded(file);
     if parts != hypo::Parts::NONE && !cfg!(feature = "hypo") {
-        return CannotVerify(format!("built with Hyper-O {parts}. {}", hypo::NOT_INSTALLED));
+        return CannotVerify(format!("built with Hyper-O {parts}. {}", hypo::not_installed()));
     }
     match hypo::ready(parts) {
         Ok(parts) => opt::set_hypo(parts),

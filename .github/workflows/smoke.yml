@@ -126,11 +126,15 @@ jobs:
           printf 'print! 1\n' > one.bt
           bt build one.bt --target windows-arm64 -o one.exe
           bt inspect one.exe | grep -q windows-arm64
-          bt feature add hypo
-          bt build one.bt --hypo all -o fast.exe
-          [ "$(./fast.exe | tr -d '\r')" = 1 ]
-          [[ "$(bt inspect fast.exe)" == *"Hyper-O 1"* ]]
-          bt verify fast.exe
+          if [[ "$BT_VERSION" == *-beta.* ]]; then
+            [[ "$(bt feature add hypo 2>&1)" == *"comes with the stable release"* ]]
+          else
+            bt feature add hypo
+            bt build one.bt --hypo all -o fast.exe
+            [ "$(./fast.exe | tr -d '\r')" = 1 ]
+            [[ "$(bt inspect fast.exe)" == *"Hyper-O 1"* ]]
+            bt verify fast.exe
+          fi
           bt add levenshtein
           printf 'import "levenshtein"\nprint! levenshtein.levenshtein("kitten", "sitting")\n' > k.bt
           [ "$(bt run k.bt | tr -d '\r')" = 3 ]

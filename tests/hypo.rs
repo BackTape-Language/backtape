@@ -30,7 +30,7 @@ fn fails(dir: &Path, args: &[&str]) -> String {
 fn a_missing_choice_or_file_is_explained() {
     let dir = scratch("explained");
     let cases: [(&[&str], &str); 6] = [
-        (&["build", "--hypo"], "--hypo needs a choice: all, or parts by number or name, such as 1 or 1+4: 1 deep, 2 learn, 3 search, 4 simd"),
+        (&["build", "--hypo"], "--hypo needs a choice: all, or parts by number or name, such as 1 or 1+4: 1 deep, 4 simd, 5 threads, 6 memo, 7 ahead, 8 cpu"),
         (&["build", "--hypo", "p.bt"], "--hypo needs a choice"),
         (&["build", "--hypo", "1"], "put quotes around \"1&2\", or write 1+2"),
         (&["build", "--hypo", "1", "-O2", "p.bt"], "--hypo starts from -O3 and cannot be combined with -O2"),

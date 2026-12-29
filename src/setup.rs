@@ -9,14 +9,14 @@ const USAGE: &str = "usage: bt setup toolchain [--default | --only NAME,NAME | -
 
 /// What a script has to say, since it cannot be asked.
 const NOT_A_TERMINAL: &str = "bt setup toolchain asks questions, and nobody is there to answer. Say what you want:
-  bt setup toolchain --default          install rust, cpp, vulkan, hypo and windows-arm64
+  bt setup toolchain --default          install all of them
   bt setup toolchain --only rust,cpp    install the ones you name
   bt setup toolchain --carry-over       install what the bt you had before had
   bt setup toolchain --list             show what is installed and how big each download is";
 
-/// The features this `bt` can still be given: all but one it already has built in.
+/// The features this `bt` can still be given: all but those built in, and Hyper-O in a beta.
 fn offered() -> Vec<&'static str> {
-    NAMES.iter().copied().filter(|n| !feature::built_in(n)).collect()
+    NAMES.iter().copied().filter(|n| !feature::built_in(n) && feature::withheld(n).is_none()).collect()
 }
 
 fn megabytes(name: &str) -> String {
@@ -29,7 +29,9 @@ fn megabytes(name: &str) -> String {
 
 fn list() -> Result<(), String> {
     for name in NAMES {
-        if offered().contains(&name) {
+        if let Some(why) = feature::withheld(name) {
+            println!("{name:<14} {why}");
+        } else if offered().contains(&name) {
             match feature::installed(name)? {
                 Some(_) => println!("{name:<14} installed"),
                 None => println!("{name:<14} not installed, {}", megabytes(name)),
@@ -144,6 +146,9 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
             }
             for n in &names {
                 feature::check_name(n)?;
+                if let Some(why) = feature::withheld(n) {
+                    return Err(why.into());
+                }
             }
             install(&names)
         }

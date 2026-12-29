@@ -21,6 +21,7 @@ The newest section is the notes of the next release.
   feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+4`, or `all`; `hypero` is accepted for `hypo`.
   This version has part 1, `deep`, part 4, `simd`, part 5, `threads`, part 6, `memo`, part 7, `ahead`, and part 8,
   `cpu`. `bt inspect` and `bt verify` know what was built. A `.btb` built this way still runs on a `bt` without the feature.
+  The betas come without Hyper-O; the nightlies have it.
 - **Hyper-O part 1, `deep`,** moves range checks and list lookups out of loops: 17 to 18% fewer cycles for adding up or
   copying a list on an M5.
   It also changes the shape of functions and loops: a call that returns at once builds no frame and checks no stack, a
