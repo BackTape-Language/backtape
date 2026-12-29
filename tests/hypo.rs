@@ -369,6 +369,23 @@ mod with_the_feature {
         }
     }
 
+    /// Copying calls into their callers has a limit: this one would grow to 8 * 8 * 8 copies.
+    #[test]
+    fn a_function_with_many_calls_to_itself_stays_small() {
+        let dir = scratch("many-calls");
+        let calls: Vec<String> = (1..9).map(|i| format!("wide(n - {i}) * {i}")).collect();
+        let source = format!("fn wide(n: int) -> int {{ if n < 1 {{ 1 }} else {{ ({}) % 1000003 }} }}\nprint! wide(12)\n", calls.join(" + "));
+        std::fs::write(dir.join("wide.bt"), source).unwrap();
+        for (flag, out) in [("-O3", "plain"), ("--hypo", "deep")] {
+            let args: Vec<&str> = if flag == "-O3" { vec!["build", "-O3", "wide.bt", "-o", out] } else { vec!["build", "--hypo", "1", "wide.bt", "-o", out] };
+            assert!(bt(&dir, &args).status.success(), "{flag}");
+        }
+        let size = |name: &str| std::fs::metadata(dir.join(name)).unwrap().len();
+        assert!(size("deep") < size("plain") + 100_000, "{} against {}", size("deep"), size("plain"));
+        let run = |name: &str| std::process::Command::new(dir.join(name)).output().unwrap().stdout;
+        assert_eq!(run("deep"), run("plain"));
+    }
+
     /// Answers that are remembered from a call with less stack in use must not hide that the stack runs out.
     #[test]
     fn a_recursion_that_is_too_deep_still_is() {
