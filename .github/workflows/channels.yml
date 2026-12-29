@@ -3,7 +3,8 @@ name: Channels
 # nightly: every push to main or nightly.
 #
 # A commit reaches stable or beta by being pushed to that branch once it has been reviewed. The
-# schedule releases what is there, if it has not been released and the tests pass on that commit.
+# schedule releases what is there, if it has not been released and the tests pass on that commit. A stable
+# release also waits for the owner's approval.
 on:
   schedule:
     - cron: "17 3 1 * *" # stable
@@ -97,13 +98,43 @@ jobs:
         run: dist/circleci-result.sh "$SHA"
         env:
           SHA: ${{ needs.plan.outputs.sha }}
-  release:
+  # Releases Yeeting Department. Everything has passed; a stable release now waits for the owner, who gets a message.
+  ready:
+    name: Releases Yeeting Department
     needs: [plan, test, test_backup_mac, test_circleci]
     # When another Mac runs those tests, `test` leaves macos-latest out, so that Mac must have passed too.
     if: >-
       ${{ !cancelled() && needs.plan.outputs.go == 'true' && (needs.plan.outputs.channel == 'nightly' ||
       (needs.test.result == 'success' && ((inputs.mac_tests || 'github') == 'github' ||
       needs.test_backup_mac.result == 'success' || needs.test_circleci.result == 'success'))) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      ask: ${{ needs.plan.outputs.channel == 'stable' && inputs.dry_run != true }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: needs.plan.outputs.channel == 'stable' && inputs.dry_run != true
+        continue-on-error: true # GitHub sends a message of its own
+        run: python3 dist/bot.py ask "$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+  # The environment `stable-release` lets nothing through until the owner approves it.
+  approve:
+    name: Signature from upstairs
+    needs: ready
+    if: ${{ !cancelled() && needs.ready.result == 'success' && needs.ready.outputs.ask == 'true' }}
+    environment: stable-release
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo "Signed."
+  release:
+    needs: [plan, ready, approve]
+    if: >-
+      ${{ !cancelled() && needs.ready.result == 'success' &&
+      (needs.ready.outputs.ask == 'false' || needs.approve.result == 'success') }}
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
@@ -111,3 +142,18 @@ jobs:
       ref: ${{ needs.plan.outputs.sha }}
       version: ${{ needs.plan.outputs.version }}
       dry_run: ${{ inputs.dry_run == true }}
+  yeet:
+    name: Yeet
+    needs: [plan, ready, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.ready.outputs.ask == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # rebuild the playground
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 dist/bot.py yeet "$VERSION"
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}

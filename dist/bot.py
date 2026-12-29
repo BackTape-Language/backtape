@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 """BackTape Bot. One employee, several departments, no lunch break.
 
-    bot.py watch RUN_ID     restart a workflow run if GitHub merely had no machine; ping if it really failed
+    bot.py watch RUN_ID     restart a workflow run if GitHub merely had no machine; ping if it really failed.
+                            Out of restarts, it has CircleCI run the Mac tests
+    bot.py mac PR COMMIT RESULT  say on a pull request what CircleCI thought of it
     bot.py tidy             report merged branches and old nightlies; delete them too if BOT_DELETE=true
     bot.py ping RUN_ID      Restless Ping Spamming: say which jobs of a run failed, and why
     bot.py remind           Restless Ping Spamming: what a release three days away still lacks
+    bot.py ask RUN_ID       Releases Yeeting: a stable release is ready and waits for the owner's yes
+    bot.py yeet VERSION     Releases Yeeting: what is left to do once a stable release is out
     bot.py shops            Product Testing By Seniors: does every shop sell the newest release, and does it install?
-    bot.py fast STABLE NEW  "Is it fast?": compare two bt programs
+    bot.py fast STABLE NEW  "Is it fast?": compare two bt programs, and the bt-feature-hypo beside each
     bot.py reply RUN_ID TASK ISSUE  answer a command the owner commented (heard by dist/bot-worker)
     bot.py test             check the rules below, offline
 
-It never merges, releases, or retries a test that ran and failed. It needs `gh` and GH_TOKEN; .github/workflows/bot.yml runs it.
+It never merges, never releases a stable version without the owner's yes, and never retries a test that ran and failed.
+It needs `gh` and GH_TOKEN; .github/workflows/bot.yml and channels.yml run it.
 A department with bad news prints `::error::` lines and fails; Restless Ping Spamming passes them on.
 """
-import datetime, json, os, re, subprocess, sys, tempfile, time, urllib.request
+import base64, datetime, json, os, re, subprocess, sys, tempfile, time, urllib.request
 from urllib.parse import quote
 
 REPO = os.environ.get("GITHUB_REPOSITORY", "BackTape-Language/backtape")
@@ -26,6 +31,9 @@ NIGHTLY = re.compile(r"v\d+\.\d+\.\d+-nightly\.\d{8}\.\d+")
 NO_MACHINE = "was not acquired by Runner"
 SLOWER = 1.25  # how much slower counts, if it is also 2 ms or more
 QUIET_DAYS = 7  # the same complaint is not repeated for this long
+CIRCLECI = "https://circleci.com/api/v2/project/circleci/UKZEMjA8B4je2oqGjyfq2o/RwgkKxgYETu45oEUpwNXSf/pipeline/run"
+CIRCLECI_TESTS = "5bfdf10b-2350-4e2f-b837-4b7ba7538ac8"  # its name for .circleci/config.yml
+HYPO = "1+4+8"  # the parts whose programs still do the work when they run, so that there is something to time
 
 
 def verdict(attempt, jobs):
@@ -65,6 +73,17 @@ def release_due(today):
     return {1: "stable", 15: "beta"}.get((today + datetime.timedelta(days=3)).day)
 
 
+def changelog_gap(channel, text, last):
+    """What is wrong with the newest section of the changelog for a release after `last`, if anything."""
+    major, minor, patch = map(int, last.removeprefix("v").split("."))
+    head = re.search(r"^## (.*)", text, re.M)
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)\b", head[1]) if head else None
+    if not found or tuple(map(int, found.groups())) not in ((major, minor + 1, 0), (major, minor, patch + 1)):
+        return f"the newest section of `CHANGELOGS.md` is not about {major}.{minor + 1}.0"
+    if channel == "stable" and "not released" in head[1]:
+        return "`CHANGELOGS.md` still says \"not released yet\""
+
+
 def api(path, *args):
     out = subprocess.run(["gh", "api", path, *args], check=True, capture_output=True, text=True).stdout
     return json.loads(out) if out.strip() else None
@@ -82,11 +101,11 @@ def report_issue():
     return api(f"repos/{REPO}/issues", "-f", f"title={TITLE}", "-f", "body=Starting.")["number"]
 
 
-def ping(text):
+def ping(text, always=False):
     issue = report_issue()
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=QUIET_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     text = f"@{OWNER} {text}"
-    if is_repeat(text, [c["body"] for c in pages(f"repos/{REPO}/issues/{issue}/comments?since={since}&per_page=100")]):
+    if not always and is_repeat(text, [c["body"] for c in pages(f"repos/{REPO}/issues/{issue}/comments?since={since}&per_page=100")]):
         return print("already said this week:", text)
     api(f"repos/{REPO}/issues/{issue}/comments", "-f", f"body={text}")
 
@@ -121,12 +140,12 @@ def alarm(run_id):
 
 HELP = """I take orders from one person, in a comment with nothing else in it:
 
-- `/fuzz` runs 800 random programs. On a pull request it uses that pull request's code.
+- `/fuzz` runs 800 random programs, and more with Hyper-O. On a pull request it uses that pull request's code.
 - `/fast` compares speed with the last stable release. Same rule.
 - `/shops` checks that every shop sells the newest release.
 - `/help` is this. You found it."""
 GOOD = {
-    "fuzz": "All 800 random programs behaved. Pest Control has gone home early.",
+    "fuzz": "All 800 random programs behaved, and so did the ones for Hyper-O. Pest Control has gone home early.",
     "fast": "Is it fast? Yes.",
     "shops": "Every shop has the newest release. The Seniors asked for a chair.",
 }
@@ -146,6 +165,50 @@ def answer(task, run, jobs):
 def reply(run_id, task, issue):
     text = answer(task, api(f"repos/{REPO}/actions/runs/{run_id}"), jobs_of(run_id))
     api(f"repos/{REPO}/issues/{issue}/comments", "-f", f"body={text}")
+
+
+def circleci(sha):
+    """Starts the Mac tests of this commit on CircleCI. Gives whether it agreed."""
+    body = {"definition_id": CIRCLECI_TESTS, "config": {"branch": "main"}, "checkout": {"branch": "main"}, "parameters": {"commit": sha}}
+    headers = {"Circle-Token": os.environ.get("CIRCLECI_TOKEN", ""), "Content-Type": "application/json", "User-Agent": "backtape-bot"}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(CIRCLECI, json.dumps(body).encode(), headers), timeout=60) as r:
+            print("CircleCI said", r.status)
+            return r.status == 201
+    except OSError as e:
+        print("CircleCI said no:", e)
+        return False
+
+
+def mac(pr, sha, result):
+    if result == "success":
+        text = f"GitHub had no Mac, so CircleCI ran the Mac tests on {sha}. They **passed**. `test (macos-latest)` stays red: it is a matter of principle."
+    else:
+        text = f"@{OWNER} GitHub had no Mac, so I asked CircleCI to run the Mac tests on {sha}. They did not pass, or did not finish."
+    api(f"repos/{REPO}/issues/{pr}/comments", "-f", f"body={text}")
+
+
+def elsewhere(run, ours):
+    """Has the Mac tests of a run that never got a Mac done by CircleCI. Gives whether that is under way."""
+    if ours and run["event"] == "pull_request" and run["pull_requests"]:
+        if not circleci(run["head_sha"]):
+            return False
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"commit={run['head_sha']}\npr={run['pull_requests'][0]['number']}\n")
+        return True
+    channel = scheduled_channel(run)
+    if not channel:
+        return False
+    if not circleci(api(f"repos/{REPO}/branches/{channel}")["commit"]["sha"]):
+        return False
+    api(f"repos/{REPO}/actions/workflows/channels.yml/dispatches", "-f", "ref=main", "-f", f"inputs[channel]={channel}", "-f", "inputs[mac_tests]=circleci")
+    return True
+
+
+def scheduled_channel(run):
+    """The channel that a scheduled run of Channels releases. The crons are in channels.yml."""
+    if run["name"] == "Channels" and run["event"] == "schedule":
+        return {"01": "stable", "15": "beta"}.get(run["created_at"][8:10])
 
 
 def watch(run_id):
@@ -170,6 +233,8 @@ def watch(run_id):
     if do == "restart":
         api(f"repos/{REPO}/actions/runs/{run_id}/rerun-failed-jobs", "-X", "POST")
         return
+    if elsewhere(run, source == REPO):
+        return print("CircleCI is on it")
     text = f"GitHub had no machine for [{run['name']}]({run['html_url']}) {run['run_attempt']} times, so I stopped trying."
     if source == REPO and run["event"] == "pull_request" and re.fullmatch(r"[\w./-]+", run["head_branch"]):
         text += f" To test it on another Mac: `mac-backup {run['head_branch']}`"
@@ -204,9 +269,32 @@ def remind(today=None):
             missing.append("not every test has passed on its newest commit" + "".join(f", `{t}`" for t in sorted(tests - good)))
         if channel == "beta" and not exists(f"repos/{REPO}/contents/NEWLOG.md?ref={sha}"):
             missing.append("`NEWLOG.md` is missing, and a beta is not released without one")
+        changes = exists(f"repos/{REPO}/contents/CHANGELOGS.md?ref={sha}")
+        gap = changelog_gap(channel, base64.b64decode(changes["content"]).decode() if changes else "", last)
+        missing += [gap] if gap else []
     day = today + datetime.timedelta(days=3)
     lines = [f"The {channel} release is due on {day:%d %B}.", ""] + ([f"- {m}" for m in missing] or ["Nothing is missing. I checked twice, which is once more than planned."])
+    waiting = [f"#{p['number']}" for p in pages(f"repos/{REPO}/pulls?state=open&per_page=100") if not p["draft"]]
+    lines += ["", f"Pull requests still open: {', '.join(waiting)}."] if waiting else []
     ping("\n".join(lines))
+
+
+def ask(run_id):
+    ping(f"A stable release is built from sources, tested, and waiting by the door. It leaves when you approve it: https://github.com/{REPO}/actions/runs/{run_id}", always=True)
+
+
+def yeet(version):
+    api(f"repos/{REPO}/actions/workflows/pages.yml/dispatches", "-f", "ref=main")  # a release made by a workflow does not start it
+    ping("\n".join([
+        f"{version} has been yeeted. The playground is being rebuilt, and Homebrew and Scoop restock themselves within three hours.",
+        "",
+        "Left for human hands:",
+        "",
+        "- [ ] crates.io",
+        "- [ ] PyPI",
+        "",
+        "Once every shop has it, the Seniors will try to install it.",
+    ]), always=True)
 
 
 def fetch(url):
@@ -254,6 +342,7 @@ def many_functions():
 def fast(stable, new):
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "benches", "compare")
     bts = {"stable": os.path.abspath(stable), "new": os.path.abspath(new)}
+    hypos = {who: h for who, bt in bts.items() if os.path.exists(h := os.path.join(os.path.dirname(bt), "bt-feature-hypo"))}
 
     def seconds(cmd):
         t = time.perf_counter()
@@ -267,9 +356,17 @@ def fast(stable, new):
             for name in names:
                 for who, bt in bts.items():
                     exe = os.path.join(work, f"{name}-{who}")
-                    for what, cmd in [("compile", [bt, "build", f"{name}.bt", "-o", exe]), ("run", [exe])]:
+                    jobs = [("compile", [bt, "build", f"{name}.bt", "-o", exe]), ("run", [exe])]
+                    if who in hypos and name != "many":
+                        if not os.path.exists(exe + "-hypo"):
+                            subprocess.run([hypos[who], "build", "--hypo", HYPO, f"{name}.bt", "-o", exe + "-hypo"], check=True, cwd=work, stdout=subprocess.DEVNULL)
+                        jobs.append(("hypo", [exe + "-hypo"]))
+                    for what, cmd in jobs:
                         key = f"{what} {name}"
                         best[who][key] = min(best[who].get(key, 1e9), seconds(cmd))
+        # Without a Hyper-O in the last stable, the new one must at least not be slower than doing nothing.
+        for key in [k for k in best["new"] if k.startswith("hypo ")]:
+            best["stable"].setdefault(key, best["new"][key.replace("hypo", "run", 1)])
         return best["stable"], best["new"]
 
     with tempfile.TemporaryDirectory() as work:
@@ -308,7 +405,8 @@ def tidy():
     lines = [
         "BackTape Bot's departments:",
         "",
-        "- **Pest Control Department** releases 4,000 random programs every night and is disappointed when they all behave.",
+        "- **Pest Control Department** releases 4,000 random programs every night, and thousands more with Hyper-O, and is disappointed when they all behave.",
+        "- **Releases Yeeting Department** releases beta on the 15th and stable on the 1st. Stable needs a signature from upstairs. crates.io and PyPI are carried over by hand.",
         "- **Restless Ping Spamming** reports failures and upcoming releases. It repeats itself at most once a week, following feedback.",
         "- **Product Testing By Seniors** installs each release the way the README says. They read the whole README first.",
         "- **\"Is it fast?\"** asks one question a night and does not accept \"it depends\".",
@@ -318,7 +416,7 @@ def tidy():
     ]
     for what, names in [("merged branches", branches), (f"nightlies older than the newest {KEEP_NIGHTLIES}", nightlies)]:
         lines += [f"**{len(names)} {what}**", "", *[f"- `{n}`" for n in names], ""]
-    lines.append("I never touch `main`, `stable`, `beta`, `nightly`, unmerged branches, or stable and beta releases. Bad news arrives as a comment.")
+    lines.append("I never touch `main`, `stable`, `beta`, `nightly`, unmerged branches, or published stable and beta releases. Bad news arrives as a comment.")
     body = "\n".join(lines)
     print(body)
     api(f"repos/{REPO}/issues/{report_issue()}", "-X", "PATCH", "-f", f"body={body}")
@@ -349,6 +447,15 @@ def test():
     assert is_repeat("seed 12 differs", ["seed 9034 differs\n"]) and not is_repeat("a differs", ["b differs"])
     day = datetime.date
     assert [release_due(d) for d in (day(2026, 12, 29), day(2027, 2, 26), day(2027, 1, 12), day(2027, 1, 13))] == ["stable", "stable", "beta", None]
+    log = "# Changelogs\n\ntext\n\n## 2.2.0{}\n\n## 2.1.0 (2026-12-27)\n"
+    assert changelog_gap("stable", log.format(" (2027-02-01)"), "v2.1.0") is None
+    assert "not released" in changelog_gap("stable", log.format(" (not released yet)"), "v2.1.0")
+    assert changelog_gap("beta", log.format(" (not released yet)"), "v2.1.0") is None
+    assert "not about 2.3.0" in changelog_gap("stable", log.format(""), "v2.2.0") and changelog_gap("beta", "", "v2.1.0")
+    assert changelog_gap("stable", "## 2.1.1 (2027-01-05)", "v2.1.0") is None
+    due = {"name": "Channels", "event": "schedule", "created_at": "2027-02-01T03:20:00Z"}
+    assert scheduled_channel(due) == "stable" and scheduled_channel({**due, "created_at": "2027-01-15T05:17:00Z"}) == "beta"
+    assert not scheduled_channel({**due, "event": "push"}) and not scheduled_channel({**due, "name": "CI"})
     said = complaint({"name": "CI", "html_url": "u", "event": "push"}, [("x", "failure", 3, ["Process completed with exit code 1.", "bad ``` @someone"]), ("y", "success", 3, [])])
     assert "@someone" in said and said.count("```") == 2 and "y" not in said.split("failed:")[1].replace("someone", ""), said
     run = {"name": "BackTape Bot", "html_url": "u", "event": "workflow_dispatch"}
@@ -367,6 +474,9 @@ if __name__ == "__main__":
         case ["ping", run_id] if run_id.isdigit(): alarm(run_id)
         case ["reply", run_id, task, issue] if run_id.isdigit() and issue.isdigit() and task in [*GOOD, "help"]: reply(run_id, task, issue)
         case ["remind"]: remind()
+        case ["mac", pr, sha, result] if pr.isdigit() and re.fullmatch(r"[0-9a-f]{40}", sha): mac(pr, sha, result)
+        case ["ask", run_id] if run_id.isdigit(): ask(run_id)
+        case ["yeet", version] if re.fullmatch(r"\d+\.\d+\.\d+", version): yeet(version)
         case ["shops"]: shops()
         case ["fast", stable, new]: fast(stable, new)
         case ["tidy"]: tidy()

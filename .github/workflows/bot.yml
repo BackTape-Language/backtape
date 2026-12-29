@@ -42,11 +42,27 @@ jobs:
       checks: read # GitHub's notes on what went wrong
       contents: read
       issues: write
+      pull-requests: write # say what CircleCI thought
     steps:
       - uses: actions/checkout@v4
-      - run: python3 dist/bot.py watch "$RUN"
+      - id: watch
+        run: python3 dist/bot.py watch "$RUN"
         env:
           RUN: ${{ github.event.workflow_run.id }}
+          GH_TOKEN: ${{ github.token }}
+          CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }} # of an account whose name may be public
+      - id: circleci
+        if: steps.watch.outputs.commit
+        continue-on-error: true
+        run: dist/circleci-result.sh "$SHA"
+        env:
+          SHA: ${{ steps.watch.outputs.commit }}
+      - if: steps.watch.outputs.commit
+        run: python3 dist/bot.py mac "$PR" "$SHA" "$RESULT"
+        env:
+          PR: ${{ steps.watch.outputs.pr }}
+          SHA: ${{ steps.watch.outputs.commit }}
+          RESULT: ${{ steps.circleci.outcome }}
           GH_TOKEN: ${{ github.token }}
   tidy:
     if: github.event_name == 'schedule' || inputs.task == 'all'
@@ -63,9 +79,10 @@ jobs:
           BOT_DELETE: ${{ vars.BOT_DELETE }}
           GH_TOKEN: ${{ github.token }}
   # Random programs must do the same interpreted and compiled. New ones every night; the seeds follow the date.
+  # With `hypo`, `each` programs of the usual kind and about 70 times as many made to upset Hyper-O.
   # A clean night is reported as nothing found, which is not the same as nothing there.
   pests:
-    name: Pest Control Department (${{ matrix.os }})
+    name: Pest Control Department (${{ matrix.os }}${{ matrix.hypo && ', Hyper-O' || '' }})
     if: github.event_name == 'schedule' || inputs.task == 'all' || inputs.task == 'fuzz'
     strategy:
       fail-fast: false
@@ -73,6 +90,10 @@ jobs:
         include:
           - { os: ubuntu-latest, shift: 0 }
           - { os: ubuntu-24.04-arm, shift: 2000 }
+          - { os: ubuntu-latest, shift: 4000, hypo: true }
+          - { os: ubuntu-24.04-arm, shift: 5000, hypo: true }
+          - { os: windows-latest, shift: 6000, hypo: true }
+          - { os: macos-15-intel, shift: 7000, hypo: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -85,25 +106,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26 # runs the WebAssembly builds
-      - run: cargo build --release
+      - run: cargo build --release ${{ matrix.hypo && '--features hypo' || '' }}
       - name: Inspect the premises
         shell: bash
         env:
           SHIFT: ${{ matrix.shift }}
-          EACH: ${{ inputs.task == 'fuzz' && 100 || 500 }} # times 4; a person is waiting
+          EACH: ${{ matrix.hypo && (inputs.task == 'fuzz' && 2 || 10) || (inputs.task == 'fuzz' && 100 || 500) }} # times 4; a person is waiting
+          BT_HYPO: ${{ matrix.hypo && '1' || '' }}
         run: |
           day=$(( $(date -u +%s) / 86400 ))
           first=$((day * 10000 + SHIFT))
-          echo "seeds $first to $((first + 4 * EACH - 1)); to see one again: python3 tests/fuzz.py SEED 1"
+          echo "seeds $first to $((first + 4 * EACH - 1)); to see one again: ${BT_HYPO:+BT_HYPO=1 }python3 tests/fuzz.py SEED 1"
+          python=$(command -v python3 || command -v python)
           pids=()
           for i in 0 1 2 3; do
-            python3 tests/fuzz.py $((first + i * EACH)) "$EACH" > "pests-$i.txt" 2>&1 & pids+=($!)
+            "$python" tests/fuzz.py $((first + i * EACH)) "$EACH" > "pests-$i.txt" 2>&1 & pids+=($!)
           done
           bad=0
           for p in "${pids[@]}"; do wait "$p" || bad=1; done
           cat pests-*.txt
           if [ $bad = 1 ]; then
-            { grep -h '^seed' pests-*.txt || tail -qn 1 pests-*.txt; } | head -5 | cut -c1-500 | sed 's/^/::error::/'
+            { grep -hE '^seed|[1-9][0-9]* failing' pests-*.txt || tail -qn 1 pests-*.txt; } | head -5 | cut -c1-500 | sed 's/^/::error::/'
           fi
           exit $bad
   # Checks that every shop sells the newest release, then has it installed on every kind of machine by someone who
@@ -138,7 +161,10 @@ jobs:
           path: theirs
           persist-credentials: false
       - if: inputs.pr
-        run: cargo build --release
+        run: |
+          cargo build --release
+          cargo build --release --features hypo --target-dir target/hypo
+          cp target/hypo/release/bt target/release/bt-feature-hypo
         working-directory: theirs
       - name: Ask
         run: |
@@ -147,6 +173,10 @@ jobs:
           for v in "$stable" "$nightly"; do
             mkdir -p "bts/$v"
             gh release download "$v" --pattern bt-linux-x64.tar.gz --output - | tar -xz -C "bts/$v"
+            # 2.1 has no Hyper-O.
+            if gh release download "$v" --pattern bt-feature-hypo-linux-x64.tar.gz --output hypo.tar.gz --clobber; then
+              tar -xzf hypo.tar.gz -C "bts/$v"
+            fi
           done
           new="bts/$nightly/bt"
           if [ -n "$PR" ]; then new=theirs/target/release/bt; fi
