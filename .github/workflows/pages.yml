@@ -23,7 +23,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup target add wasm32-wasip1 && web/build.sh
       # Stable is built from its own tag, with that tag's own build script, outside this checkout.
       - name: Build the latest stable release too
@@ -42,8 +42,8 @@ jobs:
           printf '{"stable":{"label":"%s","ezwrap":%s},"nightly":{"label":"%s","ezwrap":true}}\n' "$tag" "$ezwrap" "$(git rev-parse --short HEAD)" > target/site/versions.json
           cat target/site/versions.json
       - run: node tests/web.mjs
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: target/site
-      - uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v5
         id: deployment
