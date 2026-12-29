@@ -71,6 +71,9 @@ Anything else with Rust (Raspberry Pi and friends):
 cargo install backtape --locked
 ```
 
+A new stable release reaches GitHub first, and with it the two install scripts. Homebrew and Scoop follow within
+a few hours. crates.io and PyPI (`cargo install` and `pip install`) are published by hand, so they can be slightly later.
+
 ### Building for Windows on ARM64
 
 `bt` on an ARM64 Windows machine builds for it out of the box. Everywhere else, add the target first:
