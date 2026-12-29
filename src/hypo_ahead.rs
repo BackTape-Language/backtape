@@ -1,4 +1,4 @@
-//! Hyper-O, part 7: a program that asks for nothing from outside is run while it is built.
+//! Hyper-O, part 5: a program that asks for nothing from outside is run while it is built.
 //!
 //! The interpreter runs it. If it ends without asking for input, arguments, files, the clock or anything
 //! else that is only known later, the program that is built just writes the same bytes and stops with the

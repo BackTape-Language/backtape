@@ -6,7 +6,8 @@ the order and this text.
 **Changed on 2026-12-29:** 2.2 ships with six parts: 1, 4, 5, 6, 7 and 8. Parts 2 and 3 were measured first, as planned
 below, and the owner dropped them from 2.2. Part 2: what a practice run gains in C comes from copying calls, and a fixed
 rule in part 1 gets the same. Part 3: over 51 programs only 12 small patterns were right for every input, and using them
-changed the times by -2% to +3.4%. Their numbers stay reserved. In place of part 3, part 1 learned which numbers are
+changed the times by -2% to +3.4%. The six are numbered 1 to 6 since then: 1 `deep`, 2 `simd`, 3 `threads`, 4 `memo`, 5 `ahead`, 6 `cpu`; the text below
+still has the old numbers. In place of part 3, part 1 learned which numbers are
 never negative. The beta of 2.2 has no Hyper-O; nightlies and the stable release have it.
 
 ## Intent

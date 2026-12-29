@@ -18,8 +18,8 @@ The newest section is the notes of the next release.
   `null`, `True`, `'text'`, `xs.length`, `if x:`. A mistyped variable or command gets "did you mean".
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Hyper-O: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs, as an optional
-  feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+4`, or `all`; `hypero` is accepted for `hypo`.
-  This version has part 1, `deep`, part 4, `simd`, part 5, `threads`, part 6, `memo`, part 7, `ahead`, and part 8,
+  feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+2`, or `all`; `hypero` is accepted for `hypo`.
+  This version has part 1, `deep`, part 2, `simd`, part 3, `threads`, part 4, `memo`, part 5, `ahead`, and part 6,
   `cpu`. `bt inspect` and `bt verify` know what was built. A `.btb` built this way still runs on a `bt` without the feature.
   The betas come without Hyper-O; the nightlies have it.
 - **Hyper-O part 1, `deep`,** moves range checks and list lookups out of loops: 17 to 18% fewer cycles for adding up or
@@ -44,7 +44,7 @@ The newest section is the notes of the next release.
   A number that is never negative needs fewer steps for `/` and `%` by a constant. `bt` works out which numbers those
   are, also from overflow checks that passed. That takes 43% (M5) and 45% (Xeon) off a loop that makes random numbers,
   and 33% and 44% off one that adds up digits.
-- **Hyper-O part 4, `simd`.** Loops that calculate each element of a list by itself, such as
+- **Hyper-O part 2, `simd`.** Loops that calculate each element of a list by itself, such as
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
   that overflows still stops the program at the same trip. WebAssembly and `.btb` files keep their normal loops.
@@ -61,22 +61,22 @@ The newest section is the notes of the next release.
   When all guesses are wrong, the program soon stops guessing; very short loops then lose up to 9%, or 14% on an
   Intel Core i7-8700B. Not yet: inner loops
   that read lists, multiply whole numbers, or have an `if` that does more than leave the loop.
-- **Hyper-O part 5, `threads`.** A `for` loop whose trips do not need each other runs on all cores. It may calculate, read
+- **Hyper-O part 3, `threads`.** A `for` loop whose trips do not need each other runs on all cores. It may calculate, read
   lists, add up whole numbers, and keep the largest or smallest value so far and what belongs to it. On an Apple M5,
   `collatz` takes 30 ms instead of 160 and `mandel` 20 instead of 120, with 7 to 11% more processor time in all. Short loops stay
   on one core: the program does the first trips and counts. A loop that stops the program does so on the same trip,
   with the same message. Not yet: loops that write to lists, add up decimals or call functions that are not inlined.
-- **Hyper-O part 8, `cpu`.** On x64, the loops of `simd` work on four numbers at a time if the processor has AVX2. The
+- **Hyper-O part 6, `cpu`.** On x64, the loops of `simd` work on four numbers at a time if the processor has AVX2. The
   program asks it once and carries both forms, so it still runs on every x64 processor. `cpu` includes `simd`. `mandel`
   takes 34 ms on an AMD EPYC 7763 (`simd` 72, `-O3` 229) and 41 ms on an Intel Core i7-8700B (82 and 198). Loops over
   lists of 1000 take 5 to 24 ms where `simd` takes 8 to 99; a list too big for the processor's cache gains little.
   Programs grow by a few KB. On arm64 nothing changes.
-- **Hyper-O part 7, `ahead`.** A program that never asks for input, arguments, files, the clock or random numbers is run
+- **Hyper-O part 5, `ahead`.** A program that never asks for input, arguments, files, the clock or random numbers is run
   while it is built, and becomes its output and its exit code, also when it stops with an error. The limits are 3
   billion steps (5 to 10 seconds on an Apple M5), 1 MB of output and 256 MB of memory; past one of them, `bt` says so
   and builds the program normally. `bt inspect` tells such a program apart. Programs only: not libraries, Python
   modules, `.btb` files or WebAssembly.
-- **Hyper-O part 6, `memo`.** In a program, a function that only calculates with numbers and calls itself at least twice
+- **Hyper-O part 4, `memo`.** In a program, a function that only calculates with numbers and calls itself at least twice
   remembers its answers in a table of a fixed size. `fib(35)` takes 5 million cycles instead of 99 (Apple M5). A
   function that seldom meets the same numbers again goes on without the table, at no cost that could be measured. A
   program that runs out of stack still does. Up to 8 functions get a table, of 1 MB at most.

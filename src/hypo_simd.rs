@@ -1,4 +1,4 @@
-//! Hyper-O, part 4: innermost loops that calculate the elements of lists, or a total of them, for several
+//! Hyper-O, part 2: innermost loops that calculate the elements of lists, or a total of them, for several
 //! trips at a time.
 //!
 //! In front of such a loop goes one `Inst::Lanes`: it does as many whole batches of trips as it can and says

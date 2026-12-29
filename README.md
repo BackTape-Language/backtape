@@ -704,16 +704,16 @@ bt feature add hypo
 bt build --hypo all primes.bt
 ```
 
-`all` turns on every part. You can also choose, by number or by name: `--hypo 1+4` is the same as `--hypo deep+simd`.
+`all` turns on every part. You can also choose, by number or by name: `--hypo 1+2` is the same as `--hypo deep+simd`.
 
 | Part | What it does | Helps |
 |---|---|---|
 | 1 `deep` | copies more functions into their callers, moves checks out of loops, divides with fewer steps | nearly every program |
-| 4 `simd` | works on several numbers with one instruction | loops over lists, calculations with decimals |
-| 5 `threads` | runs the trips of a loop on all processor cores | long loops that only calculate |
-| 6 `memo` | a function that only calculates remembers its answers | recursion that meets the same numbers again |
-| 7 `ahead` | runs a program that asks for nothing while it is built, and stores what it prints | programs that always print the same |
-| 8 `cpu` | uses the wider instructions of newer x64 processors where there are any; includes `simd` | the loops of `simd`, on x64 |
+| 2 `simd` | works on several numbers with one instruction | loops over lists, calculations with decimals |
+| 3 `threads` | runs the trips of a loop on all processor cores | long loops that only calculate |
+| 4 `memo` | a function that only calculates remembers its answers | recursion that meets the same numbers again |
+| 5 `ahead` | runs a program that asks for nothing while it is built, and stores what it prints | programs that always print the same |
+| 6 `cpu` | uses the wider instructions of newer x64 processors where there are any; includes `simd` | the loops of `simd`, on x64 |
 
 **The program prints the same and stops with the same message on the same line**, whichever parts you choose. The tests
 and the fuzzer compare programs with and without Hyper-O. What changes:

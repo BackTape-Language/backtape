@@ -7,8 +7,8 @@ use std::fmt;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Parts(pub u8);
 
-/// Part 1 first. `learn` and `search` were measured and gained too little for 2.2, so no message offers them.
-const NAMES: [&str; 8] = ["deep", "learn", "search", "simd", "threads", "memo", "ahead", "cpu"];
+/// Part 1 first.
+const NAMES: [&str; 6] = ["deep", "simd", "threads", "memo", "ahead", "cpu"];
 
 impl Parts {
     pub const NONE: Parts = Parts(0);
@@ -17,14 +17,14 @@ impl Parts {
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
     pub const DEEP: u8 = 1;
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
-    pub const SIMD: u8 = 1 << 3;
+    pub const SIMD: u8 = 1 << 1;
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
-    pub const THREADS: u8 = 1 << 4;
+    pub const THREADS: u8 = 1 << 2;
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
-    pub const MEMO: u8 = 1 << 5;
+    pub const MEMO: u8 = 1 << 3;
     #[cfg_attr(not(feature = "hypo"), allow(dead_code))]
-    pub const AHEAD: u8 = 1 << 6;
-    pub const CPU: u8 = 1 << 7;
+    pub const AHEAD: u8 = 1 << 4;
+    pub const CPU: u8 = 1 << 5;
 }
 
 impl fmt::Display for Parts {
@@ -34,8 +34,8 @@ impl fmt::Display for Parts {
     }
 }
 
-pub const NEEDS_CHOICE: &str = "--hypo needs a choice: all, or parts by number or name, such as 1 or 1+4: \
-1 deep, 4 simd, 5 threads, 6 memo, 7 ahead, 8 cpu";
+pub const NEEDS_CHOICE: &str = "--hypo needs a choice: all, or parts by number or name, such as 1 or 1+2: \
+1 deep, 2 simd, 3 threads, 4 memo, 5 ahead, 6 cpu";
 
 /// Why this `bt` cannot do it.
 pub fn not_installed() -> &'static str {
@@ -50,13 +50,13 @@ pub fn parse_any(text: &str) -> Result<Parts, String> {
     let mut bits = 0;
     for part in text.split(['+', '&']) {
         let part = part.trim();
-        let at = (0..8).find(|n| part == NAMES[*n] || part == (n + 1).to_string()).ok_or(NEEDS_CHOICE)?;
+        let at = (0..NAMES.len()).find(|n| part == NAMES[*n] || part == (n + 1).to_string()).ok_or(NEEDS_CHOICE)?;
         bits |= 1 << at;
     }
     Ok(Parts(bits))
 }
 
-/// Refuses parts that this version does not have.
+/// Refuses parts that this version does not have, which a built file can name.
 pub fn ready(parts: Parts) -> Result<Parts, String> {
     let missing = Parts(parts.0 & !Parts::READY.0);
     if missing == Parts::NONE {
@@ -104,10 +104,10 @@ mod tests {
 
     #[test]
     fn parts_are_read_in_any_order() {
-        for (text, bits) in [("1", 1), ("2", 2), ("3", 4), ("1+2", 3), ("2+1", 3), ("1&3", 5), ("1 & 3", 5), ("3+2+1", 7), ("1+1", 1), ("simd", 8), ("deep+4", 9), ("cpu+threads", 144)] {
+        for (text, bits) in [("1", 1), ("2", 2), ("3", 4), ("1+2", 3), ("2+1", 3), ("1&3", 5), ("1 & 3", 5), ("3+2+1", 7), ("1+1", 1), ("simd", 2), ("deep+4", 9), ("cpu+threads", 36)] {
             assert_eq!(parse_any(text).unwrap().0, bits, "{text}");
         }
-        for text in ["", "0", "9", "12", "1+", "+", "ALL?", "a.bt"] {
+        for text in ["", "0", "7", "12", "learn", "1+", "+", "ALL?", "a.bt"] {
             assert!(parse_any(text).is_err(), "{text}");
         }
     }
@@ -115,8 +115,8 @@ mod tests {
     #[test]
     fn all_means_what_this_version_has() {
         assert_eq!(parse_any("all").and_then(ready).unwrap(), Parts::READY);
-        assert_eq!(ready(Parts(2)).unwrap_err(), "this version of Hyper-O does not have part 2 yet; it has 1+4+5+6+7+8");
-        assert_eq!(ready(Parts(7)).unwrap_err(), "this version of Hyper-O does not have parts 2+3 yet; it has 1+4+5+6+7+8");
+        assert_eq!(ready(Parts(64)).unwrap_err(), "this version of Hyper-O does not have part 7 yet; it has 1+2+3+4+5+6");
+        assert_eq!(ready(Parts(193)).unwrap_err(), "this version of Hyper-O does not have parts 7+8 yet; it has 1+2+3+4+5+6");
         assert_eq!(ready(Parts(Parts::CPU)).unwrap(), Parts(Parts::CPU | Parts::SIMD));
     }
 
