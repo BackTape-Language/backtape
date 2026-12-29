@@ -886,25 +886,19 @@ impl Asm {
     /// Reads or writes `base[index]` with one instruction, if the next three do just that. Returns whether it did.
     #[cfg(feature = "hypo")]
     fn element(&mut self, f: &Frame, insts: &[Inst]) -> bool {
-        let [Inst::Bin(BinK::Shl, t, Op::V(index), Op::C(3)), Inst::Bin(BinK::Add, u, Op::V(a), Op::V(b)), last, ..] = insts else { return false };
-        let base = if b == t { a } else { b };
-        if a == b || (a != t && b != t) || f.alloc.uses[*t as usize] != 1 || f.alloc.uses[*u as usize] != 1 {
-            return false;
-        }
-        let word = match last {
-            Inst::Load(_, Op::V(p), 0, 8) if p == u => 0xF8607800, // ldr d, [base, index, lsl #3]
-            Inst::Store(Op::V(p), 0, v, 8) if p == u && *v != Op::V(*u) => 0xF8207800,
-            _ => return false,
-        };
-        let (n, m) = (self.get(f, Op::V(*base), T1), self.get(f, Op::V(*index), T2));
-        let value = match last {
-            Inst::Store(_, _, v, _) => self.get(f, *v, T0),
-            Inst::Load(d, ..) => Self::dest(f, *d),
-            _ => unreachable!(),
-        };
-        self.rrr(word, value, n, m);
-        if let Inst::Load(d, ..) = last {
-            self.done(f, *d, value);
+        let Some((base, index)) = crate::native::element(insts, &f.alloc.uses) else { return false };
+        let (n, m) = (self.get(f, base, T1), self.get(f, index, T2));
+        match &insts[2] {
+            Inst::Load(d, ..) => {
+                let rd = Self::dest(f, *d);
+                self.rrr(0xF8607800, rd, n, m); // ldr d, [base, index, lsl #3]
+                self.done(f, *d, rd);
+            }
+            Inst::Store(_, _, v, _) => {
+                let value = self.get(f, *v, T0);
+                self.rrr(0xF8207800, value, n, m);
+            }
+            _ => unreachable!("not an element"),
         }
         true
     }

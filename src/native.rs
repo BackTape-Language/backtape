@@ -639,6 +639,23 @@ pub fn product_check(block: &Block, uses: &[u32]) -> Option<(usize, V, Op, Op)> 
     Some((made + 3, *p, *x, *y))
 }
 
+/// The address and the index, if `insts` start with the load or the store of one element of eight bytes, and nothing
+/// else needs the address of that element.
+#[cfg(feature = "hypo")]
+pub fn element(insts: &[Inst], uses: &[u32]) -> Option<(Op, Op)> {
+    let [Inst::Bin(BinK::Shl, t, index @ Op::V(_), Op::C(3)), Inst::Bin(BinK::Add, u, Op::V(a), Op::V(b)), last, ..] = insts else { return None };
+    let base = if b == t { a } else { b };
+    if a == b || (a != t && b != t) || uses[*t as usize] != 1 || uses[*u as usize] != 1 {
+        return None;
+    }
+    match last {
+        Inst::Load(_, Op::V(p), 0, 8) if p == u => {}
+        Inst::Store(Op::V(p), 0, v, 8) if p == u && *v != Op::V(*u) => {}
+        _ => return None,
+    }
+    Some((Op::V(*base), *index))
+}
+
 /// The number and the bits, if a block ends in `number & bits == 0` or `!= 0`. Which of the two it is, the caller
 /// knows from that comparison.
 #[cfg(feature = "hypo")]
@@ -657,6 +674,24 @@ mod overflow_tests {
         Block { insts, term: Term::Br(Op::V(9), 1, 2) }
     }
     const USES: [u32; 12] = [1; 12];
+
+    #[cfg(feature = "hypo")]
+    #[test]
+    fn an_element_is_one_access_only_if_nothing_else_needs_its_address() {
+        let (list, index, address) = (Op::V(1), Op::V(2), Op::V(4));
+        let access = |last: Inst, by: i64, uses: &[u32]| element(&[Inst::Bin(BinK::Shl, 3, index, Op::C(by)), Inst::Bin(BinK::Add, 4, list, Op::V(3)), last], uses);
+        let load = Inst::Load(5, address, 0, 8);
+        assert_eq!(access(load.clone(), 3, &USES), Some((list, index)));
+        assert_eq!(access(Inst::Store(address, 0, Op::V(5), 8), 3, &USES), Some((list, index)));
+        assert_eq!(access(load.clone(), 2, &USES), None);
+        assert_eq!(access(Inst::Load(5, address, 8, 8), 3, &USES), None);
+        assert_eq!(access(Inst::Load(5, address, 0, 1), 3, &USES), None);
+        assert_eq!(access(Inst::Load(5, list, 0, 8), 3, &USES), None);
+        assert_eq!(access(Inst::Store(address, 0, address, 8), 3, &USES), None);
+        let mut twice = USES;
+        twice[4] = 2;
+        assert_eq!(access(load, 3, &twice), None);
+    }
 
     #[cfg(feature = "hypo")]
     #[test]
