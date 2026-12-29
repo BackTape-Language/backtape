@@ -718,7 +718,8 @@ bt build --hypo all primes.bt
 **The program prints the same and stops with the same message on the same line**, whichever parts you choose. The tests
 and the fuzzer compare programs with and without Hyper-O. What changes:
 
-- The build takes longer. With `ahead` that can be 5 to 10 seconds; past its limit the program is built normally.
+- The build takes longer. With `ahead` that can be 5 to 10 seconds, and more on a slow or busy computer; past
+  its limit the program is built normally.
 - The program can be larger, and `threads` and `memo` use more memory while it runs.
 - `threads` uses all cores, so it finishes sooner but does not use less processor time.
 

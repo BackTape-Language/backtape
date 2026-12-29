@@ -73,7 +73,7 @@ The newest section is the notes of the next release.
   Programs grow by a few KB. On arm64 nothing changes.
 - **Hyper-O part 3, `ahead`.** A program that never asks for input, arguments, files, the clock or random numbers is run
   while it is built, and becomes its output and its exit code, also when it stops with an error. The limits are 3
-  billion steps (5 to 10 seconds on an Apple M5), 1 MB of output and 256 MB of memory; past one of them, `bt` says so
+  billion steps (5 to 10 seconds on an Apple M5; a call counts as five), 1 MB of output and 256 MB of memory; past one of them, `bt` says so
   and builds the program normally. `bt inspect` tells such a program apart. Programs only: not libraries, Python
   modules, `.btb` files or WebAssembly.
 - **Hyper-O part 2, `memo`.** In a program, a function that only calculates with numbers and calls itself at least twice
