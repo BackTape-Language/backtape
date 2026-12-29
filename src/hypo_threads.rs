@@ -1,4 +1,4 @@
-//! Hyper-O, part 5: a `for` loop whose trips do not need each other runs on all cores.
+//! Hyper-O, part 3: a `for` loop whose trips do not need each other runs on all cores.
 //!
 //! Such a loop only calculates and reads. What it hands on is totals and "the best so far and where it was".
 //! The trips are cut into slices, and a copy of the loop does each slice (`slice`). Where a trip would stop

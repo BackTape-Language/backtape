@@ -1,4 +1,4 @@
-//! Hyper-O, part 6: a function that only calculates, and calls itself at least twice, remembers its answers.
+//! Hyper-O, part 4: a function that only calculates, and calls itself at least twice, remembers its answers.
 //!
 //! Each such function has a table of a fixed size, where a new answer takes the place of an old one. An
 //! answer is only used where the stack is no deeper than where it was worked out: a program that runs out

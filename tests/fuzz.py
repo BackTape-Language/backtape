@@ -647,10 +647,10 @@ def fuzz_lists(first, count, make=list_loops, target=None):
         with tempfile.TemporaryDirectory() as d:
             src, said = os.path.join(d, "p.bt"), []
             open(src, "w").write(make(seed))
-            ways = [(["-O0"], None), (["--hypo", "1"], None), (["--hypo", "1+4+5+6"], None), (["--hypo", "4" if make is pair_loops else "ahead"], None)]
+            ways = [(["-O0"], None), (["--hypo", "1"], None), (["--hypo", "deep+simd+threads+memo"], None), (["--hypo", "simd" if make is pair_loops else "ahead"], None)]
             if make in (lane_loops, pair_loops, total_loops) and (target or "").endswith("-x64"):
                 # Rosetta can run AVX2, but says so only when told to. Without it the program takes its narrow loops.
-                wide = "1+4+8" if make is total_loops else "cpu"
+                wide = "deep+simd+cpu" if make is total_loops else "cpu"
                 ways += [(["--hypo", wide], "1")] + ([(["--hypo", wide], "0")] if target == "macos-x64" else [])
             for flags, avx in ways:
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
@@ -711,7 +711,7 @@ def main():
                 if other[:2] != want[:2] and run([BT, "same", src, mutant], d)[0] == 0:
                     problems.append("bt same called two programs that print different things identical")
             # No optimisation level may change a result.
-            for level in ("-O0", "-O1", "-O3") + (("--hypo=1+4+5+6", "--hypo=ahead") if HYPO else ()):
+            for level in ("-O0", "-O1", "-O3") + (("--hypo=deep+simd+threads+memo", "--hypo=ahead") if HYPO else ()):
                 lexe = os.path.join(d, "level" + (".exe" if os.name == "nt" else ""))
                 got = run([BT, "build", *level.split("="), src, "--target", targets[0], "--strip", "-o", lexe], d)
                 if got[0] != 0:

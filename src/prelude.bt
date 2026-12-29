@@ -2002,7 +2002,7 @@ os "loops-on-one-core" {
     fn __par_free(was: int) { }
 }
 
-// Hyper-O, part 5: plain loops on all cores. See hypo_threads.rs for the area and its slots.
+// Hyper-O, part 3: plain loops on all cores. See hypo_threads.rs for the area and its slots.
 os "loops-on-cores" {
     // Only the main thread finds 0 here, so an `each` or loop inside another never clears it too early.
     fn __par_busy() -> int {

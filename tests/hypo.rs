@@ -30,7 +30,7 @@ fn fails(dir: &Path, args: &[&str]) -> String {
 fn a_missing_choice_or_file_is_explained() {
     let dir = scratch("explained");
     let cases: [(&[&str], &str); 6] = [
-        (&["build", "--hypo"], "--hypo needs a choice: all, or parts by number or name, such as 1 or 1+4: 1 deep, 4 simd, 5 threads, 6 memo, 7 ahead, 8 cpu"),
+        (&["build", "--hypo"], "--hypo needs a choice: all, or parts by number or name, such as 1 or 1+2: 1 deep, 2 simd, 3 threads, 4 memo, 5 ahead, 6 cpu"),
         (&["build", "--hypo", "p.bt"], "--hypo needs a choice"),
         (&["build", "--hypo", "1"], "put quotes around \"1&2\", or write 1+2"),
         (&["build", "--hypo", "1", "-O2", "p.bt"], "--hypo starts from -O3 and cannot be combined with -O2"),
@@ -93,8 +93,8 @@ mod with_the_feature {
     }
 
     /// A new part adds its combinations here. `all` runs most programs while they are built, which hides
-    /// what the other parts do, so those are also here without part 7.
-    const CHOICES: [&str; 3] = ["1", "1+4+5+6", "all"];
+    /// what the other parts do, so those are also here without `ahead`.
+    const CHOICES: [&str; 3] = ["1", "1+2+3+4", "all"];
 
     /// What the program prints, what it says when it stops, and its exit code.
     type Said = (String, String, Option<i32>);
@@ -247,10 +247,12 @@ mod with_the_feature {
     }
 
     #[test]
-    fn a_part_that_is_not_there_yet_is_refused() {
+    fn a_part_that_does_not_exist_is_refused() {
         let dir = scratch("later");
-        let said = fails(&dir, &["build", "--hypo", "1+3", "p.bt", "-o", "p"]);
-        assert!(said.contains("does not have part 3 yet; it has 1+4+5+6+7+8"), "{said}");
+        for parts in ["1+7", "search"] {
+            let said = fails(&dir, &["build", "--hypo", parts, "p.bt", "-o", "p"]);
+            assert!(said.contains("--hypo needs a choice") && said.contains("6 cpu"), "{said}");
+        }
     }
 
     /// Whatever the place in a batch: the trips before an overflow are done, that trip stops.
@@ -315,17 +317,17 @@ mod with_the_feature {
 
     #[test]
     fn loops_on_all_cores_do_what_they_did() {
-        all_do_what_they_did("cores", include_str!("cores.txt"), "1+4+5+6+8");
+        all_do_what_they_did("cores", include_str!("cores.txt"), "1+2+3+4+6");
     }
 
     #[test]
     fn inner_loops_that_run_for_several_trips_do_what_they_did() {
-        all_do_what_they_did("pairs", include_str!("pairs.txt"), "4+8");
+        all_do_what_they_did("pairs", include_str!("pairs.txt"), "2+6");
     }
 
     #[test]
     fn totals_and_choices_in_batches_do_what_they_did() {
-        all_do_what_they_did("totals", include_str!("totals.txt"), "1+4+8");
+        all_do_what_they_did("totals", include_str!("totals.txt"), "1+2+6");
     }
 
     #[test]

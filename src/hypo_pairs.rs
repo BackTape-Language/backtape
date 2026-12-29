@@ -1,4 +1,4 @@
-//! Hyper-O, part 4: an inner loop that calculates with decimals runs for several trips of the loop around it
+//! Hyper-O, part 2: an inner loop that calculates with decimals runs for several trips of the loop around it
 //! at once, two in each vector register.
 //!
 //! Nothing is proven about those trips. In front of the inner loop the program guesses what the next trips
