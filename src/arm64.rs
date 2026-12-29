@@ -259,6 +259,20 @@ impl Asm {
         }
     }
 
+    /// Sets the flags for `a & mask`.
+    fn test(&mut self, f: &Frame, a: Op, mask: Op) {
+        let x = self.get(f, a, T0);
+        match mask {
+            Op::C(c) if x != XZR && logical_imm(c as u64).is_some() => {
+                self.put(0xF2000000 | logical_imm(c as u64).unwrap() << 10 | (x as u32) << 5 | XZR as u32);
+            }
+            _ => {
+                let y = self.get(f, mask, T1);
+                self.rrr(0xEA000000, XZR, x, y);
+            }
+        }
+    }
+
     fn binary(&mut self, f: &Frame, k: BinK, d: V, a: Op, b: Op) {
         use BinK::*;
         let rd = Self::dest(f, d);
@@ -1069,7 +1083,18 @@ impl Asm {
                 },
                 _ => None,
             };
-            let n = block.insts.len() - checked.unwrap_or(fused.is_some() as usize + sign_of.is_some() as usize);
+            // `x * 2` and `x * 3` are one or two additions that set the overflow flag.
+            #[cfg(feature = "hypo")]
+            let (product, bits) = if crate::opt::deep() {
+                let small = |p: &(usize, V, Op, Op)| matches!(p.3, Op::C(2 | 3)) && matches!(p.2, Op::V(_));
+                (crate::native::product_check(block, &frame.alloc.uses).filter(small), fused.and_then(|_| crate::native::bits_test(block, &frame.alloc.uses)))
+            } else {
+                (None, None)
+            };
+            #[cfg(not(feature = "hypo"))]
+            let (product, bits) = (None::<(usize, V, Op, Op)>, None::<(Op, Op)>);
+            let ends = product.map(|p| p.0).or(checked).unwrap_or(fused.is_some() as usize + (sign_of.is_some() || bits.is_some()) as usize);
+            let n = block.insts.len() - ends;
             let mut at = 0;
             while at < n {
                 #[cfg(feature = "hypo")]
@@ -1089,6 +1114,18 @@ impl Asm {
                 pending.push((asm.text.len(), to, j));
                 asm.put(0);
             };
+            if let (Some((_, p, x, y)), Term::Br(_, _, no)) = (product, &block.term) {
+                let x = self.get(&frame, x, T1);
+                let rd = Self::dest(&frame, p);
+                if y == Op::C(2) {
+                    self.rrr(0xAB000000, rd, x, x); // adds
+                } else {
+                    self.rrr(0xAB000000, T0, x, x);
+                    jump(self, *no, Jump::Cond(6)); // vs
+                    self.rrr(0xAB000000, rd, T0, x);
+                }
+                self.done(&frame, p, rd);
+            }
             match &block.term {
                 Term::Jmp(t) => {
                     if Some(*t) != next {
@@ -1097,6 +1134,11 @@ impl Asm {
                 }
                 Term::Br(c, yes, no) => {
                     let (when_true, when_false) = match fused {
+                        _ if product.is_some() => (Jump::Cond(7), Jump::Cond(6)),
+                        Some((k, ..)) if let Some((a, mask)) = bits => {
+                            self.test(&frame, a, mask);
+                            (Jump::Cond(condition(k)), Jump::Cond(condition(k) ^ 1))
+                        }
                         Some((k, a, v)) => {
                             match sign_of {
                                 Some(r) => {
