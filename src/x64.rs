@@ -144,6 +144,25 @@ fn which(k: BinK) -> u8 {
     }
 }
 
+/// Puts copies between registers that happen at the same time, each (to, from), into an order in which no register is
+/// overwritten before it is read. When they go round in a circle, one value waits in `rax`.
+fn one_by_one(mut moves: Vec<(u8, u8)>) -> Vec<(u8, u8)> {
+    moves.retain(|(to, from)| to != from);
+    let mut out = Vec::new();
+    while !moves.is_empty() {
+        if let Some(i) = (0..moves.len()).find(|&i| moves.iter().all(|m| m.1 != moves[i].0)) {
+            out.push(moves.remove(i));
+        } else {
+            let waits = moves[0].0;
+            out.push((RAX, waits));
+            for m in moves.iter_mut().filter(|m| m.1 == waits) {
+                m.1 = RAX;
+            }
+        }
+    }
+    out
+}
+
 impl Asm {
     fn byte(&mut self, b: u8) {
         self.text.push(b);
@@ -606,6 +625,13 @@ impl Asm {
         }
     }
 
+    /// Copies registers, each pair being (to, from), as if all at the same time. May change `rax`.
+    fn moves(&mut self, moves: Vec<(u8, u8)>) {
+        for (to, from) in one_by_one(moves) {
+            self.mov(to, from);
+        }
+    }
+
     /// Calls with the platform convention. `target` is a function pointer, if the call is indirect.
     fn call(&mut self, f: &Frame, args: &[Op], target: Option<Op>) {
         let abi = self.abi;
@@ -613,6 +639,22 @@ impl Asm {
         for (i, a) in args.iter().enumerate().skip(n) {
             let r = self.get(f, *a, RAX);
             self.rm(true, &[0x89], r, RSP, (abi.shadow + (i - n) as u32 * 8) as i32);
+        }
+        // shortcut: calls through a pointer still go over the stack, change that if they turn out to be slow.
+        if target.is_none() && crate::opt::deep() {
+            let home = |a: &Op| match a {
+                Op::V(v) => match f.alloc.loc[*v as usize] {
+                    Loc::Reg(r) => Some(r),
+                    _ => None,
+                },
+                Op::C(_) => None,
+            };
+            self.moves(args.iter().zip(abi.args).filter_map(|(a, &to)| Some((to, home(a)?))).collect());
+            // The rest does not read any of these registers.
+            for (a, &to) in args.iter().zip(abi.args).filter(|(a, _)| home(a).is_none()) {
+                self.into(f, *a, to);
+            }
+            return;
         }
         // Push then pop, so that no argument is overwritten before it is read.
         if let Some(p) = target {
@@ -1483,6 +1525,17 @@ impl Asm {
     /// Leaves for `overflow` when the stack pointer has just crossed the floor. The distance test
     /// keeps other threads, whose stacks are nowhere near, out of it.
     fn guard(&mut self, overflow: usize) {
+        if crate::opt::deep() {
+            self.bytes(&[0x48, 0x8B, 0x05]); // mov rax, [rip + ...]
+            self.rel32(Sym::Bss(STACK_FLOOR));
+            self.arith(0x2B, 5, RAX, Src::Reg(RSP));
+            self.rr(true, &[0xC1], 5, RAX);
+            self.byte(20);
+            self.bytes(&[0x0F, 0x84]); // jz overflow
+            self.calls.push((self.text.len(), overflow));
+            self.word(0);
+            return;
+        }
         self.lea_sym(Sym::Bss(STACK_FLOOR), RAX);
         self.rm(true, &[0x8B], RAX, RAX, 0);
         self.arith(0x2B, 5, RAX, Src::Reg(RSP));
@@ -1560,9 +1613,21 @@ impl Asm {
         }
 
         let places = places(func.params as usize, self.own.0, abi.args.len(), if windows { 4 } else { 8 }, windows);
+        let direct = crate::opt::deep() && !places.iter().any(|p| matches!(p, Place::Float(_)));
+        if direct {
+            let mut moves = Vec::new();
+            for (p, place) in places.iter().enumerate() {
+                match (place, frame.alloc.loc[p]) {
+                    (Place::Int(k), Loc::Reg(r)) => moves.push((r, abi.args[*k])),
+                    (Place::Int(k), _) => self.done(&frame, p as V, abi.args[*k]),
+                    _ => {}
+                }
+            }
+            self.moves(moves);
+        }
         // Argument registers may be some value's home, so they all go to the stack first.
         let mut in_registers = Vec::new();
-        for (p, place) in places.iter().enumerate() {
+        for (p, place) in places.iter().enumerate().filter(|_| !direct) {
             match *place {
                 Place::Int(k) => self.push(abi.args[k]),
                 Place::Float(k) => {
@@ -1844,6 +1909,21 @@ mod tests {
             ],
         };
         Module { funcs: vec![fib], main: 0, guard: vec![false], ..Default::default() }
+    }
+
+    #[test]
+    fn registers_copied_one_by_one_end_up_as_if_copied_at_once() {
+        // Every way to fill five registers from any of six.
+        for n in 0..6usize.pow(5) {
+            let moves: Vec<(u8, u8)> = (0..5).map(|to| (to + 1, (n / 6usize.pow(to as u32) % 6) as u8 + 1)).collect();
+            let mut registers: [u8; 7] = std::array::from_fn(|r| r as u8);
+            let steps = one_by_one(moves.clone());
+            for (to, from) in &steps {
+                registers[*to as usize] = registers[*from as usize];
+            }
+            assert!(moves.iter().all(|&(to, from)| registers[to as usize] == from), "{moves:?} became {steps:?}");
+            assert_eq!(registers[6], 6);
+        }
     }
 
     #[test]

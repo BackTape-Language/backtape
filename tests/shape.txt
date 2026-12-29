@@ -212,3 +212,15 @@ print! two(-1, 64)
 fn power(x: int, y: int, n: int) -> int { if n == 0 { y } else { power(x, y * x, n - 1) } }
 print! power(-7, 1, 22), power(10, 1, 18)
 print! power(10, 1, 19)
+
+//// arguments_change_places: 1 fast
+fn turn(n: int, a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int {
+    if n == 0 { return a + b * 2 + c * 3 + d * 5 + e * 7 + f * 11 + g * 13 + h * 17 }
+    k := a * 100 + h
+    one := turn(n - 1, b, a, d, e, c, g, h, f)
+    two := if n % 3 == 0 { turn(n - 1, h, h, g, f, 12345678901, d, c, b) } else { turn(n - 1, k, c, b, a, g, f, e, -d) }
+    (one ^ two * 3) % 1000003 + k + g
+}
+fn swap(n: int, a: int, b: int) -> int { if n == 0 { a * 10 + b } else { swap(n - 1, b, a) + swap(n - 1, a, a) } }
+fn mixed(n: int, x: float, a: int, y: float, b: int) -> float { if n == 0 { x * 8.0 + y + float(a * 3 - b) } else { mixed(n - 1, y, b, x, a) - mixed(n - 1, 0.5, a, y, a) } }
+for i in 0..9 { print! turn(i, 1, i, 3, 4, 5, 6, 7, 8), swap(i, 3, 4), mixed(i, 1.5, 2, 2.25, i) }
