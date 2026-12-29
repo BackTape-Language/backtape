@@ -36,8 +36,10 @@ The newest section is the notes of the next release.
   Calls on x64 hand over their arguments in registers instead of over the stack, and check the stack with fewer
   instructions: 26% off `fib` and 17% off a recursive `gcd` on that Xeon.
   Larger functions are copied into the places that call them, and a function that calls itself is copied into itself
-  three times over, unless it has a loop. That takes 40% off `fib` on an M5 and 44% on a Xeon, 17% and 23% off `gcd`,
-  and 7% and 24% off a program that builds texts.
+  three times over, unless it has a loop. That takes about 44% off `fib` on an M5 and on a Xeon, about 20% off `gcd`,
+  and 4% (M5) to 16% (Xeon) off a program that builds texts.
+  Finding a key in a map is copied to where it is needed as well: 8% and 15% off a program that counts words, and 26%
+  and 36% off one that counts numbers.
 - **Hyper-O part 4, `simd`.** Loops that calculate each element of a list by itself, such as
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
