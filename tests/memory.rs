@@ -64,3 +64,14 @@ fn each_trip_of_a_loop_frees_its_text() {
     fits("tests/memory/trips.bt", 8_000);
     fits("benches/compare/words.bt", 8_000);
 }
+
+/// A function of another library may have the name of a built-in one, with other arguments. Libraries differ, so
+/// this builds the program for one system and does not run it.
+#[test]
+fn a_function_of_another_library_may_be_named_like_a_built_in_one() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/memory/extern.bt");
+    let out = std::env::temp_dir().join(format!("bt-extern-{}", std::process::id()));
+    let o = Command::new(env!("CARGO_BIN_EXE_bt")).args(["build", "--target", "macos-arm64"]).arg(file).arg("-o").arg(&out).output().unwrap();
+    let _ = std::fs::remove_file(&out);
+    assert!(o.status.success(), "{o:?}");
+}

@@ -41,6 +41,8 @@ pub struct Trips {
     funcs: HashMap<String, Facts>,
     /// Those and the runtime's.
     users: HashSet<String>,
+    /// Functions of other libraries, which may have the name of a built-in one.
+    externs: HashSet<String>,
 }
 
 /// `print!` and `show!` free the text they make for themselves, unless they need none.
@@ -53,7 +55,8 @@ pub fn print_frees(args: &[Expr], users: &HashSet<String>, checked: &Checked) ->
 impl Trips {
     pub fn new(prog: &Program, checked: &Checked) -> Trips {
         let users = prog.funcs.iter().map(|f| f.name.clone()).collect();
-        let mut trips = Trips { funcs: HashMap::new(), users };
+        let externs = prog.externs.iter().map(|x| x.name.clone()).collect();
+        let mut trips = Trips { funcs: HashMap::new(), users, externs };
         trips.funcs = prog.funcs.iter().filter(|f| !f.prelude).map(|f| (f.name.clone(), trips.look(&f.body, checked))).collect();
         trips
     }
@@ -126,6 +129,8 @@ impl Trips {
                         }
                         facts.calls.push(n.clone());
                     }
+                    // What the code of another library does is not known.
+                    ExprKind::Call(n, _) if self.externs.contains(n) => facts.keeps = true,
                     ExprKind::Call(n, args) => {
                         facts.keeps |= !PLAIN.contains(&n.as_str())
                             || args.iter().any(|a| matches!(a.ty, Ty::Fn(..)))

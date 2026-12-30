@@ -21,7 +21,8 @@ The newest section is the notes of the next release.
   the first one writes its message and ends the program.
 - **Less memory for loops that make text:** each trip of a `for` or `while` loop now frees the text it made, where only
   text, numbers and bools leave the trip. Before, a loop needed `[< ... >]` around its body for that. The output is the
-  same. Loops that store lists, maps, records or closures, or that grow a text with `+=`, work as before.
+  same. Loops that store lists, maps, records or closures, that grow a text with `+=`, that can call themselves again,
+  or that call closures or functions of other libraries work as before.
 - **Less memory for maps:** `counts[w] = ...` in a rewind block copied the key each time. Now only a new key is copied.
 - **Faster builds:** `-O3` and `--hypo` builds take about half the time or less. Large functions also get checks removed
   that were kept before, because the compiler now counts only the registers a function still uses.

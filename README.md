@@ -910,8 +910,10 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   hold everything. A file cannot be stored, returned, or used inside a closure or an `each` body; see
   **Files, a piece at a time**.
 - Memory is given back at the end of a rewind block, and after each trip of a loop that makes text, if only text,
-  numbers and bools leave the trip and no text from outside grows with `+=`. A list that keeps growing keeps its old
-  copies until its block ends: 100 million pushes use about 1.8 GB.
+  numbers and bools leave the trip and no text from outside grows with `+=`. The compiler has to be sure of that: a
+  loop keeps its text until the block around it ends if it can call itself again, or if it calls a closure, a
+  function of another library, or a function that stores a list, map, record or closure. A list that keeps growing
+  keeps its old copies until its block ends: 100 million pushes use about 1.8 GB.
 - Closures cannot do I/O.
 - `==` looks inside lists, maps, records, tuples and enums. Functions and files cannot be compared, and
   `<` is for numbers and text only.

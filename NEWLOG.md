@@ -70,8 +70,9 @@ The README says how to install a beta. Installing the stable release again takes
 
 - **What it is:** each trip of a loop now frees the text it made. A program that counts 400,000 words needs 1.2 MB
   instead of 27 MB. It works where only text, numbers and bools leave the trip.
-- **How to use it:** nothing to do. Loops that store lists, maps, records or closures, or that grow a text with `+=`,
-  work as before. With `[< ... >]` around its body such a loop frees its text too, but then it stores copies.
+- **How to use it:** nothing to do. Loops that store lists, maps, records or closures, that grow a text with `+=`,
+  that can call themselves again, or that call closures or functions of other libraries work as before.
+  With `[< ... >]` around its body such a loop frees its text too, but then it stores copies.
 - **Risks found in testing:** none. Random programs give the same output with and without it.
 - **If you use it:** the speed is about the same.
 
