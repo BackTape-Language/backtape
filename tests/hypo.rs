@@ -340,6 +340,41 @@ mod with_the_feature {
         all_do_what_they_did("picks", include_str!("picks.txt"), "1");
     }
 
+    /// Built with every part that writes other machine code, without its source, translated back and built again: it
+    /// prints the same and stops the same, and no instruction is left untranslated.
+    #[test]
+    fn a_stripped_program_is_read_back() {
+        let dir = scratch("read-back");
+        let files = [include_str!("cores.txt"), include_str!("pairs.txt"), include_str!("totals.txt"), include_str!("shape.txt"), include_str!("picks.txt")];
+        // Translated programs have no threads, and without them this one does not end.
+        let ends = |p: &(&str, &str)| !p.0.starts_with("endless_after_a_stop");
+        let programs: Vec<_> = files.iter().flat_map(|f| f.split("//// ").skip(1)).map(|p| p.split_once('\n').unwrap()).filter(ends).collect();
+        assert!(programs.len() > 90, "only {} programs were found", programs.len());
+        let rosetta = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success());
+        let targets: &[&[&str]] = if rosetta { &[&[], &["--target", "macos-x64"]] } else { &[&[]] };
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let (dir, programs, next) = (dir.join(worker.to_string()), &programs, &next);
+                std::fs::create_dir_all(&dir).unwrap();
+                scope.spawn(move || {
+                    while let Some((name, source)) = programs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        std::fs::write(dir.join("p.bt"), source).unwrap();
+                        for target in targets {
+                            ok(&dir, &[&["build", "--hypo", "1+2+3+4+6", "--strip", "p.bt", "-o", "p.exe"], *target].concat());
+                            let want = said(Command::new(dir.join("p.exe")), &dir);
+                            let read = bt(&dir, &["decompile", "p.exe", "-o", "back.bt"]);
+                            assert_eq!(String::from_utf8_lossy(&read.stderr), "", "{name} {target:?}");
+                            ok(&dir, &[&["build", "back.bt", "-o", "back.exe"], *target].concat());
+                            assert_eq!(said(Command::new(dir.join("back.exe")), &dir), want, "{name} {target:?}");
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     /// A program that asks for nothing becomes what it says; one that asks is built normally.
     #[test]
     fn a_program_runs_ahead_only_when_it_asks_for_nothing() {
