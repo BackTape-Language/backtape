@@ -17,8 +17,9 @@ The newest section is the notes of the next release.
 - **Messages that say what to write instead**, for habits from other languages: `let`, `const`, `def`, `elif`, `n++`,
   `null`, `True`, `'text'`, `xs.length`, `if x:`. A mistyped variable or command gets "did you mean".
 - **Fixed:** `sort(xs, rule)` left the list unsorted when the rule pushed to that list. Now `sort` orders the elements
-  the list had at the start, and what was pushed follows in the order it came, not compared. A rule that also takes
-  elements away, or puts the list itself in another order, can lose what it pushes.
+  the list had at the start, and what was pushed follows in the order it came, not compared. If the
+  rule takes elements away, the first of the sorted ones stay, as many as the list still holds. A rule that also does
+  that, or puts the list itself in another order, can lose what it pushes.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Fixed:** when several threads of a program stopped at the same moment, their messages were mixed or came twice. Now
   the first one writes its message and ends the program.
