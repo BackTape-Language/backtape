@@ -17,6 +17,9 @@ The newest section is the notes of the next release.
 - **Messages that say what to write instead**, for habits from other languages: `let`, `const`, `def`, `elif`, `n++`,
   `null`, `True`, `'text'`, `xs.length`, `if x:`. A mistyped variable or command gets "did you mean".
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
+- **Fixed:** arms of a `match` on one line that start with a negative number, as in `1 => a  -1 => b`, or follow a bare
+  `return`. The first was read as `a - 1`, the second as `return 2`.
+- `y := x++` and `x[0]++` say what to write instead, as `x++` did.
 - **Fixed:** when several threads of a program stopped at the same moment, their messages were mixed or came twice. Now
   the first one writes its message and ends the program.
 - **Less memory for maps:** `counts[w] = ...` in a rewind block copied the key each time. Now only a new key is copied.
