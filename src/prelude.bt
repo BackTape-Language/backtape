@@ -740,6 +740,7 @@ fn __sort(list: int, kind: int) {
 // Stable, by the program's own rule: `before(a, b)` says whether `a` goes before `b`.
 // The rule may change the list, which may then move. So a copy is sorted, and put back over what the list still has of
 // the elements it had at the start. What was pushed meanwhile follows, not compared.
+// Elements taken away are not told from pushed ones: a rule that does both can lose what it pushed.
 fn __sort_by(list: int, before: int) {
     n := peek64(list + 8)
     if n < 2 { return }
