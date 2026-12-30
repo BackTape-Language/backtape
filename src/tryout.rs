@@ -53,7 +53,7 @@ use crate::compile::Target;
 use crate::feature;
 use crate::sha256::sha256;
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -97,6 +97,11 @@ fn newest(channel: &str, flags: &[&str]) -> Result<String, String> {
 pub fn install(channel: &str) -> Result<String, String> {
     check(channel)?;
     let tag = newest(channel, &[])?;
+    install_release(channel, &tag)?;
+    Ok(tag)
+}
+
+fn install_release(channel: &str, tag: &str) -> Result<(), String> {
     let target = Target::host().ok_or("tryouts are built for macOS, Linux and Windows on x86-64 and arm64")?.name();
     let base = std::env::var("BT_RELEASE_URL").unwrap_or_else(|_| format!("{RELEASES}/{tag}"));
     let base = base.trim_end_matches('/');
@@ -119,21 +124,8 @@ pub fn install(channel: &str) -> Result<String, String> {
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage).map_err(|e| format!("cannot create {}: {e}", stage.display()))?;
     let done = unpack(&bytes, &file, &stage).and_then(|()| {
-        std::fs::write(stage.join("release"), &tag).map_err(|e| format!("cannot write the release name: {e}"))?;
-        // The one that is there steps aside, and comes back if the new one cannot take its place.
-        let old = dir.with_extension("old");
-        let _ = std::fs::remove_dir_all(&old);
-        let had = dir.exists();
-        if had {
-            std::fs::rename(&dir, &old).map_err(|e| format!("cannot replace {}: {e}", dir.display()))?;
-        }
-        let placed = std::fs::rename(&stage, &dir).map_err(|e| format!("cannot install into {}: {e}", dir.display()));
-        if placed.is_ok() {
-            let _ = std::fs::remove_dir_all(&old);
-        } else if had {
-            let _ = std::fs::rename(&old, &dir);
-        }
-        placed
+        std::fs::write(stage.join("release"), tag).map_err(|e| format!("cannot write the release name: {e}"))?;
+        replace(&stage, &dir)
     });
     if done.is_err() {
         let _ = std::fs::remove_dir_all(&stage);
@@ -141,7 +133,7 @@ pub fn install(channel: &str) -> Result<String, String> {
     if done.is_ok() {
         looked(channel);
     }
-    done.map(|()| tag)
+    done
 }
 
 /// The file whose time of change is when a channel's releases were last looked at.
@@ -184,13 +176,31 @@ fn offer(channel: &str, has: &str) {
         eprintln!("bt: kept {has}; 'bt setup tryout {channel}' updates it at any time");
         return;
     }
-    match install(channel) {
-        Ok(tag) => eprintln!("bt: installed {tag}, checked against SHA256SUMS"),
+    match install_release(channel, &tag) {
+        Ok(()) => eprintln!("bt: installed {tag}, checked against SHA256SUMS"),
         Err(e) => eprintln!("bt: not updated, running {has}: {e}"),
     }
 }
 
-fn unpack(bytes: &[u8], file: &str, stage: &std::path::Path) -> Result<(), String> {
+/// Puts the unpacked release where the installed one is.
+fn replace(stage: &Path, dir: &Path) -> Result<(), String> {
+    // The one that is there steps aside, and comes back if the new one cannot take its place.
+    let old = dir.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    let had = dir.exists();
+    if had {
+        std::fs::rename(dir, &old).map_err(|e| format!("cannot replace {}: {e}", dir.display()))?;
+    }
+    let placed = std::fs::rename(stage, dir).map_err(|e| format!("cannot install into {}: {e}", dir.display()));
+    if placed.is_ok() {
+        let _ = std::fs::remove_dir_all(&old);
+    } else if had {
+        let _ = std::fs::rename(&old, dir);
+    }
+    placed
+}
+
+fn unpack(bytes: &[u8], file: &str, stage: &Path) -> Result<(), String> {
     let archive = stage.join(file);
     std::fs::write(&archive, bytes).map_err(|e| format!("cannot write {}: {e}", archive.display()))?;
     let mut c = Command::new("tar");
@@ -239,4 +249,24 @@ pub fn run_with(channel: &str, file: &str, args: &[String]) -> Result<i32, Strin
     offer(channel, &tag);
     let status = Command::new(&program).arg("tryout").arg(file).args(args).status().map_err(|e| format!("cannot run {}: {e}", program.display()))?;
     Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace;
+
+    /// There is nothing to put in place, so that step fails after the old one has stepped aside.
+    #[test]
+    fn the_old_one_comes_back_if_the_new_one_cannot_be_placed() {
+        let home = std::env::temp_dir().join(format!("bt-tryout-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dir = home.join("nightly");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("release"), "old").unwrap();
+        let failed = replace(&home.join("missing"), &dir);
+        let kept = std::fs::read_to_string(dir.join("release"));
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(failed.is_err_and(|e| e.contains("cannot install")));
+        assert_eq!(kept.unwrap(), "old");
+    }
 }

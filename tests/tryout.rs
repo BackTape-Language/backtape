@@ -9,11 +9,27 @@ mod sha256;
 
 const BT: &str = env!("CARGO_BIN_EXE_bt");
 
-fn scratch(name: &str) -> PathBuf {
+/// A folder that is gone again when the test ends, also when it fails.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("bt-tryout-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    Scratch(dir)
 }
 
 fn tryout(dir: &Path, file: &str, text: &str) -> Output {
@@ -72,7 +88,7 @@ fn a_tryout_refuses_code_from_an_address_and_foreign_blocks() {
 fn bt_run_is_not_changed_by_it() {
     let dir = scratch("run");
     std::fs::write(dir.join("main.bt"), "write!(\"out.txt\", \"x\")\n").unwrap();
-    let o = Command::new(BT).current_dir(&dir).args(["run", "main.bt"]).output().unwrap();
+    let o = Command::new(BT).current_dir(&*dir).args(["run", "main.bt"]).output().unwrap();
     assert!(o.status.success(), "{}", said(&o));
     assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap(), "x");
 }
@@ -222,7 +238,12 @@ fn counting_curl(dir: &Path) -> String {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let path = std::env::var("PATH").unwrap();
-    let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\nPATH='{path}' exec curl \"$@\"\n", dir.join("calls").display());
+    // `after-look`, if it is there, is the list as it is from the second look on.
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\ncd '{}'\necho \"$@\" >> calls\ncurl \"$@\"\ncode=$?\n\
+         case \"$*\" in *releases.json) [ -f after-look ] && mv after-look release/releases.json ;; esac\nexit $code\n",
+        dir.display()
+    );
     std::fs::write(bin.join("curl"), script).unwrap();
     std::fs::set_permissions(bin.join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
     format!("{}:{path}", bin.display())
@@ -313,7 +334,7 @@ fn a_tryout_looks_for_a_newer_release_once_a_day_and_asks_first() {
     let text = terminal(&dir, "y\n", " | cat", &run);
     assert!(looks() == 0 && text.contains("42") && !text.contains("[y/N]"), "{text}");
     let o = Command::new(BT)
-        .current_dir(&dir)
+        .current_dir(&*dir)
         .env("BT_HOME", dir.join("home"))
         .env("BT_TRYOUT_RELEASES", "file:///nowhere/releases.json")
         .env("PATH", counting_curl(&dir))
@@ -346,12 +367,14 @@ fn a_tryout_looks_for_a_newer_release_once_a_day_and_asks_first() {
     let text = in_a_terminal(&dir, "y\n", &run);
     assert!(looks() == 1 && !text.contains("bt:"), "{text}");
 
-    // A yes installs it, and then there is nothing newer to ask about.
+    // A yes installs the one that was offered, also if the list changes meanwhile, and then there is nothing newer.
     list(newer);
+    std::fs::write(dir.join("after-look"), r#"[{"tag_name": "v9.9.9-nightly.1"}]"#).unwrap();
     a_day_later();
     in_a_terminal(&dir, "y\n", &run);
     assert_eq!(tag(), "v9.9.9-nightly.10");
-    assert!(!dir.join("home/tryouts/nightly.old").exists());
+    assert!(!dir.join("after-look").exists() && !dir.join("home/tryouts/nightly.old").exists());
+    list(newer);
     a_day_later();
     let text = in_a_terminal(&dir, "y\n", &run);
     assert!(!text.contains("[y/N]"), "{text}");
