@@ -128,7 +128,8 @@ jobs:
           bt inspect one.exe | grep -q windows-arm64
           if [[ "$BT_VERSION" == *-beta.* ]]; then
             [[ "$(bt feature add hypo 2>&1)" == *"comes with the stable release"* ]]
-          else
+          # shortcut: 2.1 has no Hyper-O, remove this test when 2.2.0 is the stable release
+          elif [[ "$(bt --version)" != "bt 2.1."* ]]; then
             bt feature add hypo
             bt build one.bt --hypo all -o fast.exe
             [ "$(./fast.exe | tr -d '\r')" = 1 ]
