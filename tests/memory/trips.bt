@@ -1,6 +1,9 @@
 // Each trip makes text of a kilobyte or more; only numbers, some text and a small map leave it.
 fn sized(i: int) -> int { len(repeat("{i % 10}", 1000)) }
 
+// A program's own `show!` does not free its text by itself.
+fn show!(s: str) { }
+
 counts: {str: int} := {}
 longest := ""
 total := 0
@@ -17,4 +20,5 @@ while i < 20000 {
     if i % 2 == 0 { continue }
     total += sized(i)
 }
+for i in 0..200000 { show!("item {i}") }
 print! longest, len(counts), total

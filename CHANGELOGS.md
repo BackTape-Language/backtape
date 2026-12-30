@@ -19,6 +19,9 @@ The newest section is the notes of the next release.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Fixed:** when several threads of a program stopped at the same moment, their messages were mixed or came twice. Now
   the first one writes its message and ends the program.
+- **Fixed:** a function that makes text with `+=` and is called from an `each` ran on several threads, which used the
+  same memory at once. The program gave wrong results, said "out of memory" or crashed. 2.1.0 has this fault too; there,
+  write `s = s + "..."` instead.
 - **Less memory for loops that make text:** each trip of a `for` or `while` loop now frees the text it made, where only
   text, numbers and bools leave the trip. Before, a loop needed `[< ... >]` around its body for that. The output is the
   same. Loops that store lists, maps, records or closures, that grow a text with `+=`, that can call themselves again,

@@ -5,7 +5,7 @@
 //! every function it can reach, may not store one of those anywhere. Whatever is not known here counts as a no.
 
 use crate::ast::*;
-use crate::check::{Checked, expr_unshareable, walk, walk_expr};
+use crate::check::{Checked, body_unshareable, expr_unshareable, walk, walk_expr};
 use std::collections::{HashMap, HashSet};
 
 /// The built-in functions that keep nothing they are given. `push` is looked at by itself.
@@ -64,6 +64,10 @@ impl Trips {
     /// May each trip of a loop with this body, in the function `owner`, free its text? `outside` knows the
     /// variables from outside the loop.
     pub fn free(&self, owner: &str, body: &[Stmt], checked: &Checked, outside: impl Fn(&str) -> bool) -> bool {
+        // Threads share one memory, so what may run on several of them has no rewind blocks.
+        if !body_unshareable(body, &self.users, &checked.unshareable) {
+            return false;
+        }
         let facts = self.look(body, checked);
         if facts.keeps || leaves(body, checked, outside) {
             return false;
@@ -97,7 +101,7 @@ impl Trips {
             &mut |e| {
                 let frees = match &e.kind {
                     ExprKind::Rewind(_) => !e.ty.is_heap(),
-                    ExprKind::Call(n, args) => matches!(n.as_str(), "print!" | "show!") && print_frees(args, &self.users, checked),
+                    ExprKind::Call(n, args) => matches!(n.as_str(), "print!" | "show!") && !self.users.contains(n) && print_frees(args, &self.users, checked),
                     _ => false,
                 };
                 if frees && !freed.contains(&std::ptr::from_ref(e)) {
@@ -121,7 +125,6 @@ impl Trips {
                 match &e.kind {
                     ExprKind::Str(parts) => facts.texts |= loud && parts.iter().any(|p| matches!(p, StrPart::Expr(_))),
                     ExprKind::Binary(BinOp::Add, ..) => facts.texts |= loud && e.ty == Ty::Str,
-                    ExprKind::Index(base, _) => facts.texts |= loud && base.ty == Ty::Str,
                     ExprKind::Invoke(..) | ExprKind::Method { .. } => facts.keeps = true,
                     ExprKind::Call(n, _) if self.users.contains(n) => {
                         if loud {

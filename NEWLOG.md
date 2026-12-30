@@ -84,6 +84,14 @@ The README says how to install a beta. Installing the stable release again takes
 - **Risks found in testing:** none.
 - **If you use it:** which of the threads is first can still change from run to run.
 
+### Text that grows inside `each`
+
+- **What it is:** a function that makes text with `+=` and is called from an `each` ran on several threads, which used
+  the same memory at once. The program gave wrong results, said "out of memory" or crashed. Now it runs on one thread.
+- **How to use it:** nothing to do. In 2.1.0, write `s = s + "..."` instead of `s += "..."` in such a function.
+- **Risks found in testing:** none.
+- **If you use it:** such an `each` can take longer than before, because one thread does all of it.
+
 ### Known problems that are not new
 
 - Also in 2.1.0: a function that calls itself without end inside an `each` loop crashes the program without a message.
