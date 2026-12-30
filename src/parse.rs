@@ -660,6 +660,10 @@ impl Parser {
             if !first.is_empty() && is(start + 1, sign) && is(start + 2, sign) && !tok(start + 2).space && (at == start + 2 || at == start + 3) {
                 return say(start + 1, 2, format!("BackTape has no '{sign}{sign}'"), &format!("write '{first} {sign}= 1'"));
             }
+            // Inside a larger statement the mistake is found at the second sign, or after it.
+            if let Some(i) = [at.wrapping_sub(1), at.wrapping_sub(2)].into_iter().find(|i| *i > start && *i < at && is(*i, sign) && is(*i + 1, sign) && !tok(*i + 1).space) {
+                return say(i, 2, format!("BackTape has no '{sign}{sign}'"), &format!("'{sign}= 1' changes a variable, as a statement of its own"));
+            }
         }
         if is(at, ":") && e.msg.starts_with("expected '{'") {
             return e.help_if_none("a block goes between '{' and '}'");
@@ -734,6 +738,8 @@ impl Parser {
         if self.eat_kw("return") {
             let value = match self.peek() {
                 Tok::Newline | Tok::Eof | Tok::Punct(";" | "}" | ">]") => None,
+                // `1 => return  2 => x` on one line: the 2 is the next arm.
+                _ if self.starts_arm() => None,
                 _ => Some(self.values()?),
             };
             return Ok(Stmt::Return(value, line));
@@ -863,6 +869,8 @@ impl Parser {
                 Tok::Punct("<<") => (Some(BinOp::Shl), 9),
                 Tok::Punct(">>") => (Some(BinOp::Shr), 9),
                 Tok::Punct("+") => (Some(BinOp::Add), 10),
+                // `1 => n  -1 => x` on one line: the -1 is the next arm.
+                Tok::Punct("-") if self.starts_arm() => return Ok(lhs),
                 Tok::Punct("-") => (Some(BinOp::Sub), 10),
                 Tok::Punct("*") => (Some(BinOp::Mul), 11),
                 Tok::Punct("/") => (Some(BinOp::Div), 11),
@@ -1013,11 +1021,14 @@ impl Parser {
         }
     }
 
-    /// Is the next thing an arm of a `match`: `1, 2 =>`, `"a" =>`, `Red =>` or `Circle(r) =>`?
+    /// Is the next thing an arm of a `match`: `1, -2 =>`, `"a" =>`, `Red =>` or `Circle(r) =>`?
     fn starts_arm(&self) -> bool {
         let is = |i: usize, p: &str| matches!(self.peek_at(i), Tok::Punct(x) if *x == p);
         let mut i = 0;
         loop {
+            if is(i, "-") && matches!(self.peek_at(i + 1), Tok::Int(_)) {
+                i += 1;
+            }
             if !matches!(self.peek_at(i), Tok::Int(_) | Tok::Str(_) | Tok::Ident(_)) {
                 return false;
             }
