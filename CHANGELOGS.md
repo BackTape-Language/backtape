@@ -19,6 +19,7 @@ The newest section is the notes of the next release.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Fixed:** when several threads of a program stopped at the same moment, their messages were mixed or came twice. Now
   the first one writes its message and ends the program.
+- **Less memory for maps:** `counts[w] = ...` in a rewind block copied the key each time. Now only a new key is copied.
 - **Faster builds:** `-O3` and `--hypo` builds take about half the time or less. Large functions also get checks removed
   that were kept before, because the compiler now counts only the registers a function still uses.
 - **Hyper-O: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs, as an optional

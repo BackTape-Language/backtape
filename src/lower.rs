@@ -1235,7 +1235,7 @@ impl<'a> Lowerer<'a> {
                 let map = self.expr(cx, base)?;
                 let map = Op::V(cx.copy(map));
                 let k = self.expr(cx, index)?;
-                let mut k = Op::V(cx.copy(k));
+                let k = Op::V(cx.copy(k));
                 let mut v = self.expr(cx, value)?;
                 let text = Op::C((**key == Ty::Str) as i64);
                 if let Some(op) = op {
@@ -1243,10 +1243,9 @@ impl<'a> Lowerer<'a> {
                     let old = self.call(cx, "__map_get", vec![map, k, text, place], true)?;
                     v = self.binary(cx, op, &target.ty, old, v, line)?;
                 }
-                // What the map keeps must live as long as the map does.
-                if key.is_heap() || target.ty.is_heap() {
+                // What the map keeps must live as long as the map does. `__map_set` sees to a new key itself.
+                if target.ty.is_heap() {
                     let d = cx.load(map, 0, 8);
-                    k = self.promote(cx, k, key, d)?;
                     v = self.promote(cx, v, &target.ty, d)?;
                 }
                 self.call(cx, "__map_set", vec![map, k, v, text], false)?;

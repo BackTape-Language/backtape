@@ -554,7 +554,7 @@ fn __map_index(m: int, size: int, text: int) {
     }
 }
 
-// The caller has already put `key` and `value` where they live long enough.
+// The caller has already put `value` where it lives long enough; a new key is seen to here.
 fn __map_set(m: int, key: int, value: int, text: int) {
     slot := __map_slot(m, key, text)
     n := peek64(slot)
@@ -562,6 +562,8 @@ fn __map_set(m: int, key: int, value: int, text: int) {
         poke64(peek64(peek64(m + 24) + 24) + (n - 1) * 8, value)
         return
     }
+    // The map keeps a new key as long as it lives itself. For a key it has, nothing is copied.
+    if text != 0 { key = __promote_str(key, peek64(m)) }
     __list_push(peek64(m + 16), key)
     __list_push(peek64(m + 24), value)
     len := peek64(m + 8) + 1

@@ -1,0 +1,10 @@
+// The key is made in the rewind block, so the map must keep a copy: of each new key, and of no other.
+counts: {str: int} := {}
+for i in 0..400000 {
+    [<
+        key := "key {i % 3}"
+        counts[key] = (counts[key] ?? 0) + 1
+        0
+    >]
+}
+print! counts
