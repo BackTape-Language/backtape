@@ -279,6 +279,9 @@ fn crashes_say_what_and_where() {
         ("readnums.bt", "x := 1\nns := read! \"no_such_file.txt\", 3\n".into(), "readnums.bt:2: cannot open 'no_such_file.txt'"),
         ("writeall.bt", "x := 1\nwrite! \"no_such_folder/out.txt\", \"a\"\n".into(), "writeall.bt:2: cannot write 'no_such_folder/out.txt'"),
         ("deep.bt", "fn f(n: int) -> int { 1 + f(n) }\nprint! f(1)\n".into(), "recursion is too deep"),
+        // Each thread has a stack of its own.
+        ("threads.bt", "fn f(n: int) -> int { f(n + 1) + 1 }\nprint! each i in 0..2000 -> f(i)\n".into(), "recursion is too deep"),
+        ("one.bt", "fn f(n: int) -> int { if n < 0 { 0 } else { f(n + 1) + 1 } }\nprint! each i in 0..2000 -> f(if i == 1999 { 1 } else { -1 })\n".into(), "recursion is too deep"),
         (
             "loop.bt",
             "type R { f: fn(R) -> int }\nr := R { f: fn(r: R) -> int { 1 + r.f(r) } }\nprint! r.f(r)\n".into(),

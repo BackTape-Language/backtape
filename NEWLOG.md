@@ -74,7 +74,10 @@ The README says how to install a beta. Installing the stable release again takes
 - **Risks found in testing:** none.
 - **If you use it:** which of the threads is first can still change from run to run.
 
-### Known problems that are not new
+### Endless recursion inside `each`
 
-- Also in 2.1.0: a function that calls itself without end inside an `each` loop crashes the program without a message.
-  Outside `each`, the program says "recursion is too deep".
+- **What it is:** a function that calls itself without end inside an `each` loop crashed the program without a message.
+  Now the program says "recursion is too deep", as it does outside `each`.
+- **How to use it:** nothing to do.
+- **Risks found in testing:** none.
+- **If you use it:** inside `each` a function can go less deep than outside, because each thread has a smaller stack.
