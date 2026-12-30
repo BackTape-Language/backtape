@@ -19,6 +19,7 @@ The newest section is the notes of the next release.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Fixed:** when several threads of a program stopped at the same moment, their messages were mixed or came twice. Now
   the first one writes its message and ends the program.
+- **Less memory for maps:** `counts[w] = ...` in a rewind block copied the key each time. Now only a new key is copied.
 - **Hyper-O: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs, as an optional
   feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+2`, or `all`; `hypero` is accepted for `hypo`.
   This version has part 1, `deep`, part 2, `simd`, part 3, `threads`, part 4, `memo`, part 5, `ahead`, and part 6,
