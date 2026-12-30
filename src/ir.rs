@@ -195,6 +195,10 @@ pub enum Inst {
     /// What a `Race` leaves: the rounds it took (0), then its results.
     #[cfg(feature = "hypo")]
     Lane(V, usize),
+    /// `d = if x k y { a } else { b }` without a jump. `k` is a comparison, or `And` for `x & y != 0`. If the last
+    /// field is true, it is `a + 1` instead of `a`, which only arm64 can do. Made right before machine code is written.
+    #[cfg(feature = "hypo")]
+    Pick(BinK, V, Op, Op, Op, Op, bool),
 }
 
 /// What `Inst::Lanes` does. An operation is named by its place in `ops`.
@@ -314,7 +318,7 @@ impl Inst {
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d,
             Store(..) | Escape(..) => None,
             #[cfg(feature = "hypo")]
-            Lanes(d, _) | Entry(d) | Race(d, _) | Lane(d, _) => Some(*d),
+            Lanes(d, _) | Entry(d) | Race(d, _) | Lane(d, _) | Pick(_, d, ..) => Some(*d),
         }
     }
 
@@ -326,7 +330,7 @@ impl Inst {
             Call(d, ..) | CallPtr(d, ..) | CallExt(d, ..) => *d = Some(v),
             Store(..) | Escape(..) => {}
             #[cfg(feature = "hypo")]
-            Lanes(d, _) | Entry(d) | Race(d, _) | Lane(d, _) => *d = v,
+            Lanes(d, _) | Entry(d) | Race(d, _) | Lane(d, _) | Pick(_, d, ..) => *d = v,
         }
     }
 
@@ -350,6 +354,13 @@ impl Inst {
                 f(d);
             }
             Escape(a) => f(a),
+            #[cfg(feature = "hypo")]
+            Pick(_, _, a, b, c, d, _) => {
+                f(a);
+                f(b);
+                f(c);
+                f(d);
+            }
             #[cfg(feature = "hypo")]
             Lanes(_, l) => l.args.iter_mut().for_each(f),
             #[cfg(feature = "hypo")]

@@ -61,6 +61,9 @@ struct Asm {
     flags: bool,
     windows: bool,
     /// The block being written runs before the frame is built.
+    /// What the last `Pick` compared, and where its code ended.
+    #[cfg(feature = "hypo")]
+    picked: Option<(usize, BinK, Op, Op)>,
     #[cfg(feature = "hypo")]
     early: bool,
     /// Where the last `Race` or `Lanes` left its results.
@@ -510,6 +513,11 @@ impl Asm {
     }
 
     fn inst(&mut self, f: &Frame, i: &Inst) {
+        // A move between two values in one register writes no code, but what was compared is another number then.
+        #[cfg(feature = "hypo")]
+        if self.picked.is_some_and(|p| i.def().is_some_and(|d| [p.2, p.3].contains(&Op::V(d)))) {
+            self.picked = None;
+        }
         match i {
             #[cfg(feature = "hypo")]
             Inst::Lanes(d, l) => self.lanes(f, *d, l),
@@ -517,6 +525,35 @@ impl Asm {
             Inst::Race(d, r) => self.race(f, *d, r),
             #[cfg(feature = "hypo")]
             Inst::Lane(d, n) => self.lane(f, *d, *n),
+            #[cfg(feature = "hypo")]
+            Inst::Pick(k, d, x, y, a, b, more) => {
+                // The flags may still be those of the `Pick` in front, because a move does not change them.
+                let same = self.picked == Some((self.text.len(), *k, *x, *y));
+                match k {
+                    _ if same => {}
+                    BinK::And => self.test(f, *x, *y),
+                    _ => self.compare(f, *k, *x, *y),
+                }
+                let mut cond = if *k == BinK::And { NE } else { condition(*k) };
+                // A 1 is a zero register plus 1.
+                let (mut a, mut b, mut more) = (a, b, *more);
+                if !more && *b == Op::C(1) {
+                    (a, b, cond, more) = (&Op::C(0), a, cond ^ 1, true);
+                } else if !more && *a == Op::C(1) {
+                    (a, more) = (&Op::C(0), true);
+                }
+                let no = self.get(f, *b, T0);
+                let yes = self.get(f, *a, T1);
+                let rd = Self::dest(f, *d);
+                if more {
+                    // csinc: the second one is what gets the 1, so they change places.
+                    self.put(0x9A800400 | (yes as u32) << 16 | (cond ^ 1) << 12 | (no as u32) << 5 | rd as u32);
+                } else {
+                    self.put(0x9A800000 | (no as u32) << 16 | cond << 12 | (yes as u32) << 5 | rd as u32); // csel
+                }
+                self.done(f, *d, rd);
+                self.picked = (![x, y].contains(&&Op::V(*d))).then_some((self.text.len(), *k, *x, *y));
+            }
             #[cfg(feature = "hypo")]
             Inst::Entry(d) => {
                 let rd = Self::dest(f, *d);
@@ -903,6 +940,17 @@ impl Asm {
         true
     }
 
+    /// `base + (index << shift)` with one instruction, if the next two are that. Returns whether they were.
+    #[cfg(feature = "hypo")]
+    fn scaled(&mut self, f: &Frame, insts: &[Inst]) -> bool {
+        let Some((d, base, index, by)) = crate::native::scaled(insts, &f.alloc.uses) else { return false };
+        let (n, m) = (self.get(f, base, T0), self.get(f, index, T1));
+        let rd = Self::dest(f, d);
+        self.rrr(0x8B000000 | (by as u32) << 10, rd, n, m); // add d, base, index, lsl #by
+        self.done(f, d, rd);
+        true
+    }
+
     fn epilogue(&mut self, f: &Frame) {
         if f.alloc.saved.is_empty() && f.alloc.fp_saved.is_empty() {
             self.put(0x910003BF); // mov sp, x29
@@ -1052,6 +1100,7 @@ impl Asm {
             #[cfg(feature = "hypo")]
             {
                 self.early = delay.as_ref().is_some_and(|d| d.early[b]);
+                self.picked = None;
             }
             let next = order.get(oi + 1).copied();
             let block = &func.blocks[b];
@@ -1094,6 +1143,11 @@ impl Asm {
                 #[cfg(feature = "hypo")]
                 if crate::opt::deep() && self.element(&frame, &block.insts[at..n]) {
                     at += 3;
+                    continue;
+                }
+                #[cfg(feature = "hypo")]
+                if crate::opt::deep() && self.scaled(&frame, &block.insts[at..n]) {
+                    at += 2;
                     continue;
                 }
                 self.inst(&frame, &block.insts[at]);
@@ -1226,7 +1280,7 @@ impl Asm {
 }
 
 pub fn generate(module: &Module, target: Target) -> Code {
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), flags: false, windows: target.windows(), #[cfg(feature = "hypo")] early: false, #[cfg(feature = "hypo")] results: Vec::new() };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), jumps: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), flags: false, windows: target.windows(), #[cfg(feature = "hypo")] picked: None, #[cfg(feature = "hypo")] early: false, #[cfg(feature = "hypo")] results: Vec::new() };
     // Entry: record the arguments, then run main, which never returns. A library has none.
     if module.exports.is_empty() {
         if target == Target::LinuxArm {
@@ -1262,7 +1316,9 @@ pub fn generate(module: &Module, target: Target) -> Code {
         }
         #[cfg(feature = "hypo")]
         if crate::opt::deep() {
+            let fast = crate::hypo_pick::run(&mut f, true);
             crate::hypo_shape::turn_loops(&mut f);
+            crate::hypo_shape::go_on(&mut f, &fast);
         }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();
@@ -1367,6 +1423,23 @@ mod tests {
         let frame = words.iter().position(|&w| w == 0xA9BF7BFD).expect("a frame is built somewhere");
         let ret = words.iter().position(|&w| w == 0xD65F03C0).expect("a return");
         assert!(ret < frame, "the early ret ({ret}) must come before the frame ({frame}): {words:08x?}");
+    }
+
+    #[cfg(feature = "hypo")]
+    #[test]
+    fn picks_share_a_comparison_only_while_it_holds() {
+        let pick = |d: V| Inst::Pick(BinK::And, d, Op::V(0), Op::C(16), Op::C(5), Op::C(7), false);
+        let tests = |between: Vec<Inst>| {
+            let sum = vec![Inst::Bin(BinK::Add, 4, Op::V(2), Op::V(3)), Inst::Bin(BinK::Add, 4, Op::V(4), Op::V(1))];
+            let insts = [vec![pick(2)], between, vec![pick(3)], sum].concat();
+            let f = Func { name: "f".into(), params: 2, nvregs: 5, blocks: vec![Block { insts, term: Term::Ret(Op::V(4)) }] };
+            let code = generate(&Module { funcs: vec![f], main: 0, guard: vec![false], ..Default::default() }, Target::MacArm);
+            // tst x, #16
+            code.text[code.starts[0]..].chunks(4).filter(|w| u32::from_le_bytes((*w).try_into().unwrap()) & 0xFFFF_FC1F == 0xF27C_001F).count()
+        };
+        assert_eq!(tests(vec![]), 1);
+        assert_eq!(tests(vec![Inst::Bin(BinK::Lt, 1, Op::V(1), Op::C(9))]), 2);
+        assert_eq!(tests(vec![Inst::Mov(0, Op::V(1))]), 2);
     }
 
     use super::*;

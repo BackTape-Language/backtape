@@ -659,6 +659,18 @@ pub fn element(insts: &[Inst], uses: &[u32]) -> Option<(Op, Op)> {
     Some((Op::V(*base), *index))
 }
 
+/// The result, the base, the index and the shift, if `insts` start with `base + (index << shift)` and nothing else needs
+/// the shifted number.
+#[cfg(feature = "hypo")]
+pub fn scaled(insts: &[Inst], uses: &[u32]) -> Option<(V, Op, Op, u8)> {
+    let [Inst::Bin(BinK::Shl, t, index @ Op::V(_), Op::C(by @ 1..=3)), Inst::Bin(BinK::Add, d, a @ Op::V(_), b @ Op::V(_)), ..] = insts else { return None };
+    let base = if *b == Op::V(*t) { a } else { b };
+    if a == b || ![a, b].contains(&&Op::V(*t)) || uses[*t as usize] != 1 {
+        return None;
+    }
+    Some((*d, *base, *index, *by as u8))
+}
+
 /// The number and the bits, if a block ends in `number & bits == 0` or `!= 0`. Which of the two it is, the caller
 /// knows from that comparison.
 #[cfg(feature = "hypo")]

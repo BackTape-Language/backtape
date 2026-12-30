@@ -335,6 +335,11 @@ mod with_the_feature {
         all_do_what_they_did("shape", include_str!("shape.txt"), "1");
     }
 
+    #[test]
+    fn choices_without_a_jump_do_what_they_did() {
+        all_do_what_they_did("picks", include_str!("picks.txt"), "1");
+    }
+
     /// A program that asks for nothing becomes what it says; one that asks is built normally.
     #[test]
     fn a_program_runs_ahead_only_when_it_asks_for_nothing() {

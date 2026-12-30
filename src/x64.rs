@@ -83,6 +83,9 @@ struct Asm {
     own: (u32, bool),
     abi: &'static Abi,
     /// The block being written runs before the frame is built.
+    /// What the last `Pick` compared, where its code ended, and the condition.
+    #[cfg(feature = "hypo")]
+    picked: Option<(usize, BinK, Op, Op, u8)>,
     #[cfg(feature = "hypo")]
     early: bool,
     /// Whether loops on lanes also get a form for AVX2, and the calls that ask the processor for it.
@@ -408,6 +411,19 @@ impl Asm {
                 }
             }
         }
+    }
+
+    /// `base + (index << shift)` with one instruction, if the next two are that. Returns whether they were.
+    #[cfg(feature = "hypo")]
+    fn scaled(&mut self, f: &Frame, insts: &[Inst]) -> bool {
+        let Some((d, base, index, by)) = crate::native::scaled(insts, &f.alloc.uses) else { return false };
+        let (n, m) = (self.get(f, base, RAX), self.get(f, index, RCX));
+        let r = Self::dest(f, d);
+        // lea r, [base + index << by + 0]: with a distance, because some bases mean something else without one.
+        self.byte(0x48 | (r >> 3) << 2 | (m >> 3) << 1 | n >> 3);
+        self.bytes(&[0x8D, 0x44 | (r & 7) << 3, by << 6 | (m & 7) << 3 | n & 7, 0]);
+        self.done(f, d, r);
+        true
     }
 
     /// The load or store of one element of a list: `mov` with `[base + 8 * index]`.
@@ -1244,6 +1260,11 @@ impl Asm {
     }
 
     fn inst(&mut self, f: &Frame, i: &Inst) {
+        // A move between two values in one register writes no code, but what was compared is another number then.
+        #[cfg(feature = "hypo")]
+        if self.picked.is_some_and(|p| i.def().is_some_and(|d| [p.2, p.3].contains(&Op::V(d)))) {
+            self.picked = None;
+        }
         match i {
             #[cfg(feature = "hypo")]
             Inst::Lanes(d, l) => self.lanes(f, *d, l),
@@ -1253,6 +1274,44 @@ impl Asm {
             Inst::Lane(d, _) => {
                 self.pop(RAX);
                 self.done(f, *d, RAX);
+            }
+            #[cfg(feature = "hypo")]
+            Inst::Pick(k, d, x, y, a, b, _) => {
+                // The flags may still be those of the `Pick` in front, because a move does not change them.
+                let same = self.picked.filter(|p| p.0 == self.text.len() && (p.1, p.2, p.3) == (*k, *x, *y)).map(|p| p.4);
+                let turned = same.is_none() && *a == Op::C(0);
+                let (yes, no) = if turned { (*b, *a) } else { (*a, *b) };
+                let used = [*x, *y, yes].map(|op| if let Op::V(v) = op { Some(f.alloc.loc[v as usize]) } else { None });
+                let rd = match f.alloc.loc[*d as usize] {
+                    Loc::Reg(r) if !used.contains(&Some(Loc::Reg(r))) => r,
+                    _ => RDX,
+                };
+                // `imm` makes a zero with an instruction that changes the flags.
+                let zero = |asm: &mut Asm, r: u8| {
+                    asm.rex(false, 0, r, false);
+                    asm.byte(0xB8 | r & 7);
+                    asm.word(0);
+                };
+                if no == Op::C(0) && same.is_some() { zero(self, rd) } else { self.into(f, no, rd) }
+                let cc = match k {
+                    _ if same.is_some() => same.unwrap_or(NE),
+                    BinK::And => {
+                        self.test(f, *x, *y);
+                        NE
+                    }
+                    _ => self.compare(f, *k, *x, *y),
+                };
+                let cmov = [0x0F, 0x40 | (cc ^ turned as u8)];
+                match self.src(f, yes, RAX) {
+                    Src::Mem(m) => self.rm(true, &cmov, rd, RBP, m),
+                    Src::Reg(r) => self.rr(true, &cmov, rd, r),
+                    Src::Imm(c) => {
+                        if c == 0 { zero(self, RAX) } else { self.imm(RAX, c as i64) }
+                        self.rr(true, &cmov, rd, RAX);
+                    }
+                }
+                self.done(f, *d, rd);
+                self.picked = (![x, y].contains(&&Op::V(*d))).then_some((self.text.len(), *k, *x, *y, cc));
             }
             #[cfg(feature = "hypo")]
             Inst::Entry(d) => {
@@ -1670,6 +1729,7 @@ impl Asm {
             #[cfg(feature = "hypo")]
             {
                 self.early = delay.as_ref().is_some_and(|d| d.early[b]);
+                self.picked = None;
             }
             let next = order.get(oi + 1).copied();
             let block = &func.blocks[b];
@@ -1703,6 +1763,11 @@ impl Asm {
                 #[cfg(feature = "hypo")]
                 if crate::opt::deep() && self.element(&frame, &block.insts[at..count]) {
                     at += 3;
+                    continue;
+                }
+                #[cfg(feature = "hypo")]
+                if crate::opt::deep() && self.scaled(&frame, &block.insts[at..count]) {
+                    at += 2;
                     continue;
                 }
                 self.inst(&frame, &block.insts[at]);
@@ -1813,7 +1878,7 @@ impl Asm {
 
 pub fn generate(module: &Module, target: Target) -> Code {
     let abi = if target == Target::WindowsX64 { &WIN } else { &SYSV };
-    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), abi, #[cfg(feature = "hypo")] early: false, #[cfg(feature = "hypo")] wide: crate::opt::hypo().0 & crate::hypo::Parts::CPU != 0, #[cfg(feature = "hypo")] asks: Vec::new() };
+    let mut asm = Asm { text: Vec::new(), relocs: Vec::new(), calls: Vec::new(), addresses: Vec::new(), floats: floats(module), own: Default::default(), abi, #[cfg(feature = "hypo")] picked: None, #[cfg(feature = "hypo")] early: false, #[cfg(feature = "hypo")] wide: crate::opt::hypo().0 & crate::hypo::Parts::CPU != 0, #[cfg(feature = "hypo")] asks: Vec::new() };
     // Entry: record the arguments, then run main, which never returns. A library has none.
     if module.exports.is_empty() {
         match target {
@@ -1862,7 +1927,9 @@ pub fn generate(module: &Module, target: Target) -> Code {
         }
         #[cfg(feature = "hypo")]
         if crate::opt::deep() {
+            let fast = crate::hypo_pick::run(&mut f, false);
             crate::hypo_shape::turn_loops(&mut f);
+            crate::hypo_shape::go_on(&mut f, &fast);
         }
         let id = starts.len() - 1;
         asm.own = module.exports.iter().position(|e| e.1 == id).and_then(|i| module.floats.get(i)).copied().unwrap_or_default();

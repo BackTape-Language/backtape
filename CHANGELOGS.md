@@ -62,6 +62,12 @@ The newest section is the notes of the next release.
   A number that is never negative needs fewer steps for `/` and `%` by a constant. `bt` works out which numbers those
   are, also from overflow checks that passed. That takes 43% (M5) and 45% (Xeon) off a loop that makes random numbers,
   and 33% and 44% off one that adds up digits.
+  An `if` in a loop that only counts, such as `if x < limit { a += 1 } else { b += 3 }`, no longer jumps, and neither does
+  an `x % 2` test that changes `x` itself. A processor guesses which way a jump goes, and a wrong guess costs more than
+  doing both. With choices it cannot guess, counting takes 46% (M5) and 47% (Xeon) less time, and the program that counts
+  Collatz steps 30% and 45%. Choices that are easy to guess mostly stay as fast; the worst case measured, a loop that
+  does nothing else, took 24% and 38% longer. Other choices, such as those of a binary search, keep their jump, because
+  there the loss would be larger. Counters that overflow stop at the same trip, with the same message.
 - **Hyper-O part 2, `simd`.** Loops that calculate each element of a list by itself, such as
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
