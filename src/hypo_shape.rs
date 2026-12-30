@@ -4,7 +4,7 @@
 //! ends it needs no frame there. `overwritten` drops what is written and never read. `turn_loops` puts the
 //! test of a loop at its end, which saves a jump on every trip.
 
-use crate::hypo_simd::live_in;
+use crate::native::live_in;
 use crate::ir::*;
 use crate::opt3::{dominates, dominators};
 
