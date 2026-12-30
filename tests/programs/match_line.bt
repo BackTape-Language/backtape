@@ -1,0 +1,14 @@
+// Arms on one line: the next arm may start with a negative number, and `return` may stand alone.
+fn f(n: int) -> int { match n { 1 => return 5  -1, -2 => { return 6 }  3 => return 7 }; 0 }
+fn g!(n: int) { match n { 1 => return  -2 => print! "minus two"  3 => return  else => print! "other" }; print! "after {n}" }
+for n in [1, -1, -2, 3, 4] {
+    print! f(n)
+    g!(n)
+}
+n := 1
+m := 0
+match n { 1 => m = n  -1 => m = 9 }
+print! m, n -1, n - 1, [n, -1]
+word := "b"
+match word { "a" => m = n - 1  "b" => m = n -1  else => m = 3 }
+print! m

@@ -261,3 +261,4 @@ fn __job_size() -> int { 56 }
 fn __par_begin(jobs: int, threads: int) { }
 fn __par_end(jobs: int, threads: int) { }
 fn __thread_entry(job: int) -> int { __slices(job) }
+fn __stand_in(job: int) -> int { __slices(job) }

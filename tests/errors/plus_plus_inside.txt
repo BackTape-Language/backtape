@@ -1,0 +1,20 @@
+plus_plus_inside.bt:3:7: error: BackTape has no '++'
+  m := n++
+        ^^
+  help: '+= 1' changes a variable, as a statement of its own
+plus_plus_inside.bt:4:6: error: BackTape has no '++'
+  xs[0]++
+       ^^
+  help: '+= 1' changes a variable, as a statement of its own
+plus_plus_inside.bt:5:7: error: BackTape has no '--'
+  k := n--
+        ^^
+  help: '-= 1' changes a variable, as a statement of its own
+plus_plus_inside.bt:6:9: error: BackTape has no '++'
+  print! n++
+          ^^
+  help: '+= 1' changes a variable, as a statement of its own
+plus_plus_inside.bt:7:20: error: expected a value, found '+'
+  print! n - -1, n + +
+                     ^
+5 mistakes

@@ -900,7 +900,8 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   byte `n mod 256`, and `upper` and `lower` change only `a` to `z`. `for c in s` gives whole characters.
 - Functions calling each other can go about a million deep for a small one, and 500,000 under
   `bt run --interpret`; past that the program stops with `recursion is too deep`, naming no line.
-  Inside `each` it is less, because each thread has a stack of 16 MB.
+  Inside `each` each thread has a stack of its own, of 16 MB (64 MB on Windows). So on macOS it is about a
+  quarter of that, on Linux with its usual main stack of 8 MB about twice as much.
 - A `[bool]` takes one byte per item, other lists eight. A list built with `push` grows by copying, and
   the old copy stays until its block ends, so a 20-million `push` sieve peaks at about 55 MB; a list made
   whole (`each i in 0..n -> true`) takes 21.8 MB.
@@ -910,8 +911,11 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 - Files read by `lines!` and `chunks!` come back a piece at a time, but `read!` and `lines(text)` still
   hold everything. A file cannot be stored, returned, or used inside a closure or an `each` body; see
   **Files, a piece at a time**.
-- Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
-  until its block ends: 100 million pushes use about 1.8 GB.
+- Memory is given back at the end of a rewind block, and after each trip of a loop that makes text, if only text,
+  numbers and bools leave the trip and no text from outside grows with `+=`. The compiler has to be sure of that: a
+  loop keeps its text until the block around it ends if it can call itself again, or if it calls a closure, a
+  function of another library, or a function that stores a list, map, record or closure. A list that keeps growing
+  keeps its old copies until its block ends: 100 million pushes use about 1.8 GB.
 - Closures cannot do I/O.
 - `==` looks inside lists, maps, records, tuples and enums. Functions and files cannot be compared, and
   `<` is for numbers and text only.

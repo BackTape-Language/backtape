@@ -1994,7 +1994,7 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
         job := jobs + t * size_of_job
         handle := peek64(job + 48)
         // A thread that could not start leaves its share to us.
-        if handle == 0 { __thread_entry(job) } else { __os_join(handle) }
+        if handle == 0 { __stand_in(job) } else { __os_join(handle) }
         t += 1
     }
     __par_end(jobs, threads)
@@ -2119,6 +2119,8 @@ os "exe" {
         __unguard_stack(low)
         0
     }
+    // The main thread has no guard, and must not get one: its stack is larger and in use.
+    fn __stand_in(job: int) -> int { __slices(job) }
 }
 
 // Recursion in a function is stopped by comparing the stack pointer with one address, the end of the main thread's
@@ -2126,15 +2128,17 @@ os "exe" {
 // touch: a thread that recurses too deep touches it, and the system calls the handler. That costs nothing until then.
 os "macos" "linux-exe" {
     fn __too_deep(signal: int, info: int, context: int) {
-        // The handler's stack is the low end of the stack of the thread that faulted. This never goes back to the
-        // program, so what the system kept in `context` for that is free to use.
+        // The handler's stack is the low end of the stack of the thread that faulted; the main thread has none, which
+        // gives 0. This never goes back to the program, so what the system kept in `context` for that is free to use.
         __signal_stack(0, context)
         low := peek64(context)
         at := __fault_address(info)
         // Up to 16 KB more, where the untouchable part has to start at a page.
-        if at >= low and at < low + 1130496 { __stack_overflow() }
+        if low != 0 and at >= low + 65536 and at < low + 1130496 { __stack_overflow() }
         // Another fault ends the program the way it does without a handler.
         __on_fault(0, context)
+        __raise(signal)
+        // The first process of a container ignores what it sends itself, but not this.
         poke64(0, 0)
     }
     fn __watch_stacks(space: int) { __on_fault(__funcptr("__too_deep"), space) }
@@ -2377,6 +2381,8 @@ os "macos" {
     extern "libSystem" "_mprotect" fn __c_protect(at: int, n: int, how: int) -> int
     extern "libSystem" "_sigaltstack" fn __c_signal_stack(new: int, old: int) -> int
     extern "libSystem" "_sigaction" fn __c_on_signal(signal: int, new: int, old: int) -> int
+    extern "libSystem" "_raise" fn __c_raise(signal: int) -> int
+    fn __raise(signal: int) { __c_raise(signal) }
     fn __signal_stack(new: int, old: int) { __c_signal_stack(new, old) }
     fn __fault_address(info: int) -> int { peek64(info + 24) }
     // SIGBUS and SIGSEGV; SA_ONSTACK, SA_NODEFER and SA_SIGINFO.
@@ -2511,6 +2517,8 @@ os "linux-x64" {
     fn __nr_sigprocmask() -> int { 14 }
     fn __nr_sigaction() -> int { 13 }
     fn __nr_sigaltstack() -> int { 131 }
+    fn __nr_getpid() -> int { 39 }
+    fn __nr_kill() -> int { 62 }
     fn __nr_mprotect() -> int { 10 }
     fn __nr_sigtimedwait() -> int { 128 }
 }
@@ -2537,6 +2545,8 @@ os "linux-arm64" {
     fn __nr_sigprocmask() -> int { 135 }
     fn __nr_sigaction() -> int { 134 }
     fn __nr_sigaltstack() -> int { 132 }
+    fn __nr_getpid() -> int { 172 }
+    fn __nr_kill() -> int { 129 }
     fn __nr_mprotect() -> int { 226 }
     fn __nr_sigtimedwait() -> int { 137 }
 }
@@ -2803,6 +2813,7 @@ os "linux-exe" {
             syscall!(__nr_futex(), handle, 0, v, 0, 0, 0)
         }
     }
+    fn __raise(signal: int) { syscall!(__nr_kill(), syscall!(__nr_getpid()), signal) }
     fn __signal_stack(new: int, old: int) { syscall!(__nr_sigaltstack(), new, old) }
     fn __fault_address(info: int) -> int { peek64(info + 16) }
     // SIGBUS and SIGSEGV; SA_ONSTACK, SA_NODEFER, SA_SIGINFO and SA_RESTORER. x64 insists on a function that ends

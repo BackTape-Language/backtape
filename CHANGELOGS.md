@@ -19,8 +19,18 @@ The newest section is the notes of the next release.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Fixed:** a function that calls itself without end inside an `each` crashed the program without a message. Now it says
   "recursion is too deep", as it does everywhere else.
+- **Fixed:** arms of a `match` on one line that start with a negative number, as in `1 => a  -1 => b`, or follow a bare
+  `return`. The first was read as `a - 1`, the second as `return 2`.
+- `y := x++` and `x[0]++` say what to write instead, as `x++` did.
 - **Fixed:** when several threads of a program stopped at the same moment, their messages were mixed or came twice. Now
   the first one writes its message and ends the program.
+- **Fixed:** a function that makes text with `+=` and is called from an `each` ran on several threads, which used the
+  same memory at once. The program gave wrong results, said "out of memory" or crashed. 2.1.0 has this fault too; there,
+  write `s = s + "..."` instead.
+- **Less memory for loops that make text:** each trip of a `for` or `while` loop now frees the text it made, where only
+  text, numbers and bools leave the trip. Before, a loop needed `[< ... >]` around its body for that. The output is the
+  same. Loops that store lists, maps, records or closures, that grow a text with `+=`, that can call themselves again,
+  or that call closures or functions of other libraries work as before.
 - **Less memory for maps:** `counts[w] = ...` in a rewind block copied the key each time. Now only a new key is copied.
 - **Faster builds:** `-O3` and `--hypo` builds take about half the time or less. Large functions also get checks removed
   that were kept before, because the compiler now counts only the registers a function still uses.

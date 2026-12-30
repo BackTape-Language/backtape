@@ -643,6 +643,60 @@ def tight_numbers(seed):
     out += [f"print! work({number()}, {number()}, {number()})" for _ in range(6)]
     return "\n".join(out) + "\n"
 
+def text_loops(seed):
+    """Loops that make text, twice: as they are, and with a list of lists that grows, which keeps the text of each
+    trip. Whether a trip frees its text may never show, so a program that prints DIFFERENT has found a mistake."""
+    r = random.Random(seed)
+    helpers = """fn tag(n: int) -> str { "<{n}>" }
+fn stash(rows: [[int]], xs: [int]) { rows.push(xs) }
+fn pick(words: [str], n: int) -> str {
+for i, w in words { if len("{w}{i}") > n { return w } }
+"none"
+}
+fn listed(n: int) -> [int] {
+for i in 0..9 { if len("{i * n}") > 1 { return [i, n] } }
+[]
+}
+"""
+    def text():
+        return r.choice(['"{i}"', '"t{n}"', 't', 't', 'last', 'tag(i)', 'tag(n % 7)', 'pick(seen, i)', 'pick(["ab", "abc"], n % 5)', '"{t}{t}"',
+                         'str(n * i)', 'upper(t)', 'repeat(t, 2)', '(by[t] ?? "no")', 'join(["a", t], "-")', '"{xs}"', 't[0..1]'])
+    def lines(depth):
+        out = []
+        for _ in range(r.randrange(1, 6)):
+            pick = r.random()
+            if pick < 0.45:
+                out.append(r.choice([f"last = {text()}", f"seen.push({text()})", f"by[{text()}] = {text()}", f"box.name = {text()}", f"t = {text()}",
+                                     f"n = (n + len({text()})) % 1000", f"if len({text()}) > 3 {{ last = t }}", "last, n = (t, n + 1)"]))
+            elif pick < 0.6:
+                out.append(r.choice([f"t += {text()}", f"if len(last) < 200 {{ last += {text()} }}", f"if len(last) < 200 {{ last = last + {text()} }}",
+                                     "xs.push(i)", "n += sum(xs) % 7", "box.items.push(i)", f"n += [< len({text()}) >]", "n += len(seen)"]))
+            elif pick < 0.8:
+                out.append(f"if n % {r.randrange(2, 6)} == {r.randrange(3)} {{ {r.choice(['continue', 'break', 'return ' + text()])} }}")
+            elif depth < 2:
+                out += block(depth + 1)
+        return out
+    loops = iter(range(10**6))
+    def block(depth):
+        at = next(loops)
+        j = f"j{at}"
+        kind = r.randrange(4)
+        head = [f"for {j} in 0..{r.randrange(1, 7)} {{", f"for {j}, w{at} in split(\"a,bb,ccc\", \",\") {{", f"{j} := 0\nwhile {j} < {r.randrange(1, 7)} {{\n{j} += 1", f"for {j} in [3, 1, 2] {{"][kind]
+        # A list that is stored and then changes would show a copy. One such line, so that nothing else refuses the loop.
+        store = r.choice(["rows.push(xs)", "stash(rows, xs)", "ys = xs", "box.items = xs", "ys, n = (xs, n)", "rows[0] = xs", "hold(xs)", "last = f(i)"]) + "\nxs.push(8)"
+        return [head, f"i := {j}", f"xs := [{j}]", f"t := {r.choice(['tag(i)', chr(34) + '{i}' + chr(34), chr(34) + 'k' + chr(34)])}", "OFF"] + lines(depth) + ([store] if r.random() < 0.4 else []) + ["}"]
+    out = [helpers, "type Box { name: str, items: [int] }"]
+    for f in range(r.randrange(1, 4)):
+        body = block(1) + (block(1) if r.random() < 0.5 else [])
+        for name, off in ((f"a{f}", ""), (f"b{f}", "off.push([0])\noff[0] = [0]")):
+            out += [f"fn {name}(n: int) -> str {{", 'i := 0', 't := "t"', 'last := ""', "xs := [n]", "ys := [n]", "seen := [\"s\"]", "by: {str: str} := {}", 'box := Box { name: "b", items: [] }',
+                    "rows := [[n]]", "off: [[int]] := []", 'f := fn(k: int) -> str { "{k}" }', "hold := fn(xs: [int]) { rows.push(xs) }"]
+            out += [off if x == "OFF" else x for x in body if x]
+            out += ['"{n} {t} {last} {xs} {ys} {seen} {by} {box} {rows}"', "}"]
+        for n in (0, r.randrange(1, 60)):
+            out += [f"r{f}_{n} := a{f}({n})", f"print! r{f}_{n}", f"if r{f}_{n} != b{f}({n}) {{ print! \"DIFFERENT\" }}"]
+    return "\n".join(out) + "\n"
+
 def fuzz_lists(first, count, make=list_loops, target=None):
     """-O0 against Hyper-O: output, message and exit code."""
     from concurrent.futures import ThreadPoolExecutor
@@ -676,7 +730,7 @@ def fuzz_lists(first, count, make=list_loops, target=None):
             # When several threads stop at once, their messages mix in another way each time.
             if "each i in" in make(seed) and said[0][0] not in (0, "build"):
                 said = [(s[0],) for s in said]
-            return seed, all(s == said[0] for s in said) and said[0][0] != "build", said[0][0]
+            return seed, all(s == said[0] for s in said) and said[0][0] != "build" and "DIFFERENT" not in str(said[0][1:2]), said[0][0]
     # macOS checks each new program for about 0.3 seconds before its first run, and only waits meanwhile.
     with ThreadPoolExecutor(12 if platform.system() == "Darwin" else 4) as pool:
         results = list(pool.map(one, range(first, first + count)))
@@ -702,7 +756,7 @@ def main():
         else:
             print("skipped: programs for Intel Macs, which need Rosetta")
     targets += ["wasm"] if NODE else []
-    failures = 0 if HALF == "intel" else fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) + fuzz_lists(first, count * 10, maps) + fuzz_lists(first, count * 10, signs) if HYPO else 0
+    failures = 0 if HALF == "intel" else fuzz_lists(first, count * 10) + fuzz_lists(first, count * 10, known_lists) + fuzz_lists(first, count * 10, maps) + fuzz_lists(first, count * 10, signs) + fuzz_lists(first, count * 5, text_loops) if HYPO else 0
     for t in (targets if HYPO else []):
         if t == "macos-x64" and HALF == "arm":
             failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
