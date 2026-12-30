@@ -16,7 +16,7 @@
 //! This runs on the way to machine code only: nothing else ever sees `Lanes`.
 
 use crate::ir::*;
-use crate::native::overflow_check;
+use crate::native::{live_in, overflow_check};
 use crate::opt3::{dominators, natural_loops};
 use std::collections::BTreeMap;
 
@@ -822,41 +822,6 @@ fn operands(op: &mut LaneOp, with: &mut dyn FnMut(&mut usize)) {
             with(m);
             with(a);
             with(b);
-        }
-    }
-}
-
-/// For each block, the registers whose value it or what follows still reads.
-pub fn live_in(f: &mut Func) -> Vec<Vec<u64>> {
-    let words = (f.nvregs as usize).div_ceil(64).max(1);
-    let mut live = vec![vec![0u64; words]; f.blocks.len()];
-    loop {
-        let mut changed = false;
-        for b in (0..f.blocks.len()).rev() {
-            let mut now = vec![0u64; words];
-            for t in f.blocks[b].term.targets() {
-                now.iter_mut().zip(&live[t]).for_each(|(a, b)| *a |= b);
-            }
-            let read = |now: &mut Vec<u64>, op: &Op| {
-                if let Op::V(v) = op {
-                    now[*v as usize / 64] |= 1 << (v % 64);
-                }
-            };
-            let block = &mut f.blocks[b];
-            block.term.each_use(&mut |op| read(&mut now, op));
-            for i in block.insts.iter_mut().rev() {
-                if let Some(d) = i.def() {
-                    now[d as usize / 64] &= !(1 << (d % 64));
-                }
-                i.each_use(&mut |op| read(&mut now, op));
-            }
-            if now != live[b] {
-                live[b] = now;
-                changed = true;
-            }
-        }
-        if !changed {
-            return live;
         }
     }
 }

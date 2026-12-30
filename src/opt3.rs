@@ -416,9 +416,13 @@ pub(crate) fn dominates(idom: &[usize], a: usize, mut b: usize) -> bool {
 pub fn licm(f: &mut Func) {
     let (mut order, mut idom, preds) = dominators(f);
     let mut loops = std::collections::VecDeque::from(natural_loops(f, &order, &idom, &preds));
+    // How often each register is written. Moving an instruction does not change that.
+    let mut defs = vec![0u32; f.nvregs as usize];
+    defs[..f.params as usize].fill(1);
+    f.blocks.iter().flat_map(|b| &b.insts).filter_map(Inst::def).for_each(|d| defs[d as usize] += 1);
     while let Some((header, body)) = loops.pop_front() {
         let before = f.blocks.len();
-        hoist(f, header, &body, &order, &idom);
+        hoist(f, header, &body, &order, &idom, &defs);
         if f.blocks.len() > before {
             // The new block in front of this loop belongs to every loop around it.
             for (_, outer) in &mut loops {
@@ -454,80 +458,77 @@ pub(crate) fn natural_loops(f: &Func, order: &[usize], idom: &[usize], preds: &[
             }
         }
     }
-    loops.sort_by_key(|l| l.1.iter().filter(|b| **b).count());
+    loops.sort_by_cached_key(|l| l.1.iter().filter(|b| **b).count());
     loops
 }
 
-fn hoist(f: &mut Func, header: usize, body: &[bool], order: &[usize], idom: &[usize]) {
+fn hoist(f: &mut Func, header: usize, body: &[bool], order: &[usize], idom: &[usize], defs: &[u32]) {
     let n = f.nvregs as usize;
-    let mut defs = vec![0u32; n];
-    for p in 0..f.params {
-        defs[p as usize] += 1;
-    }
     let mut in_loop = vec![false; n];
-    // Where each register is read, as (block, position); the terminator is one past the last inst.
-    let mut uses: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
-    for (b, block) in f.blocks.iter_mut().enumerate() {
-        for (i, inst) in block.insts.iter_mut().enumerate() {
-            if let Some(d) = inst.def() {
-                defs[d as usize] += 1;
-                in_loop[d as usize] |= body[b];
+    // Instructions that may move, as (block, position, register), and for each register which of them makes it.
+    let mut may: Vec<(usize, usize, usize)> = Vec::new();
+    for &b in order.iter().filter(|b| body[**b]) {
+        for (i, inst) in f.blocks[b].insts.iter().enumerate() {
+            let Some(d) = inst.def() else { continue };
+            in_loop[d as usize] = true;
+            let division = matches!(inst, Inst::Bin(BinK::SDiv | BinK::UDiv | BinK::SRem | BinK::URem, ..));
+            if inst.is_pure() && !division && defs[d as usize] == 1 {
+                may.push((b, i, d as usize));
             }
-            inst.each_use(&mut |op| {
-                if let Op::V(v) = op {
-                    uses[*v as usize].push((b, i));
-                }
-            });
         }
-        let end = block.insts.len();
-        block.term.each_use(&mut |op| {
+    }
+    let steady = |f: &mut Func, in_loop: &[bool], b: usize, i: usize| {
+        let mut steady = true;
+        f.blocks[b].insts[i].each_use(&mut |op| {
             if let Op::V(v) = op {
-                uses[*v as usize].push((b, end));
+                steady &= !in_loop[*v as usize];
             }
         });
+        steady
+    };
+    // In most loops nothing can move, and then the reads need not be looked at.
+    if !may.iter().any(|&(b, i, _)| steady(f, &in_loop, b, i)) {
+        return;
     }
+    // Every read must come after the one definition, or the first trip would see the old value.
+    let mut made = vec![None; n];
+    may.iter().for_each(|&(b, i, d)| made[d] = Some((b, i)));
+    let mut early = vec![false; n];
+    for (b, block) in f.blocks.iter_mut().enumerate() {
+        let mut read = |op: &Op, at: usize| {
+            if let Op::V(v) = op
+                && let Some((db, di)) = made[*v as usize]
+                && !(if b == db { at > di } else { dominates(idom, db, b) })
+            {
+                early[*v as usize] = true;
+            }
+        };
+        for (i, inst) in block.insts.iter_mut().enumerate() {
+            inst.each_use(&mut |op| read(op, i));
+        }
+        let end = block.insts.len();
+        block.term.each_use(&mut |op| read(op, end));
+    }
+    may.retain(|&(.., d)| !early[d]);
     let mut moved: Vec<(usize, usize)> = Vec::new();
-    let mut taken = std::collections::HashSet::new();
     let mut changed = true;
     while changed {
         changed = false;
-        for &b in order {
-            if !body[b] {
-                continue;
+        may.retain(|&(b, i, d)| {
+            let moves = steady(f, &in_loop, b, i);
+            if moves {
+                moved.push((b, i));
+                in_loop[d] = false;
+                changed = true;
             }
-            for i in 0..f.blocks[b].insts.len() {
-                if taken.contains(&(b, i)) {
-                    continue;
-                }
-                let mut inst = f.blocks[b].insts[i].clone();
-                let movable = inst.is_pure()
-                    && !matches!(&inst, Inst::Bin(BinK::SDiv | BinK::UDiv | BinK::SRem | BinK::URem, ..))
-                    && inst.def().is_some_and(|d| defs[d as usize] == 1);
-                if !movable {
-                    continue;
-                }
-                let mut steady = true;
-                inst.each_use(&mut |op| {
-                    if let Op::V(v) = op {
-                        steady &= !in_loop[*v as usize];
-                    }
-                });
-                let d = inst.def().unwrap();
-                // Every read must come after the one definition, or the first trip would see the old value.
-                let after_def = uses[d as usize].iter().all(|&(ub, up)| if ub == b { up > i } else { dominates(idom, b, ub) });
-                if steady && after_def {
-                    taken.insert((b, i));
-                    moved.push((b, i));
-                    in_loop[d as usize] = false;
-                    changed = true;
-                }
-            }
-        }
+            !moves
+        });
     }
     if moved.is_empty() {
         return;
     }
     let pre = f.blocks.len();
+    let taken: std::collections::HashSet<(usize, usize)> = moved.iter().copied().collect();
     let hoisted: Vec<Inst> = moved.iter().map(|&(b, i)| f.blocks[b].insts[i].clone()).collect();
     for (b, block) in f.blocks.iter_mut().enumerate() {
         let mut i = 0;
@@ -652,7 +653,7 @@ fn unary(k: UnK, a: Iv) -> Iv {
     }
 }
 
-/// The instructions of the block so far that still say how a register got its value: an entry goes
+/// The calculations of the block so far that still say how a register got its value: an entry goes
 /// when its register or one of its inputs is written again.
 type Recent = Vec<Inst>;
 
@@ -762,7 +763,7 @@ fn step(block: &Block, state: &mut State) -> Recent {
         if let Some(d) = inst.def() {
             state[d as usize] = result;
             seen.retain(|i| i.def() != Some(d) && !mentions(i, d));
-            if !mentions(inst, d) {
+            if matches!(inst, Inst::Bin(..)) && !mentions(inst, d) {
                 seen.push(inst.clone());
             }
         }
@@ -771,9 +772,7 @@ fn step(block: &Block, state: &mut State) -> Recent {
 }
 
 fn mentions(inst: &Inst, v: V) -> bool {
-    let mut found = false;
-    inst.clone().each_use(&mut |op| found |= *op == Op::V(v));
-    found
+    matches!(inst, Inst::Bin(_, _, a, b) if *a == Op::V(v) || *b == Op::V(v))
 }
 
 /// What a taken (or not taken) compare tells about its two inputs, or `None` if it cannot happen.

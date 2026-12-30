@@ -101,7 +101,7 @@ fn find(f: &mut Func, seen: &mut Vec<usize>) -> Option<Plan> {
     let (order, idom, preds) = dominators(f);
     let mut loops = natural_loops(f, &order, &idom, &preds);
     loops.sort_by_key(|l| std::cmp::Reverse(l.1.iter().filter(|b| **b).count()));
-    let live = crate::hypo_simd::live_in(f);
+    let live = crate::native::live_in(f);
     for (head, inside) in &loops {
         if seen.contains(head) {
             continue;

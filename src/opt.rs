@@ -96,6 +96,50 @@ fn tidy(m: &mut Module) {
             dead_code(f);
             coalesce(f);
         }
+        renumber(f);
+    }
+}
+
+/// Gives the registers that are left the numbers from 0 on, in the order they had. Copying functions into each other
+/// leaves most numbers unused, and every table of the passes after this one has a place for each number.
+fn renumber(f: &mut Func) {
+    let mut used = vec![false; f.nvregs as usize];
+    used[..f.params as usize].fill(true);
+    for block in &mut f.blocks {
+        let mut read = |op: &mut Op| {
+            if let Op::V(v) = op {
+                used[*v as usize] = true;
+            }
+        };
+        block.insts.iter_mut().for_each(|i| i.each_use(&mut read));
+        block.term.each_use(&mut read);
+        block.insts.iter().filter_map(Inst::def).for_each(|d| used[d as usize] = true);
+    }
+    let mut next = 0;
+    let number: Vec<V> = used
+        .iter()
+        .map(|used| {
+            next += *used as V;
+            next.saturating_sub(1)
+        })
+        .collect();
+    if next == f.nvregs {
+        return;
+    }
+    f.nvregs = next;
+    for block in &mut f.blocks {
+        let mut change = |op: &mut Op| {
+            if let Op::V(v) = op {
+                *v = number[*v as usize];
+            }
+        };
+        for i in &mut block.insts {
+            i.each_use(&mut change);
+            if let Some(d) = i.def() {
+                i.set_def(number[d as usize]);
+            }
+        }
+        block.term.each_use(&mut change);
     }
 }
 
@@ -482,4 +526,21 @@ fn recursive(m: &Module, start: usize) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registers_that_are_left_keep_their_order() {
+        // Two parameters, of which the second is never read, then registers 5 and 9.
+        let insts = vec![Inst::Bin(BinK::Add, 9, Op::V(0), Op::C(1)), Inst::Mov(5, Op::V(9))];
+        let mut f = Func { name: "f".into(), params: 2, nvregs: 12, blocks: vec![Block { insts, term: Term::Ret(Op::V(5)) }] };
+        renumber(&mut f);
+        assert_eq!(f.nvregs, 4);
+        let want = [Inst::Bin(BinK::Add, 3, Op::V(0), Op::C(1)), Inst::Mov(2, Op::V(3))];
+        assert_eq!(format!("{:?}", f.blocks[0].insts), format!("{want:?}"));
+        assert!(matches!(f.blocks[0].term, Term::Ret(Op::V(2))));
+    }
 }

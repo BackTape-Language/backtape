@@ -416,9 +416,49 @@ impl Term {
         }
     }
 
-    pub fn targets(&self) -> Vec<usize> {
-        let mut out = Vec::new();
-        self.clone().each_target(&mut |t| out.push(*t));
-        out
+    /// The blocks this can go to.
+    pub fn targets(&self) -> Targets {
+        let few = |n, few| Targets { few, from: 0, to: n, many: Vec::new() };
+        match self {
+            Term::Jmp(t) => few(1, [*t, 0]),
+            Term::Br(_, a, b) => few(2, [*a, *b]),
+            Term::Switch(_, cases, other) => {
+                let many: Vec<usize> = cases.iter().map(|c| c.1).chain([*other]).collect();
+                Targets { few: [0; 2], from: 0, to: many.len(), many }
+            }
+            Term::Ret(_) | Term::Trap => few(0, [0; 2]),
+        }
+    }
+}
+
+/// A short list of blocks. The passes ask for it millions of times, so only a `Switch` needs memory for it.
+pub struct Targets {
+    few: [usize; 2],
+    from: usize,
+    to: usize,
+    many: Vec<usize>,
+}
+
+impl std::ops::Deref for Targets {
+    type Target = [usize];
+    fn deref(&self) -> &[usize] {
+        &(if self.many.is_empty() { &self.few[..] } else { &self.many })[self.from..self.to]
+    }
+}
+
+impl Iterator for Targets {
+    type Item = usize;
+    fn next(&mut self) -> Option<usize> {
+        let first = self.first().copied()?;
+        self.from += 1;
+        Some(first)
+    }
+}
+
+impl DoubleEndedIterator for Targets {
+    fn next_back(&mut self) -> Option<usize> {
+        let last = (**self).last().copied()?;
+        self.to -= 1;
+        Some(last)
     }
 }
