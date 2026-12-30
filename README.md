@@ -900,6 +900,8 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   byte `n mod 256`, and `upper` and `lower` change only `a` to `z`. `for c in s` gives whole characters.
 - Functions calling each other can go about a million deep for a small one, and 500,000 under
   `bt run --interpret`; past that the program stops with `recursion is too deep`, naming no line.
+  Inside `each` each thread has a stack of its own, of 16 MB (64 MB on Windows). So on macOS it is about a
+  quarter of that, on Linux with its usual main stack of 8 MB about twice as much.
 - A `[bool]` takes one byte per item, other lists eight. A list built with `push` grows by copying, and
   the old copy stays until its block ends, so a 20-million `push` sieve peaks at about 55 MB; a list made
   whole (`each i in 0..n -> true`) takes 21.8 MB.

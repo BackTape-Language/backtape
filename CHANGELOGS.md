@@ -17,6 +17,8 @@ The newest section is the notes of the next release.
 - **Messages that say what to write instead**, for habits from other languages: `let`, `const`, `def`, `elif`, `n++`,
   `null`, `True`, `'text'`, `xs.length`, `if x:`. A mistyped variable or command gets "did you mean".
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
+- **Fixed:** a function that calls itself without end inside an `each` crashed the program without a message. Now it says
+  "recursion is too deep", as it does everywhere else.
 - **Fixed:** arms of a `match` on one line that start with a negative number, as in `1 => a  -1 => b`, or follow a bare
   `return`. The first was read as `a - 1`, the second as `return 2`.
 - `y := x++` and `x[0]++` say what to write instead, as `x++` did.
