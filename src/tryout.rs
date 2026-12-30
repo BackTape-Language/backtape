@@ -52,11 +52,14 @@ pub fn refuse(source: &str) -> Result<(), Error> {
 use crate::compile::Target;
 use crate::feature;
 use crate::sha256::sha256;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 pub const CHANNELS: [&str; 2] = ["beta", "nightly"];
 const API: &str = "https://api.github.com/repos/BackTape-Language/backtape/releases?per_page=50";
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const RELEASES: &str = "https://github.com/BackTape-Language/backtape/releases/download";
 
 fn exe() -> String {
@@ -80,9 +83,9 @@ fn installed(channel: &str) -> Result<Option<(PathBuf, String)>, String> {
 }
 
 /// The newest release of the channel, from the list GitHub gives newest first.
-fn newest(channel: &str) -> Result<String, String> {
+fn newest(channel: &str, flags: &[&str]) -> Result<String, String> {
     let url = std::env::var("BT_TRYOUT_RELEASES").unwrap_or_else(|_| API.into());
-    let body = String::from_utf8_lossy(&feature::fetch(&url)?).into_owned();
+    let body = String::from_utf8_lossy(&feature::fetch_with(flags, &url)?).into_owned();
     let word = format!("-{channel}.");
     body.split("\"tag_name\"")
         .skip(1)
@@ -93,7 +96,7 @@ fn newest(channel: &str) -> Result<String, String> {
 /// Downloads the channel's newest `bt`, checks it against that release's `SHA256SUMS` and keeps it.
 pub fn install(channel: &str) -> Result<String, String> {
     check(channel)?;
-    let tag = newest(channel)?;
+    let tag = newest(channel, &[])?;
     let target = Target::host().ok_or("tryouts are built for macOS, Linux and Windows on x86-64 and arm64")?.name();
     let base = std::env::var("BT_RELEASE_URL").unwrap_or_else(|_| format!("{RELEASES}/{tag}"));
     let base = base.trim_end_matches('/');
@@ -123,7 +126,50 @@ pub fn install(channel: &str) -> Result<String, String> {
     if done.is_err() {
         let _ = std::fs::remove_dir_all(&stage);
     }
+    if done.is_ok() {
+        looked(channel);
+    }
     done.map(|()| tag)
+}
+
+/// The file whose time of change is when a channel's releases were last looked at.
+fn stamp(channel: &str) -> Result<PathBuf, String> {
+    Ok(folder(channel)?.with_extension("checked"))
+}
+
+/// Notes that the releases were looked at now. Not being able to write it only means looking again next time.
+fn looked(channel: &str) {
+    let _ = stamp(channel).map(|file| std::fs::write(file, ""));
+}
+
+/// At most once a day, and only where a person can answer: offers the channel's newer release. Whatever goes
+/// wrong, the installed one is still there to run the program.
+fn offer(channel: &str, has: &str) {
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return;
+    }
+    let since = stamp(channel).ok().and_then(|f| std::fs::metadata(f).ok()?.modified().ok()?.elapsed().ok());
+    if since.is_some_and(|t| t < DAY) {
+        return;
+    }
+    looked(channel);
+    // Offline, or a slow connection: the program matters more than the update.
+    let Ok(tag) = newest(channel, &["--max-time", "5"]) else { return };
+    if tag == has {
+        return;
+    }
+    eprint!("bt: {channel} tryout {tag} is out (you have {has}). Update now? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+        eprintln!("bt: kept {has}; 'bt setup tryout {channel}' updates it at any time");
+        return;
+    }
+    match install(channel) {
+        Ok(tag) => eprintln!("bt: installed {tag}, checked against SHA256SUMS"),
+        Err(e) => eprintln!("bt: not updated, running {has}: {e}"),
+    }
 }
 
 fn unpack(bytes: &[u8], file: &str, stage: &std::path::Path) -> Result<(), String> {
@@ -147,6 +193,7 @@ fn unpack(bytes: &[u8], file: &str, stage: &std::path::Path) -> Result<(), Strin
 pub fn remove(channel: &str) -> Result<String, String> {
     check(channel)?;
     let dir = folder(channel)?;
+    let _ = std::fs::remove_file(stamp(channel)?);
     if !dir.exists() {
         return Ok(format!("the {channel} tryout is not installed"));
     }
@@ -168,9 +215,10 @@ pub fn list() -> Result<String, String> {
 /// Runs the program with the channel's `bt` in its tryout mode: its sandbox, its newer language.
 pub fn run_with(channel: &str, file: &str, args: &[String]) -> Result<i32, String> {
     check(channel)?;
-    let Some((program, _)) = installed(channel)? else {
+    let Some((program, tag)) = installed(channel)? else {
         return Err(format!("the {channel} tryout is not installed: run bt setup tryout {channel}"));
     };
+    offer(channel, &tag);
     let status = Command::new(&program).arg("tryout").arg(file).args(args).status().map_err(|e| format!("cannot run {}: {e}", program.display()))?;
     Ok(status.code().unwrap_or(1))
 }

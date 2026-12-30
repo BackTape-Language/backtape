@@ -133,8 +133,8 @@ The newest section is the notes of the next release.
   running it can read. `bt setup tryout beta|nightly` downloads that channel's newest `bt`, checks it against the
   release's `SHA256SUMS` and keeps it under `~/.bt/tryouts/`; `bt tryout --beta FILE` (or `--nightly`) runs the
   program with it, so new syntax can be tried without trusting it with your files. `bt setup tryout list` and
-  `remove beta|nightly` show and remove them. Updating is by running `bt setup tryout` again; a daily check that
-  asks first is not built yet.
+  `remove beta|nightly` show and remove them. At most once a day, `bt tryout --beta` or `--nightly` looks for a
+  newer release of that channel and asks before it updates. It does not look or ask when a script runs it.
 
 ### Changed
 

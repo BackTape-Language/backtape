@@ -214,3 +214,102 @@ fn a_tryout_refuses_a_foreign_block_in_an_imported_module_before_asking_for_a_tr
     let err = said(&o);
     assert!(err.contains("foreign.bt:1:1") && err.contains("a tryout cannot run foreign code") && !err.contains("needs the cpp feature"), "{err}");
 }
+
+/// What `bt` shows in a terminal where the person answers a question with `typed`.
+#[cfg(unix)]
+fn in_a_terminal(dir: &Path, typed: &str, args: &[&str]) -> String {
+    use std::io::{Read, Write};
+    let url = |name: &str| format!("file://{}", dir.join("release").join(name).display());
+    let mut c = Command::new("script");
+    if cfg!(target_os = "macos") {
+        c.args(["-q", "/dev/null", BT]).args(args);
+    } else {
+        c.args(["-qec", &format!("'{BT}' {}", args.join(" ")), "/dev/null"]);
+    }
+    let mut child = c
+        .current_dir(dir)
+        .env("BT_HOME", dir.join("home"))
+        .env("BT_RELEASE_URL", url("").trim_end_matches('/'))
+        .env("BT_TRYOUT_RELEASES", url("releases.json"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The input stays open to the end: closing it early would reach the program as an answer of its own.
+    let (mut input, mut output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let (mut shown, mut some, mut answered) = (Vec::new(), [0; 256], false);
+    while let Ok(n @ 1..) = output.read(&mut some) {
+        shown.extend_from_slice(&some[..n]);
+        if !answered && String::from_utf8_lossy(&shown).contains("[y/N] ") {
+            input.write_all(typed.as_bytes()).unwrap();
+            answered = true;
+        }
+    }
+    child.wait().unwrap();
+    String::from_utf8_lossy(&shown).into_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tryout_looks_for_a_newer_release_once_a_day_and_asks_first() {
+    let dir = scratch("daily");
+    assert!(with_release(&dir, &["setup", "tryout", "nightly"]).status.success());
+    std::fs::write(dir.join("ok.bt"), "print!(6 * 7)\n").unwrap();
+    let run = ["tryout", "--nightly", "ok.bt"];
+    let tag = || std::fs::read_to_string(dir.join("home/tryouts/nightly/release")).unwrap();
+    let checked = dir.join("home/tryouts/nightly.checked");
+    let a_day_later = || {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+        std::fs::File::options().write(true).open(&checked).unwrap().set_modified(old).unwrap();
+    };
+    std::fs::write(dir.join("release/releases.json"), r#"[{"tag_name": "v9.9.9-nightly.3"}]"#).unwrap();
+
+    // Installed today: no question.
+    let text = in_a_terminal(&dir, "y\n", &run);
+    assert!(text.contains("42") && !text.contains("nightly.3"), "{text}");
+
+    // A day later: a no keeps the old one, still runs the program, and is not asked again the same day.
+    a_day_later();
+    let text = in_a_terminal(&dir, "n\n", &run);
+    assert!(text.contains("v9.9.9-nightly.3") && text.contains("v9.9.9-nightly.2") && text.contains("42"), "{text}");
+    assert_eq!(tag(), "v9.9.9-nightly.2");
+    let text = in_a_terminal(&dir, "y\n", &run);
+    assert!(text.contains("42") && !text.contains("nightly.3"), "{text}");
+
+    // Without a terminal there is nobody to ask, so nothing is looked up.
+    a_day_later();
+    let url = |name: &str| format!("file://{}", dir.join("release").join(name).display());
+    let o = Command::new(BT)
+        .current_dir(&dir)
+        .env("BT_HOME", dir.join("home"))
+        .env("BT_TRYOUT_RELEASES", url("releases.json"))
+        .args(run)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!((String::from_utf8_lossy(&o.stdout).as_ref(), said(&o).as_str()), ("42\n", ""));
+
+    // That run did not count as a look, so this one asks. An update that fails its check leaves the old one, which runs.
+    let sums = std::fs::read_to_string(dir.join("release/SHA256SUMS")).unwrap();
+    std::fs::write(dir.join("release/SHA256SUMS"), format!("{}  {}\n", "0".repeat(64), asset())).unwrap();
+    let text = in_a_terminal(&dir, "y\n", &run);
+    assert!(text.contains("does not match") && text.contains("42"), "{text}");
+    assert_eq!(tag(), "v9.9.9-nightly.2");
+    std::fs::write(dir.join("release/SHA256SUMS"), sums).unwrap();
+
+    // No list to read (offline): the program runs and nothing is said.
+    a_day_later();
+    std::fs::rename(dir.join("release/releases.json"), dir.join("release/away")).unwrap();
+    let text = in_a_terminal(&dir, "y\n", &run);
+    assert!(text.contains("42") && !text.contains("cannot"), "{text}");
+    std::fs::rename(dir.join("release/away"), dir.join("release/releases.json")).unwrap();
+
+    // A yes installs it, and then there is nothing newer to ask about.
+    a_day_later();
+    let text = in_a_terminal(&dir, "y\n", &run);
+    assert!(text.contains("42"), "{text}");
+    assert_eq!(tag(), "v9.9.9-nightly.3");
+    a_day_later();
+    let text = in_a_terminal(&dir, "y\n", &run);
+    assert!(text.contains("42") && !text.contains("nightly.3"), "{text}");
+}

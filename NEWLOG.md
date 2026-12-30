@@ -40,7 +40,8 @@ The README says how to install a beta. Installing the stable release again takes
 
 - **What it is:** `bt tryout` runs a program that can read and print, but cannot change anything on your computer.
 - **How to use it:** `bt tryout FILE`. With `--beta` or `--nightly` it uses that channel's `bt`, which
-  `bt setup tryout beta` or `bt setup tryout nightly` installs next to yours.
+  `bt setup tryout beta` or `bt setup tryout nightly` installs next to yours. Once a day it asks whether to update,
+  if there is a newer one.
 - **Risks found in testing:** `extern`, `syscall!`, and `rust!` or `c!` blocks in imported files were not refused early or
   clearly. All of them are refused now, before anything runs.
 - **If you use it:** a tryout can still read every file that you can read, and print it. Do not send the output of a
