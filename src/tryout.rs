@@ -120,8 +120,20 @@ pub fn install(channel: &str) -> Result<String, String> {
     std::fs::create_dir_all(&stage).map_err(|e| format!("cannot create {}: {e}", stage.display()))?;
     let done = unpack(&bytes, &file, &stage).and_then(|()| {
         std::fs::write(stage.join("release"), &tag).map_err(|e| format!("cannot write the release name: {e}"))?;
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::rename(&stage, &dir).map_err(|e| format!("cannot install into {}: {e}", dir.display()))
+        // The one that is there steps aside, and comes back if the new one cannot take its place.
+        let old = dir.with_extension("old");
+        let _ = std::fs::remove_dir_all(&old);
+        let had = dir.exists();
+        if had {
+            std::fs::rename(&dir, &old).map_err(|e| format!("cannot replace {}: {e}", dir.display()))?;
+        }
+        let placed = std::fs::rename(&stage, &dir).map_err(|e| format!("cannot install into {}: {e}", dir.display()));
+        if placed.is_ok() {
+            let _ = std::fs::remove_dir_all(&old);
+        } else if had {
+            let _ = std::fs::rename(&old, &dir);
+        }
+        placed
     });
     if done.is_err() {
         let _ = std::fs::remove_dir_all(&stage);
@@ -142,10 +154,15 @@ fn looked(channel: &str) {
     let _ = stamp(channel).map(|file| std::fs::write(file, ""));
 }
 
+/// The numbers in a release's name, in order: v2.2.0-nightly.10 is newer than v2.2.0-nightly.9.
+fn numbers(tag: &str) -> Vec<u64> {
+    tag.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
+}
+
 /// At most once a day, and only where a person can answer: offers the channel's newer release. Whatever goes
 /// wrong, the installed one is still there to run the program.
 fn offer(channel: &str, has: &str) {
-    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && std::io::stderr().is_terminal()) {
         return;
     }
     let since = stamp(channel).ok().and_then(|f| std::fs::metadata(f).ok()?.modified().ok()?.elapsed().ok());
@@ -155,7 +172,8 @@ fn offer(channel: &str, has: &str) {
     looked(channel);
     // Offline, or a slow connection: the program matters more than the update.
     let Ok(tag) = newest(channel, &["--max-time", "5"]) else { return };
-    if tag == has {
+    // A withdrawn release can leave an older one as the newest in the list.
+    if numbers(&tag) <= numbers(has) {
         return;
     }
     eprint!("bt: {channel} tryout {tag} is out (you have {has}). Update now? [y/N] ");
