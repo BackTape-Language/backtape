@@ -252,7 +252,7 @@ report := [<
 
 **Built in:** `len push pop sum min max abs sqrt floor sort filter split lines words join trim upper lower find
 contains starts_with ends_with replace reverse slice repeat chr ord range copy str int float assert get remove keys values`
-(`sort` changes the list; `reverse` gives a new list or text)
+(`sort` changes the list, and what its rule pushes to that list goes to the end; `reverse` gives a new list or text)
 
 **Maths:** `** pow sqrt exp log log2 log10 sin cos tan asin acos atan atan2 floor ceil round`, and
 `wadd wsub wmul` for whole numbers that wrap.

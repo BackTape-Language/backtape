@@ -738,11 +738,14 @@ fn __sort(list: int, kind: int) {
 }
 
 // Stable, by the program's own rule: `before(a, b)` says whether `a` goes before `b`.
+// The rule may change the list, which may then move. So a copy is sorted, and put back over what the list still has of
+// the elements it had at the start. What was pushed meanwhile follows, not compared.
 fn __sort_by(list: int, before: int) {
     n := peek64(list + 8)
     if n < 2 { return }
     __enter()
-    data := peek64(list + 24)
+    data := __alloc(n * 8)
+    __copy8(data, peek64(list + 24), n)
     left := __alloc(n * 8)
     width := 1
     while width < n {
@@ -776,6 +779,8 @@ fn __sort_by(list: int, before: int) {
         }
         width *= 2
     }
+    if peek64(list + 8) < n { n = peek64(list + 8) }
+    __copy8(peek64(list + 24), data, n)
     __leave()
 }
 
