@@ -1,0 +1,143 @@
+// Every way out of a trip of a loop that makes text. The output is the same whether a trip frees its text or not.
+type Box { name: str, items: [int] }
+
+fn first(words: [str], start: str) -> str {
+    for w in words {
+        t := "<{w}>"
+        if starts_with(w, start) { return t }
+    }
+    "none"
+}
+fn index_of(words: [str], want: str) -> int {
+    i := 0
+    while i < len(words) {
+        if "{words[i]}!" == want + "!" { return i }
+        i += 1
+    }
+    -1
+}
+fn row(n: int) -> [str] {
+    for i in 0..9 { if "{i}" == "{n}" { return ["row {i}"] } }
+    []
+}
+fn both(n: int) -> [[int]] {
+    for i in 0..9 {
+        xs := [i]
+        if "{i}" == "{n}" { return [xs, xs] }
+    }
+    []
+}
+fn keep(rows: [[str]], i: int) {
+    one := ["kept {i}"]
+    rows.push(one)
+    one.push("after {i}")
+}
+fn deep(n: int) -> int {
+    total := 0
+    for i in 0..1 {
+        t := "{n}"
+        if n > 0 { total += deep(n - 1) + len(t) }
+    }
+    total
+}
+fn twice(f: fn(int) -> str, n: int) -> str { f(n) + f(n + 1) }
+
+last := ""
+longest := ""
+seen: [str] := []
+by: {str: str} := {}
+box := Box { name: "start", items: [] }
+for i in 0..12 {
+    t := "text {i}"
+    if i % 5 == 3 { continue }
+    if i == 10 { break }
+    last = t
+    seen.push(t + "!")
+    by["key {i % 4}"] = "value {i}"
+    box.name = "box {i}"
+    box.items.push(len(t))
+    if len(t) > len(longest) { longest = t }
+}
+print! last, longest, seen
+print! by, box
+
+print! first(["one", "two", "three"], "th"), first(["one"], "x"), index_of(["a", "b"], "b"), index_of(["a"], "z"), row(4)
+
+// Lists that leave are still the same lists.
+outer: [[int]] := []
+for i in 0..3 {
+    xs := [i]
+    t := "{i}"
+    outer.push(xs)
+    xs.push(len(t))
+}
+print! outer
+rows: [[str]] := []
+for i in 0..2 {
+    t := "{i}"
+    keep(rows, len(t) + i)
+}
+print! rows
+stored := [[0], [0], [0]]
+named: {str: [int]} := {}
+held: [[int]] := []
+hold := fn(xs: [int]) { held.push(xs) }
+other := [0]
+count := 0
+for i in 0..3 { xs := [i]; t := "{i}"; stored[i] = xs; xs.push(len(t)) }
+for i in 0..3 { xs := [i]; t := "{i}"; named[t] = xs; xs.push(len(t)) }
+for i in 0..3 { xs := [i]; t := "{i}"; box.items = xs; xs.push(len(t)) }
+for i in 0..3 { xs := [i]; t := "{i}"; hold(xs); xs.push(len(t)) }
+for i in 0..3 { xs := [i]; t := "{i}"; other, count = (xs, len(t)); xs.push(count) }
+print! stored, named, box.items, held, other
+one := both(3)
+one[0].push(4)
+print! one
+current := [0]
+others: [int] := []
+for i in 0..3 {
+    fresh := [i]
+    t := "{i}"
+    current = fresh
+    fresh.push(len(t))
+    others.push(len(current))
+}
+print! current, others
+
+// A text that grows, in a variable, a field and a map.
+grown := ""
+again := ""
+for i in 0..30 {
+    grown += "{i},"
+    again = "{again}{i};"
+    box.name += "{i % 3}"
+    by["key 0"] += "{i % 2}"
+}
+print! grown, again
+print! box.name, by["key 0"]
+
+// Loops inside loops, a swap, a block that is freed anyway, and closures.
+a := "a"
+b := "b"
+pairs := 0
+for i in 0..4 {
+    line := ""
+    for j in 0..i { line += "{i}{j} " }
+    a, b = b, a
+    n, name := (i, "name {i}")
+    pairs += n + len(name) + len([< "{i}{i}" >])
+    if line != "" { print! trim(line), a, b }
+}
+print! pairs
+add := 5
+for i in 0..2 { print! twice(fn(n: int) { "{n + add} " }, i) }
+total := 0
+for i in 0..3 {
+    parts := each w in split("a,bb,ccc", ",") -> "{w}{i}"
+    for at, c in join(parts, "") { if c == "b" { total += at } }
+    total += sum(each p in parts -> len(p))
+}
+print! total
+
+// As deep as rewind blocks may not go.
+print! deep(4500)

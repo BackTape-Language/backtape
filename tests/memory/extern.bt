@@ -1,0 +1,6 @@
+// Built, not run: see the test in memory.rs.
+extern "libc" "_getpid" fn push() -> int
+extern "libc" "_getppid" fn upper() -> int
+n := 0
+for i in 0..3 { t := "{i}"; if push() > 0 and upper() > 0 { n += len(t) } }
+print! n

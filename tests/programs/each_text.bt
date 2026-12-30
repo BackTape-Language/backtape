@@ -1,0 +1,23 @@
+// Functions that make text, or only read it, called from an `each` that is large enough for several threads.
+fn grow(n: int) -> int {
+    s := ""
+    for i in 0..n { s += "ab" }
+    k := 0
+    for i in 0..len(s) { if s[i] == 97 { k += 1 } }
+    k
+}
+fn spaces(s: str) -> int {
+    n := 0
+    for i in 0..len(s) { if s[i] == 32 { n += 1 } }
+    n
+}
+bad := 0
+grown := each i in 0..20000 -> grow(i % 60)
+for i in 0..20000 { if grown[i] != i % 60 { bad += 1 } }
+print! bad
+found := each i in 0..200000 -> spaces("a b c d e f")
+for n in found { if n != 5 { bad += 1 } }
+print! bad
+inside := each i in 0..20000 -> if i >= 0 { t := "x"; t += "yz"; len(t) + i } else { 0 }
+for i in 0..20000 { if inside[i] != i + 3 { bad += 1 } }
+print! bad

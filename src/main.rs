@@ -61,6 +61,7 @@ mod sha256;
 #[allow(dead_code)]
 mod spirv;
 mod testrun;
+mod trips;
 mod tryout;
 mod unwasm;
 mod verify;
