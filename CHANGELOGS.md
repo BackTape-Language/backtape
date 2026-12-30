@@ -16,6 +16,10 @@ The newest section is the notes of the next release.
     program that has its own function with one of these names keeps using it.
 - **Messages that say what to write instead**, for habits from other languages: `let`, `const`, `def`, `elif`, `n++`,
   `null`, `True`, `'text'`, `xs.length`, `if x:`. A mistyped variable or command gets "did you mean".
+- **Fixed:** `sort(xs, rule)` left the list unsorted when the rule pushed to that list. Now `sort` orders the elements
+  the list had at the start, and what was pushed follows in the order it came, not compared. If the
+  rule takes elements away, the first of the sorted ones stay, as many as the list still holds. A rule that also does
+  that, or puts the list itself in another order, can lose what it pushes.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Fixed:** a function that calls itself without end inside an `each` crashed the program without a message. Now it says
   "recursion is too deep", as it does everywhere else.

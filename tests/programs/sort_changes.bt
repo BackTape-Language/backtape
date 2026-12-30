@@ -1,0 +1,32 @@
+// The rule given to sort may change the list. What the list had at the start is sorted, what is pushed follows.
+xs := [5, 3, 4, 1, 2]
+sort(xs, fn(a: int, b: int) -> bool { if len(xs) < 9 { xs.push(100 - len(xs)) }; a < b })
+print! xs
+
+// So many that the list moves, more than once.
+big: [int] := []
+for i in 0..1000 { big.push((i * 7919) % 1000) }
+sort(big, fn(a: int, b: int) -> bool { if len(big) < 5000 { big.push(-len(big)) }; a < b })
+right := true
+for i in 0..1000 { if big[i] != i { right = false } }
+for i in 1000..5000 { if big[i] != -i { right = false } }
+print! right, len(big)
+
+// Text that is pushed lives on, and equal ones keep their order.
+words := ["pear", "fig", "apple", "kiwi", "date"]
+sort(words, fn(a: str, b: str) -> bool { if len(words) < 8 { words.push("new {len(words)}") }; len(a) < len(b) })
+print! words
+
+// Elements may be taken away: the first of the sorted ones stay.
+few := [6, 5, 4, 3, 2, 1]
+sort(few, fn(a: int, b: int) -> bool { if len(few) > 4 { few.pop() }; a < b })
+print! few
+
+// What the rule writes to an element does not count.
+ys := [3, 1, 2]
+sort(ys, fn(a: int, b: int) -> bool { ys[0] = 50; a < b })
+print! ys
+
+none: [int] := []
+sort(none, fn(a: int, b: int) -> bool { a < b })
+print! none
