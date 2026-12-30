@@ -9,7 +9,8 @@
 //!
 //! This runs on the way to machine code only.
 
-use crate::hypo_simd::{Step, live_in};
+use crate::hypo_simd::Step;
+use crate::native::live_in;
 use crate::ir::*;
 use crate::opt3::{dominators, natural_loops};
 use std::collections::HashMap;
