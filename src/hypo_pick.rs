@@ -133,25 +133,42 @@ fn made(insts: &[Inst], op: Op) -> Option<&Inst> {
     insts.iter().find(|i| i.def().map(Op::V) == Some(op))
 }
 
-fn line(insts: &[Inst], op: Op) -> Option<Line> {
-    let v = match op {
-        Op::C(c) => return fits(Line { root: None, times: 0, more: c as i128 }),
-        Op::V(v) => v,
-    };
-    let scaled = |a: Line, by: i128| fits(Line { times: a.times * by, more: a.more * by, ..a });
-    match made(insts, op) {
-        None => Some(Line { root: Some(v), times: 1, more: 0 }),
-        Some(Inst::Bin(k @ (BinK::Add | BinK::Sub), _, a, b)) => {
-            let sign = if *k == BinK::Add { 1 } else { -1 };
-            let (a, b) = (line(insts, *a)?, line(insts, *b)?);
-            if a.root.is_some() && b.root.is_some() && a.root != b.root {
+/// The line of every register an arm writes, each worked out once, from those before it.
+type Lines = HashMap<V, Option<Line>>;
+
+fn lines(insts: &[Inst]) -> Lines {
+    let mut all = Lines::new();
+    for i in insts {
+        if let Inst::Bin(k, d, a, b) = i {
+            let made = sum(&all, *k, *a, *b);
+            all.insert(*d, made);
+        }
+    }
+    all
+}
+
+fn sum(all: &Lines, k: BinK, a: Op, b: Op) -> Option<Line> {
+    let x = line(all, a)?;
+    let scaled = |by: i128| fits(Line { times: x.times * by, more: x.more * by, ..x });
+    match (k, b) {
+        (BinK::Add | BinK::Sub, _) => {
+            let sign = if k == BinK::Add { 1 } else { -1 };
+            let y = line(all, b)?;
+            if x.root.is_some() && y.root.is_some() && x.root != y.root {
                 return None;
             }
-            fits(Line { root: a.root.or(b.root), times: a.times + sign * b.times, more: a.more + sign * b.more })
+            fits(Line { root: x.root.or(y.root), times: x.times + sign * y.times, more: x.more + sign * y.more })
         }
-        Some(Inst::Bin(BinK::Mul, _, a, Op::C(c))) => scaled(line(insts, *a)?, *c as i128),
-        Some(Inst::Bin(BinK::Shl, _, a, Op::C(by @ 0..7))) => scaled(line(insts, *a)?, 1 << by),
+        (BinK::Mul, Op::C(c)) => scaled(c as i128),
+        (BinK::Shl, Op::C(by @ 0..7)) => scaled(1 << by),
         _ => None,
+    }
+}
+
+fn line(all: &Lines, op: Op) -> Option<Line> {
+    match op {
+        Op::C(c) => fits(Line { root: None, times: 0, more: c as i128 }),
+        Op::V(v) => all.get(&v).copied().unwrap_or(Some(Line { root: Some(v), times: 1, more: 0 })),
     }
 }
 
@@ -161,10 +178,10 @@ fn fits(l: Line) -> Option<Line> {
 
 /// If a check passes for every number that passes the test in front: which number that is, and `c` if the check asks
 /// no more than whether this number plus `c` fits.
-fn passes(insts: &[Inst], check: Op) -> Option<(Option<V>, Option<i128>)> {
+fn passes(insts: &[Inst], all: &Lines, check: Op) -> Option<(Option<V>, Option<i128>)> {
     match *made(insts, check)? {
         Inst::Bin(k @ (BinK::Le | BinK::Lt), _, a, b) => {
-            let (a, b) = (line(insts, a)?, line(insts, b)?);
+            let (a, b) = (line(all, a)?, line(all, b)?);
             let less = if k == BinK::Le { a.more <= b.more } else { a.more < b.more };
             let by = match (a.more, b.more) {
                 _ if a.times != 1 || k == BinK::Lt => None,
@@ -176,7 +193,7 @@ fn passes(insts: &[Inst], check: Op) -> Option<(Option<V>, Option<i128>)> {
         // The high half of a product against the sign of the low half.
         Inst::Bin(BinK::Eq, _, high, sign) => {
             let (Inst::Bin(BinK::MulH, _, x, Op::C(c)), Inst::Bin(BinK::Sar, _, low, Op::C(63))) = (made(insts, high)?, made(insts, sign)?) else { return None };
-            let (x, low) = (line(insts, *x)?, line(insts, *low)?);
+            let (x, low) = (line(all, *x)?, line(all, *low)?);
             let by = *c as i128;
             (x.times.checked_mul(by) == Some(low.times) && x.more.checked_mul(by) == Some(low.more) && x.root == low.root).then_some((low.root, None))
         }
@@ -208,8 +225,9 @@ fn plan(f: &mut Func, b: usize, body: &[bool], preds: &[Vec<usize>], live: &[Vec
     }
     let mut checks = Vec::new();
     for (n, a) in arms.iter().enumerate() {
+        let all = lines(&a.insts);
         for c in &a.checks {
-            let (root, by) = passes(&a.insts, *c)?;
+            let (root, by) = passes(&a.insts, &all, *c)?;
             checks.push((n, root, by));
         }
     }
@@ -285,11 +303,11 @@ fn pick((k, x, y): (BinK, Op, Op), d: V, yes: Op, no: Op) -> Inst {
 
 /// Adds the instructions that make `op`, in their order.
 fn needed(insts: &[Inst], op: Op, to: &mut Vec<Inst>) {
-    if let Some(i) = made(insts, op) {
+    if made(to, op).is_none()
+        && let Some(i) = made(insts, op)
+    {
         i.clone().each_use(&mut |op| needed(insts, *op, to));
-        if made(to, op).is_none() {
-            to.push(i.clone());
-        }
+        to.push(i.clone());
     }
 }
 
@@ -404,6 +422,18 @@ mod tests {
             // `hypo_loops` may have made a second copy of the loop.
             assert!((1..=2).contains(&picks(&format!("{LIST}{body}\nprint! a, b\n"))), "{body}");
         }
+    }
+
+    /// Each step reads the one before it twice. Following both every time takes 2^26 steps.
+    #[test]
+    fn a_chain_of_doublings_is_followed_once() {
+        let program = |first: &str, step: &str, last: &str| {
+            format!("a := int(args!()[0])\nwhile a != 1 {{ if a % 2 == 0 {{ a = a / 2 }} else {{ {first}\n{}{last} }} }}\nprint! a\n", format!("{step}\n").repeat(26))
+        };
+        let start = std::time::Instant::now();
+        picks(&format!("// bt: wrapping\n{}", program("", "a = a * a", "")));
+        picks(&program("y := wsub(a, a)", "y = wadd(y, y)", "a = y + 1"));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]
