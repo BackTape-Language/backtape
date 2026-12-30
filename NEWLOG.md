@@ -1,6 +1,6 @@
 ## Newlog for 2.2.0-beta.1
 
-What is new in this beta that is not in the stable release (2.1.0), one section per feature.
+What is new in this beta that is not in the stable release (2.1.1), one section per feature.
 The README says how to install a beta. Installing the stable release again takes you back.
 
 **Not in this beta: Hyper-O.** The changelog of 2.2.0 describes it, but it comes with the stable release. Here
@@ -23,18 +23,17 @@ The README says how to install a beta. Installing the stable release again takes
   ```
 
   New functions: `reverse`, `replace`, `starts_with`, `ends_with` and `exists!`. `input! "Name? "` asks first.
-- **Risks found in testing:** arms of a `match` on one line whose value is a name were read as a call. Fixed. Still
-  open, also in 2.1.0: on one line, an arm that starts with a negative number after an arm that ends with a name
-  (`1 => n  -1 => 9`) is read as `n - 1`, and you get an error. Put each arm on its own line.
+- **Risks found in testing:** arms of a `match` on one line whose value is a name were read as a call,
+  and an arm that starts with a negative number (`1 => n  -1 => 9`) as `n - 1`. Both are fixed.
 - **If you use it:** a program that has its own function with one of the new names keeps using its own. A program with
-  the new forms does not run on 2.1.0, so do not use them in something you share with people on the stable release.
+  the new forms does not run on 2.1.1, so do not use them in something you share with people on the stable release.
 
 ### Messages that say what to write instead
 
 - **What it is:** when you write something from another language, such as `let x = 5`, `elif`, `n++` or `xs.length`,
   the error says how BackTape writes it. A mistyped name gets "did you mean".
 - **How to use it:** nothing to do.
-- **Risks found in testing:** none that changes a program. `y := x++` and `x[0]++` do not get the special help yet.
+- **Risks found in testing:** none that changes a program.
 - **If you use it:** a script that compares the exact text of error messages may need a change.
 
 ### Tryouts
@@ -83,14 +82,6 @@ The README says how to install a beta. Installing the stable release again takes
 - **How to use it:** nothing to do.
 - **Risks found in testing:** none.
 - **If you use it:** which of the threads is first can still change from run to run.
-
-### Text that grows inside `each`
-
-- **What it is:** a function that makes text with `+=` and is called from an `each` ran on several threads, which used
-  the same memory at once. The program gave wrong results, said "out of memory" or crashed. Now it runs on one thread.
-- **How to use it:** nothing to do. In 2.1.0, write `s = s + "..."` instead of `s += "..."` in such a function.
-- **Risks found in testing:** none.
-- **If you use it:** such an `each` can take longer than before, because one thread does all of it.
 
 ### Endless recursion inside `each`
 

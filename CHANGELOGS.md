@@ -28,9 +28,6 @@ The newest section is the notes of the next release.
 - `y := x++` and `x[0]++` say what to write instead, as `x++` did.
 - **Fixed:** when several threads of a program stopped at the same moment, their messages were mixed or came twice. Now
   the first one writes its message and ends the program.
-- **Fixed:** a function that makes text with `+=` and is called from an `each` ran on several threads, which used the
-  same memory at once. The program gave wrong results, said "out of memory" or crashed. 2.1.0 has this fault too; there,
-  write `s = s + "..."` instead.
 - **Less memory for loops that make text:** each trip of a `for` or `while` loop now frees the text it made, where only
   text, numbers and bools leave the trip. Before, a loop needed `[< ... >]` around its body for that. The output is the
   same. Loops that store lists, maps, records or closures, that grow a text with `+=`, that can call themselves again,
@@ -141,6 +138,14 @@ The newest section is the notes of the next release.
   million); the other comparison programs are unchanged.
 - **`bt build -O3` is faster** where a program has many loops: `examples/grep.bt` compiles in 845 million
   cycles instead of 2,782 million. The programs it makes are the same, byte for byte.
+## 2.1.1 (2026-12-30)
+
+One fix. Update if your programs use `each`.
+
+- **Fixed:** a function that makes text with `+=` and is called from an `each` ran on several threads, which used the
+  same memory at once. The program gave wrong results, said "out of memory", stopped with a false "out of bounds" or
+  crashed. Now such an `each` runs on one thread, so it can take longer than before. To stay on 2.1.0, write
+  `s = s + "..."` instead of `s += "..."` in such functions.
 
 ## 2.1.0 (2026-12-27)
 
