@@ -26,6 +26,8 @@ mod hypo_memo;
 #[cfg(feature = "hypo")]
 mod hypo_pairs;
 #[cfg(feature = "hypo")]
+mod hypo_pick;
+#[cfg(feature = "hypo")]
 mod hypo_simd;
 #[cfg(feature = "hypo")]
 mod hypo_threads;

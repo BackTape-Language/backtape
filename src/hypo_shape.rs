@@ -72,32 +72,58 @@ pub fn turn_loops(f: &mut Func) {
     let (_, idom, _) = dominators(f);
     for b in 0..f.blocks.len() {
         let Term::Jmp(header) = f.blocks[b].term else { continue };
-        let Term::Br(_, yes, no) = f.blocks[header].term else { continue };
-        // A jump to a block that every way here has passed is the end of a loop.
-        if !dominates(&idom, header, b) || f.blocks[header].insts.len() > COPIED_INSTS || f.blocks[header].insts.iter().any(|i| i.is_call() || i.is_lanes()) {
+        if !matches!(f.blocks[header].term, Term::Br(..)) {
             continue;
         }
-        let mut copy = f.blocks[header].clone();
-        // What only the test reads gets a register of its own in the copy, so that it still has one use.
-        for at in 0..copy.insts.len() {
-            let Some(d) = copy.insts[at].def() else { continue };
-            // A register that an earlier copy got is not in the table: only its own block reads it.
-            let read_later = |to: usize| live[to].get(d as usize / 64).is_some_and(|w| w & 1 << (d % 64) != 0);
-            if read_later(yes) || read_later(no) || copy.insts[at + 1..].iter().any(|i| i.def() == Some(d)) {
-                continue;
-            }
-            let own = f.nvregs;
-            f.nvregs += 1;
-            copy.insts[at].set_def(own);
-            let mut rename = |op: &mut Op| {
-                if *op == Op::V(d) {
-                    *op = Op::V(own);
-                }
-            };
-            copy.insts[at + 1..].iter_mut().for_each(|i| i.each_use(&mut rename));
-            copy.term.each_use(&mut rename);
+        // A jump to a block that every way here has passed is the end of a loop.
+        if !dominates(&idom, header, b) || !short(&f.blocks[header]) {
+            continue;
         }
+        let copy = copied(f, &live, header);
         f.blocks[b].insts.extend(copy.insts);
         f.blocks[b].term = copy.term;
     }
+}
+
+/// The same for `blocks`, which end in a jump to what follows an `if`.
+pub fn go_on(f: &mut Func, blocks: &[usize]) {
+    let live = live_in(f);
+    for &b in blocks {
+        if let Term::Jmp(next) = f.blocks[b].term
+            && next != b
+            && short(&f.blocks[next])
+        {
+            let copy = copied(f, &live, next);
+            f.blocks[b].insts.extend(copy.insts);
+            f.blocks[b].term = copy.term;
+        }
+    }
+}
+
+fn short(block: &Block) -> bool {
+    block.insts.len() <= COPIED_INSTS && !block.insts.iter().any(|i| i.is_call() || i.is_lanes())
+}
+
+fn copied(f: &mut Func, live: &[Vec<u64>], from: usize) -> Block {
+    let mut copy = f.blocks[from].clone();
+    // What only the test reads gets a register of its own in the copy, so that it still has one use.
+    for at in 0..copy.insts.len() {
+        let Some(d) = copy.insts[at].def() else { continue };
+        // A register that an earlier copy got is not in the table: only its own block reads it.
+        let read_later = |to: usize| live[to].get(d as usize / 64).is_some_and(|w| w & 1 << (d % 64) != 0);
+        if copy.term.targets().any(read_later) || copy.insts[at + 1..].iter().any(|i| i.def() == Some(d)) {
+            continue;
+        }
+        let own = f.nvregs;
+        f.nvregs += 1;
+        copy.insts[at].set_def(own);
+        let mut rename = |op: &mut Op| {
+            if *op == Op::V(d) {
+                *op = Op::V(own);
+            }
+        };
+        copy.insts[at + 1..].iter_mut().for_each(|i| i.each_use(&mut rename));
+        copy.term.each_use(&mut rename);
+    }
+    copy
 }
