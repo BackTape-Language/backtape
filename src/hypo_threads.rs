@@ -1,4 +1,4 @@
-//! Hyper-O, part 5: a `for` loop whose trips do not need each other runs on all cores.
+//! Hyper-O, part 3: a `for` loop whose trips do not need each other runs on all cores.
 //!
 //! Such a loop only calculates and reads. What it hands on is totals and "the best so far and where it was".
 //! The trips are cut into slices, and a copy of the loop does each slice (`slice`). Where a trip would stop
@@ -101,7 +101,7 @@ fn find(f: &mut Func, seen: &mut Vec<usize>) -> Option<Plan> {
     let (order, idom, preds) = dominators(f);
     let mut loops = natural_loops(f, &order, &idom, &preds);
     loops.sort_by_key(|l| std::cmp::Reverse(l.1.iter().filter(|b| **b).count()));
-    let live = crate::hypo_simd::live_in(f);
+    let live = crate::native::live_in(f);
     for (head, inside) in &loops {
         if seen.contains(head) {
             continue;

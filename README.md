@@ -97,7 +97,7 @@ goes back to 0 when `Y` moves. What changed is in [CHANGELOGS.md](CHANGELOGS.md)
 
 | Channel | Released | What it is | Versions |
 |---|---|---|---|
-| `stable` | monthly, and when a fix is needed | the default: every install command above gives you this | `2.1.0` |
+| `stable` | monthly, and when a fix is needed | the default: every install command above gives you this | `2.1.1` |
 | `beta` | every four weeks, about two weeks after each stable | the next stable, plus optional new features, tested on every platform first; it comes with a newlog | `2.1.0-beta.1` |
 | `nightly` | every push to `main` | the newest code, with no testing, which may break or change the same day | `2.1.0-nightly.20261217.5` |
 
@@ -252,7 +252,9 @@ report := [<
 
 **Built in:** `len push pop sum min max abs sqrt floor sort filter split lines words join trim upper lower find
 contains starts_with ends_with replace reverse slice repeat chr ord range copy str int float assert get remove keys values`
-(`sort` changes the list; `reverse` gives a new list or text)
+(`sort` changes the list; what its rule pushes to that list goes to the end, if the rule does not also take elements
+away or reorder them; `reverse`
+gives a new list or text)
 
 **Maths:** `** pow sqrt exp log log2 log10 sin cos tan asin acos atan atan2 floor ceil round`, and
 `wadd wsub wmul` for whole numbers that wrap.
@@ -704,21 +706,22 @@ bt feature add hypo
 bt build --hypo all primes.bt
 ```
 
-`all` turns on every part. You can also choose, by number or by name: `--hypo 1+4` is the same as `--hypo deep+simd`.
+`all` turns on every part. You can also choose, by number or by name: `--hypo 1+2` is the same as `--hypo deep+simd`.
 
 | Part | What it does | Helps |
 |---|---|---|
 | 1 `deep` | copies more functions into their callers, moves checks out of loops, divides with fewer steps | nearly every program |
-| 4 `simd` | works on several numbers with one instruction | loops over lists, calculations with decimals |
-| 5 `threads` | runs the trips of a loop on all processor cores | long loops that only calculate |
-| 6 `memo` | a function that only calculates remembers its answers | recursion that meets the same numbers again |
-| 7 `ahead` | runs a program that asks for nothing while it is built, and stores what it prints | programs that always print the same |
-| 8 `cpu` | uses the wider instructions of newer x64 processors where there are any; includes `simd` | the loops of `simd`, on x64 |
+| 2 `simd` | works on several numbers with one instruction | loops over lists, calculations with decimals |
+| 3 `threads` | runs the trips of a loop on all processor cores | long loops that only calculate |
+| 4 `memo` | a function that only calculates remembers its answers | recursion that meets the same numbers again |
+| 5 `ahead` | runs a program that asks for nothing while it is built, and stores what it prints | programs that always print the same |
+| 6 `cpu` | uses the wider instructions of newer x64 processors where there are any; includes `simd` | the loops of `simd`, on x64 |
 
 **The program prints the same and stops with the same message on the same line**, whichever parts you choose. The tests
 and the fuzzer compare programs with and without Hyper-O. What changes:
 
-- The build takes longer. With `ahead` that can be 5 to 10 seconds; past its limit the program is built normally.
+- The build takes longer. With `ahead` that can be 5 to 10 seconds, and more on a slow or busy computer; past
+  its limit the program is built normally.
 - The program can be larger, and `threads` and `memo` use more memory while it runs.
 - `threads` uses all cores, so it finishes sooner but does not use less processor time.
 
@@ -899,6 +902,8 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
   byte `n mod 256`, and `upper` and `lower` change only `a` to `z`. `for c in s` gives whole characters.
 - Functions calling each other can go about a million deep for a small one, and 500,000 under
   `bt run --interpret`; past that the program stops with `recursion is too deep`, naming no line.
+  Inside `each` each thread has a stack of its own, of 16 MB (64 MB on Windows). So on macOS it is about a
+  quarter of that, on Linux with its usual main stack of 8 MB about twice as much.
 - A `[bool]` takes one byte per item, other lists eight. A list built with `push` grows by copying, and
   the old copy stays until its block ends, so a 20-million `push` sieve peaks at about 55 MB; a list made
   whole (`each i in 0..n -> true`) takes 21.8 MB.
@@ -908,8 +913,11 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 - Files read by `lines!` and `chunks!` come back a piece at a time, but `read!` and `lines(text)` still
   hold everything. A file cannot be stored, returned, or used inside a closure or an `each` body; see
   **Files, a piece at a time**.
-- Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
-  until its block ends: 100 million pushes use about 1.8 GB.
+- Memory is given back at the end of a rewind block, and after each trip of a loop that makes text, if only text,
+  numbers and bools leave the trip and no text from outside grows with `+=`. The compiler has to be sure of that: a
+  loop keeps its text until the block around it ends if it can call itself again, or if it calls a closure, a
+  function of another library, or a function that stores a list, map, record or closure. A list that keeps growing
+  keeps its old copies until its block ends: 100 million pushes use about 1.8 GB.
 - Closures cannot do I/O.
 - `==` looks inside lists, maps, records, tuples and enums. Functions and files cannot be compared, and
   `<` is for numbers and text only.

@@ -16,10 +16,28 @@ The newest section is the notes of the next release.
     program that has its own function with one of these names keeps using it.
 - **Messages that say what to write instead**, for habits from other languages: `let`, `const`, `def`, `elif`, `n++`,
   `null`, `True`, `'text'`, `xs.length`, `if x:`. A mistyped variable or command gets "did you mean".
+- **Fixed:** `sort(xs, rule)` left the list unsorted when the rule pushed to that list. Now `sort` orders the elements
+  the list had at the start, and what was pushed follows in the order it came, not compared. If the
+  rule takes elements away, the first of the sorted ones stay, as many as the list still holds. A rule that also does
+  that, or puts the list itself in another order, can lose what it pushes.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
+- **Fixed:** a function that calls itself without end inside an `each` crashed the program without a message. Now it says
+  "recursion is too deep", as it does everywhere else.
+- **Fixed:** arms of a `match` on one line that start with a negative number, as in `1 => a  -1 => b`, or follow a bare
+  `return`. The first was read as `a - 1`, the second as `return 2`.
+- `y := x++` and `x[0]++` say what to write instead, as `x++` did.
+- **Fixed:** when several threads of a program stopped at the same moment, their messages were mixed or came twice. Now
+  the first one writes its message and ends the program.
+- **Less memory for loops that make text:** each trip of a `for` or `while` loop now frees the text it made, where only
+  text, numbers and bools leave the trip. Before, a loop needed `[< ... >]` around its body for that. The output is the
+  same. Loops that store lists, maps, records or closures, that grow a text with `+=`, that can call themselves again,
+  or that call closures or functions of other libraries work as before.
+- **Less memory for maps:** `counts[w] = ...` in a rewind block copied the key each time. Now only a new key is copied.
+- **Faster builds:** `-O3` and `--hypo` builds take about half the time or less. Large functions also get checks removed
+  that were kept before, because the compiler now counts only the registers a function still uses.
 - **Hyper-O: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs, as an optional
-  feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+4`, or `all`; `hypero` is accepted for `hypo`.
-  This version has part 1, `deep`, part 4, `simd`, part 5, `threads`, part 6, `memo`, part 7, `ahead`, and part 8,
+  feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+2`, or `all`; `hypero` is accepted for `hypo`.
+  This version has part 1, `deep`, part 2, `simd`, part 3, `threads`, part 4, `memo`, part 5, `ahead`, and part 6,
   `cpu`. `bt inspect` and `bt verify` know what was built. A `.btb` built this way still runs on a `bt` without the feature.
   The betas come without Hyper-O; the nightlies have it.
 - **Hyper-O part 1, `deep`,** moves range checks and list lookups out of loops: 17 to 18% fewer cycles for adding up or
@@ -44,7 +62,13 @@ The newest section is the notes of the next release.
   A number that is never negative needs fewer steps for `/` and `%` by a constant. `bt` works out which numbers those
   are, also from overflow checks that passed. That takes 43% (M5) and 45% (Xeon) off a loop that makes random numbers,
   and 33% and 44% off one that adds up digits.
-- **Hyper-O part 4, `simd`.** Loops that calculate each element of a list by itself, such as
+  An `if` in a loop that only counts, such as `if x < limit { a += 1 } else { b += 3 }`, no longer jumps, and neither does
+  an `x % 2` test that changes `x` itself. A processor guesses which way a jump goes, and a wrong guess costs more than
+  doing both. With choices it cannot guess, counting takes 46% (M5) and 47% (Xeon) less time, and the program that counts
+  Collatz steps 30% and 45%. Choices that are easy to guess mostly stay as fast; the worst case measured, a loop that
+  does nothing else, took 24% and 38% longer. Other choices, such as those of a binary search, keep their jump, because
+  there the loss would be larger. Counters that overflow stop at the same trip, with the same message.
+- **Hyper-O part 2, `simd`.** Loops that calculate each element of a list by itself, such as
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
   that overflows still stops the program at the same trip. WebAssembly and `.btb` files keep their normal loops.
@@ -61,22 +85,22 @@ The newest section is the notes of the next release.
   When all guesses are wrong, the program soon stops guessing; very short loops then lose up to 9%, or 14% on an
   Intel Core i7-8700B. Not yet: inner loops
   that read lists, multiply whole numbers, or have an `if` that does more than leave the loop.
-- **Hyper-O part 5, `threads`.** A `for` loop whose trips do not need each other runs on all cores. It may calculate, read
+- **Hyper-O part 3, `threads`.** A `for` loop whose trips do not need each other runs on all cores. It may calculate, read
   lists, add up whole numbers, and keep the largest or smallest value so far and what belongs to it. On an Apple M5,
   `collatz` takes 30 ms instead of 160 and `mandel` 20 instead of 120, with 7 to 11% more processor time in all. Short loops stay
   on one core: the program does the first trips and counts. A loop that stops the program does so on the same trip,
   with the same message. Not yet: loops that write to lists, add up decimals or call functions that are not inlined.
-- **Hyper-O part 8, `cpu`.** On x64, the loops of `simd` work on four numbers at a time if the processor has AVX2. The
+- **Hyper-O part 6, `cpu`.** On x64, the loops of `simd` work on four numbers at a time if the processor has AVX2. The
   program asks it once and carries both forms, so it still runs on every x64 processor. `cpu` includes `simd`. `mandel`
   takes 34 ms on an AMD EPYC 7763 (`simd` 72, `-O3` 229) and 41 ms on an Intel Core i7-8700B (82 and 198). Loops over
   lists of 1000 take 5 to 24 ms where `simd` takes 8 to 99; a list too big for the processor's cache gains little.
   Programs grow by a few KB. On arm64 nothing changes.
-- **Hyper-O part 7, `ahead`.** A program that never asks for input, arguments, files, the clock or random numbers is run
+- **Hyper-O part 5, `ahead`.** A program that never asks for input, arguments, files, the clock or random numbers is run
   while it is built, and becomes its output and its exit code, also when it stops with an error. The limits are 3
-  billion steps (5 to 10 seconds on an Apple M5), 1 MB of output and 256 MB of memory; past one of them, `bt` says so
+  billion steps (5 to 10 seconds on an Apple M5; a call counts as five), 1 MB of output and 256 MB of memory; past one of them, `bt` says so
   and builds the program normally. `bt inspect` tells such a program apart. Programs only: not libraries, Python
   modules, `.btb` files or WebAssembly.
-- **Hyper-O part 6, `memo`.** In a program, a function that only calculates with numbers and calls itself at least twice
+- **Hyper-O part 4, `memo`.** In a program, a function that only calculates with numbers and calls itself at least twice
   remembers its answers in a table of a fixed size. `fib(35)` takes 5 million cycles instead of 99 (Apple M5). A
   function that seldom meets the same numbers again goes on without the table, at no cost that could be measured. A
   program that runs out of stack still does. Up to 8 functions get a table, of 1 MB at most.
@@ -120,6 +144,14 @@ The newest section is the notes of the next release.
   million); the other comparison programs are unchanged.
 - **`bt build -O3` is faster** where a program has many loops: `examples/grep.bt` compiles in 845 million
   cycles instead of 2,782 million. The programs it makes are the same, byte for byte.
+## 2.1.1 (2026-12-30)
+
+One fix. Update if your programs use `each`.
+
+- **Fixed:** a function that makes text with `+=` and is called from an `each` ran on several threads, which used the
+  same memory at once. The program gave wrong results, said "out of memory", stopped with a false "out of bounds" or
+  crashed. Now such an `each` runs on one thread, so it can take longer than before. To stay on 2.1.0, write
+  `s = s + "..."` instead of `s += "..."` in such functions.
 
 ## 2.1.0 (2026-12-27)
 

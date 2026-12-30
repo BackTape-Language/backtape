@@ -29,7 +29,7 @@ impl Default for Ahead {
     }
 }
 
-/// Five to ten seconds on an Apple M5.
+/// Five to ten seconds on an Apple M5 that is not busy.
 #[cfg(feature = "hypo")]
 const AHEAD_STEPS: u64 = 3_000_000_000;
 #[cfg(feature = "hypo")]
@@ -310,7 +310,7 @@ impl<'a> Vm<'a> {
                     frame.ip += 1;
                     match *inst {
                         #[cfg(feature = "hypo")]
-                        Inst::Lanes(..) | Inst::Entry(..) | Inst::Race(..) | Inst::Lane(..) => unreachable!("only made right before machine code"),
+                        Inst::Lanes(..) | Inst::Entry(..) | Inst::Race(..) | Inst::Lane(..) | Inst::Pick(..) => unreachable!("only made right before machine code"),
                         Inst::Mov(d, a) => set!(d, get!(a)),
                         Inst::Bin(k, d, a, b) => match k.eval(get!(a), get!(b)) {
                             Some(v) => set!(d, v),
@@ -336,10 +336,16 @@ impl<'a> Vm<'a> {
                             if self.ahead.is_some() && regs.len() * 8 + depth * 256 > AHEAD_STACK {
                                 return self.reached("it calls itself too deeply");
                             }
-                            let vals: Vec<i64> = args.iter().map(|a| get!(*a)).collect();
+                            // A call takes about as long as five other steps; the end of the block counts one of them.
+                            #[cfg(feature = "hypo")]
+                            if let Some(ahead) = &mut self.ahead {
+                                ahead.steps = ahead.steps.saturating_sub(4);
+                            }
                             let new_base = regs.len();
-                            regs.resize(new_base + (g.nvregs as usize).max(vals.len()), 0);
-                            regs[new_base..new_base + vals.len()].copy_from_slice(&vals);
+                            regs.resize(new_base + (g.nvregs as usize).max(args.len()), 0);
+                            for (i, a) in args.iter().enumerate() {
+                                regs[new_base + i] = get!(*a);
+                            }
                             let dst = dst.map(|d| base + d as usize);
                             frames.push(Frame { func: callee, block: 0, ip: 0, base: new_base, dst });
                             continue 'frames;

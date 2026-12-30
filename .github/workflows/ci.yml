@@ -98,6 +98,14 @@ jobs:
         run: |
           cargo test --release --features hypo --target-dir target/hypo --test hypo
           BT=target/hypo/release/bt BT_HYPO=1 "$(command -v python3 || command -v python)" tests/fuzz.py 60 30
+        env:
+          BT_HYPO_HALF: ${{ matrix.os == 'macos-latest' && 'arm' || '' }}
+      # Its other half, on a real Intel processor. Rosetta took 12 minutes for it on the Macs that are hard to get.
+      - name: Hyper-O on Intel
+        if: matrix.os == 'macos-15-intel'
+        run: |
+          cargo build --release --features hypo --target-dir target/hypo --bin bt
+          BT=target/hypo/release/bt BT_HYPO=1 BT_HYPO_HALF=intel python3 tests/fuzz.py 60 30
       - name: Random programs, interpreter against compiled and translated
         shell: bash
         run: |

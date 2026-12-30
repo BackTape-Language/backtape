@@ -279,6 +279,9 @@ fn crashes_say_what_and_where() {
         ("readnums.bt", "x := 1\nns := read! \"no_such_file.txt\", 3\n".into(), "readnums.bt:2: cannot open 'no_such_file.txt'"),
         ("writeall.bt", "x := 1\nwrite! \"no_such_folder/out.txt\", \"a\"\n".into(), "writeall.bt:2: cannot write 'no_such_folder/out.txt'"),
         ("deep.bt", "fn f(n: int) -> int { 1 + f(n) }\nprint! f(1)\n".into(), "recursion is too deep"),
+        // Each thread has a stack of its own. With two items the main thread does the first, another one the second.
+        ("threads.bt", "fn f(n: int) -> int { f(n + 1) + 1 }\nprint! each i in 0..2000 -> f(i)\n".into(), "recursion is too deep"),
+        ("one.bt", "fn f(n: int) -> int { if n < 0 { 0 } else { f(n + 1) + 1 } }\nprint! each i in 0..2 -> f(if i == 1 { 1 } else { -1 })\n".into(), "recursion is too deep"),
         (
             "loop.bt",
             "type R { f: fn(R) -> int }\nr := R { f: fn(r: R) -> int { 1 + r.f(r) } }\nprint! r.f(r)\n".into(),
@@ -1173,6 +1176,38 @@ fn a_closed_pipe_ends_quietly() {
     }
 }
 
+/// A program that has used threads watches for the end of their stacks. Any other fault still ends it as before.
+#[cfg(unix)]
+#[test]
+fn a_fault_that_is_no_deep_recursion_keeps_its_signal() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+    let dir = scratch("fault");
+    let threads = "fn f(n: int) -> int { if n < 1 { 0 } else { f(n - 1) + 1 } }\nprint! sum(each i in 0..2000 -> f(1))\n";
+    std::fs::write(dir.join("t.bt"), format!("{threads}print! len(input!())\n")).unwrap();
+    ok(run(&dir, BT, &["build", "t.bt", "-o", "t"]));
+    let bus = if cfg!(target_os = "macos") { 10 } else { 7 };
+    for (name, number) in [("-BUS", bus), ("-SEGV", 11)] {
+        let mut child =
+            Command::new(dir.join("t")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "2000\n");
+        ok(run(&dir, "kill", &[name, &child.id().to_string()]));
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.signal(), Some(number), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    if cfg!(target_os = "macos") {
+        let null = format!("extern \"libSystem\" \"_strlen\" fn length(at: int) -> int\n{threads}print! length(0)\n");
+        std::fs::write(dir.join("null.bt"), null).unwrap();
+        ok(run(&dir, BT, &["build", "null.bt", "-o", "null"]));
+        let out = run(&dir, dir.join("null").to_str().unwrap(), &[]);
+        assert_eq!(out.status.signal(), Some(11), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn input_is_never_dropped_in_silence() {
     let dir = scratch("extra");
@@ -1311,4 +1346,27 @@ fn slices_and_filled_lists_stop_where_they_should() {
             assert!(!o.status.success() && err.contains(said), "{program}{flags:?}: {err}");
         }
     }
+}
+
+/// Each thread writes its message in pieces, so only the first one that stops may write.
+#[test]
+fn threads_that_stop_together_give_one_message() {
+    let dir = std::env::temp_dir().join(format!("bt-one-message-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stops = "fn f(n: int) -> int { 10 / (n % 7) }\nprint! \"before\"\nprint! each i in 0..2000 -> f(i)\n";
+    let index = "xs := [1, 2, 3]\nprint! \"before\"\nprint! each i in 0..2000 -> xs[i / 1000 + 3]\n";
+    for (name, source, want) in [("stops", stops, "stops.bt:1: division by zero\n"), ("index", index, "index.bt:3: index ")] {
+        std::fs::write(dir.join(format!("{name}.bt")), source).unwrap();
+        let program = dir.join(format!("{name}.exe"));
+        let built = Command::new(env!("CARGO_BIN_EXE_bt")).args(["build", &format!("{name}.bt"), "-o"]).arg(&program).current_dir(&dir).output().unwrap();
+        assert!(built.status.success(), "{built:?}");
+        for _ in 0..40 {
+            let out = Command::new(&program).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.starts_with(want) && said.lines().count() == 1 && said.matches(".bt:").count() == 1, "{said}");
+            assert_eq!((String::from_utf8_lossy(&out.stdout).replace('\r', ""), out.status.code()), ("before\n".into(), Some(1)));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -129,16 +129,16 @@ pub struct Alloc {
 fn block_order(f: &Func) -> Vec<usize> {
     let mut seen = vec![false; f.blocks.len()];
     let mut post = Vec::new();
-    let mut stack = vec![(0usize, f.blocks[0].term.targets(), false)];
+    let mut stack = vec![(0usize, f.blocks[0].term.targets())];
     seen[0] = true;
-    while let Some((b, mut next, _)) = stack.pop() {
+    while let Some((b, mut next)) = stack.pop() {
         // Visit the last target first so the first one ends up right after this block.
-        match next.pop() {
+        match next.next_back() {
             Some(t) => {
-                stack.push((b, next, false));
+                stack.push((b, next));
                 if !seen[t] {
                     seen[t] = true;
-                    stack.push((t, f.blocks[t].term.targets(), false));
+                    stack.push((t, f.blocks[t].term.targets()));
                 }
             }
             None => post.push(b),
@@ -171,6 +171,52 @@ fn loop_depth(f: &Func, order: &[usize]) -> Vec<u32> {
         depth[b] = d as u32;
     }
     depth
+}
+
+/// For each block, the registers whose value it or what follows still reads.
+pub fn live_in(f: &mut Func) -> Vec<Vec<u64>> {
+    let words = (f.nvregs as usize).div_ceil(64).max(1);
+    // What each block reads before it writes it, and what it does not write. Then blocks need no second look.
+    let mut live = vec![vec![0u64; words]; f.blocks.len()];
+    let mut kept = vec![vec![!0u64; words]; f.blocks.len()];
+    for ((block, live), kept) in f.blocks.iter_mut().zip(&mut live).zip(&mut kept) {
+        let read = |live: &mut Vec<u64>, op: &Op| {
+            if let Op::V(v) = op {
+                live[*v as usize / 64] |= 1 << (v % 64);
+            }
+        };
+        block.term.each_use(&mut |op| read(live, op));
+        for i in block.insts.iter_mut().rev() {
+            if let Some(d) = i.def() {
+                live[d as usize / 64] &= !(1 << (d % 64));
+                kept[d as usize / 64] &= !(1 << (d % 64));
+            }
+            i.each_use(&mut |op| read(live, op));
+        }
+    }
+    // From the end of the program to its start, which is the way this travels: then a few rounds are enough. Blocks that
+    // nothing reaches come last, and only they read what they find in each other.
+    let mut order = block_order(f);
+    order.reverse();
+    let mut reached = vec![false; f.blocks.len()];
+    order.iter().for_each(|&b| reached[b] = true);
+    order.extend((0..f.blocks.len()).rev().filter(|&b| !reached[b]));
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in &order {
+            let mut now = std::mem::take(&mut live[b]);
+            for t in f.blocks[b].term.targets().filter(|t| *t != b) {
+                for ((now, next), kept) in now.iter_mut().zip(&live[t]).zip(&kept[b]) {
+                    let new = *now | next & kept;
+                    changed |= new != *now;
+                    *now = new;
+                }
+            }
+            live[b] = now;
+        }
+    }
+    live
 }
 
 type Ranges = Vec<(u32, u32)>;
@@ -244,53 +290,7 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
     let words = n.div_ceil(64).max(1);
     let order = block_order(f);
     let depth = loop_depth(f, &order);
-    let nblocks = f.blocks.len();
-    let bit = |set: &mut [u64], v: V| set[v as usize / 64] |= 1 << (v % 64);
-
-    // What each block reads before writing (gen) and writes (kill).
-    let mut gens = vec![vec![0u64; words]; nblocks];
-    let mut kills = vec![vec![0u64; words]; nblocks];
-    for &b in &order {
-        let (g, k) = (&mut gens[b], &mut kills[b]);
-        let block = &mut f.blocks[b];
-        for i in &mut block.insts {
-            for v in used(i) {
-                if k[v as usize / 64] & (1 << (v % 64)) == 0 {
-                    bit(g, v);
-                }
-            }
-            if let Some(d) = i.def() {
-                bit(k, d);
-            }
-        }
-        block.term.each_use(&mut |op| {
-            if let Op::V(v) = *op
-                && k[v as usize / 64] & (1 << (v % 64)) == 0
-            {
-                bit(g, v);
-            }
-        });
-    }
-    let mut live_in = vec![vec![0u64; words]; nblocks];
-    let mut live_out = vec![vec![0u64; words]; nblocks];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in order.iter().rev() {
-            for t in f.blocks[b].term.targets() {
-                for w in 0..words {
-                    live_out[b][w] |= live_in[t][w];
-                }
-            }
-            for w in 0..words {
-                let new = gens[b][w] | (live_out[b][w] & !kills[b][w]);
-                if new != live_in[b][w] {
-                    live_in[b][w] = new;
-                    changed = true;
-                }
-            }
-        }
-    }
+    let live_in = live_in(f);
 
     // Live ranges. Instruction i reads at position 2i and writes at 2i+1; ranges are half open.
     let mut ranges: Vec<Ranges> = vec![Vec::new(); n];
@@ -311,7 +311,10 @@ pub fn allocate(f: &mut Func, regs: &Regs) -> Alloc {
         let block = &mut f.blocks[b];
         let end = from + 2 * (block.insts.len() as u32 + 1);
         // `open[v]` is the end of the range being built while walking backwards.
-        let mut live = live_out[b].clone();
+        let mut live = vec![0u64; words];
+        for t in block.term.targets() {
+            live.iter_mut().zip(&live_in[t]).for_each(|(a, b)| *a |= b);
+        }
         for w in 0..words {
             let mut bits = live[w];
             while bits != 0 {
@@ -654,6 +657,18 @@ pub fn element(insts: &[Inst], uses: &[u32]) -> Option<(Op, Op)> {
         _ => return None,
     }
     Some((Op::V(*base), *index))
+}
+
+/// The result, the base, the index and the shift, if `insts` start with `base + (index << shift)` and nothing else needs
+/// the shifted number.
+#[cfg(feature = "hypo")]
+pub fn scaled(insts: &[Inst], uses: &[u32]) -> Option<(V, Op, Op, u8)> {
+    let [Inst::Bin(BinK::Shl, t, index @ Op::V(_), Op::C(by @ 1..=3)), Inst::Bin(BinK::Add, d, a @ Op::V(_), b @ Op::V(_)), ..] = insts else { return None };
+    let base = if *b == Op::V(*t) { a } else { b };
+    if a == b || ![a, b].contains(&&Op::V(*t)) || uses[*t as usize] != 1 {
+        return None;
+    }
+    Some((*d, *base, *index, *by as u8))
 }
 
 /// The number and the bits, if a block ends in `number & bits == 0` or `!= 0`. Which of the two it is, the caller

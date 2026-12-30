@@ -6,6 +6,7 @@ use crate::ast::*;
 use crate::check::{Checked, expr_unshareable, walk_expr};
 use crate::ir::{BinK, Block, Import, Inst, Module, Op, Term, UnK, V};
 use crate::ir;
+use crate::trips::{Trips, print_frees};
 use std::collections::{HashMap, HashSet};
 
 /// Bss slot 0 holds the current rewind depth.
@@ -42,6 +43,9 @@ struct Cx {
     wrap: bool,
     /// Lowering runtime code, which never means a function of the program's.
     runtime: bool,
+    /// The program's function this is part of, empty for its top level. None for the runtime's, whose loops
+    /// free nothing by themselves.
+    owner: Option<String>,
 }
 
 impl Cx {
@@ -57,6 +61,7 @@ impl Cx {
             ret: Ty::Unit,
             wrap: false,
             runtime: false,
+            owner: None,
         }
     }
 
@@ -190,6 +195,7 @@ pub struct Lowerer<'a> {
     /// In a Python module: functions that can reach recursion. An `each` whose body calls one runs
     /// on the calling thread, where the module's stack guard watches it.
     serial: HashSet<String>,
+    trips: Trips,
     clib: bool,
     library: bool,
 }
@@ -245,6 +251,7 @@ impl<'a> Lowerer<'a> {
             users: prog.funcs.iter().map(|f| f.name.clone()).collect(),
             file: file.to_string(),
             serial: if library.is_some() { recursive(prog) } else { HashSet::new() },
+            trips: Trips::new(prog, checked),
             library: library.is_some(),
             clib: library.is_some_and(|x| !x[0].0.starts_with("PyInit_")),
         };
@@ -263,6 +270,7 @@ impl<'a> Lowerer<'a> {
         let main_id = lw.add_func("main");
         lw.module.main = main_id;
         let mut cx = Cx::new(0);
+        cx.owner = Some(String::new());
         cx.wrap = prog.wrapping;
         if !comptime && library.is_none() {
             lw.call(&mut cx, "__rt_init", vec![], false)?;
@@ -340,6 +348,7 @@ impl<'a> Lowerer<'a> {
         let mut cx = Cx::new(params);
         cx.wrap = f.prelude || self.prog.wrapping;
         cx.runtime = f.runtime();
+        cx.owner = (!f.prelude).then(|| f.name.clone());
         let sig = self.checked.sigs.get(&f.name);
         for (i, (name, _)) in f.params.iter().enumerate() {
             let ty = sig.map_or(Ty::Int, |s| s.params[i].clone());
@@ -392,6 +401,17 @@ impl<'a> Lowerer<'a> {
         }
         cx.scopes.pop();
         Ok(value)
+    }
+
+    /// The body of a loop, in a rewind block of its own where nobody can tell.
+    fn trip(&mut self, cx: &mut Cx, body: &[Stmt]) -> R<()> {
+        let free = cx.owner.as_ref().is_some_and(|owner| self.trips.free(owner, body, self.checked, |name| cx.find(name).is_some()));
+        if free {
+            self.rewind(cx, &Ty::Unit, |lw, cx| lw.body_value(cx, body))?;
+        } else {
+            self.body_value(cx, body)?;
+        }
+        Ok(())
     }
 
     fn depth(&mut self, cx: &mut Cx) -> Op {
@@ -1041,7 +1061,7 @@ impl<'a> Lowerer<'a> {
                 let c = self.expr(cx, cond)?;
                 cx.end(Term::Br(c, inner, done), inner);
                 cx.loops.push((head, done, cx.level));
-                self.body_value(cx, body)?;
+                self.trip(cx, body)?;
                 cx.loops.pop();
                 cx.end(Term::Jmp(head), done);
             }
@@ -1135,7 +1155,7 @@ impl<'a> Lowerer<'a> {
                     (None, None) => cx.emit(Inst::Mov(at, Op::V(i))),
                 }
                 cx.loops.push((step, done, cx.level));
-                self.body_value(cx, body)?;
+                self.trip(cx, body)?;
                 cx.loops.pop();
                 cx.end(Term::Jmp(step), step);
                 cx.emit(Inst::Bin(BinK::Add, i, Op::V(i), Op::C(1)));
@@ -1235,7 +1255,7 @@ impl<'a> Lowerer<'a> {
                 let map = self.expr(cx, base)?;
                 let map = Op::V(cx.copy(map));
                 let k = self.expr(cx, index)?;
-                let mut k = Op::V(cx.copy(k));
+                let k = Op::V(cx.copy(k));
                 let mut v = self.expr(cx, value)?;
                 let text = Op::C((**key == Ty::Str) as i64);
                 if let Some(op) = op {
@@ -1243,10 +1263,9 @@ impl<'a> Lowerer<'a> {
                     let old = self.call(cx, "__map_get", vec![map, k, text, place], true)?;
                     v = self.binary(cx, op, &target.ty, old, v, line)?;
                 }
-                // What the map keeps must live as long as the map does.
-                if key.is_heap() || target.ty.is_heap() {
+                // What the map keeps must live as long as the map does. `__map_set` sees to a new key itself.
+                if target.ty.is_heap() {
                     let d = cx.load(map, 0, 8);
-                    k = self.promote(cx, k, key, d)?;
                     v = self.promote(cx, v, &target.ty, d)?;
                 }
                 self.call(cx, "__map_set", vec![map, k, v, text], false)?;
@@ -2055,6 +2074,7 @@ impl<'a> Lowerer<'a> {
         let id = self.add_func(&name);
         let mut w = Cx::new(1 + params.len() as u32);
         w.wrap = cx.wrap;
+        w.owner = cx.owner.clone();
         w.ret = (**ret).clone();
         for (i, (captured, ty)) in captures.iter().enumerate() {
             let v = w.load(Op::V(0), 24 + 8 * i as i64, 8);
@@ -2106,9 +2126,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn print(&mut self, cx: &mut Cx, newline: bool, args: &[Expr]) -> R<Op> {
-        let allocates = args
-            .iter()
-            .any(|a| a.ty.is_heap() && expr_unshareable(a, &self.users, &self.checked.unshareable) || matches!(a.ty, Ty::List(_) | Ty::Map(..) | Ty::Rec(_)));
+        let allocates = print_frees(args, &self.users, self.checked);
         let emit = |lw: &mut Self, cx: &mut Cx| -> R<Option<Op>> {
             for (i, x) in args.iter().enumerate() {
                 if i > 0 {
@@ -2287,6 +2305,7 @@ impl<'a> Lowerer<'a> {
         let id = self.add_func(&name);
         let mut w = Cx::new(3);
         w.wrap = cx.wrap || shader.is_some();
+        w.owner = cx.owner.clone();
         let (ctxv, lo, hi) = (Op::V(0), 1, Op::V(2));
         for (i, c) in captured.iter().enumerate() {
             let r = w.reg();

@@ -80,7 +80,7 @@ impl Target {
         #[cfg(not(feature = "hypo"))]
         let shared = false;
         let mut tags = self.system_tags().to_vec();
-        // Whether plain loops may run on all cores (Hyper-O, part 5).
+        // Whether plain loops may run on all cores (Hyper-O, part 3).
         tags.push(if shared { "loops-on-cores" } else { "loops-on-one-core" });
         tags
     }

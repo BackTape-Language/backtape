@@ -26,6 +26,8 @@ mod hypo_memo;
 #[cfg(feature = "hypo")]
 mod hypo_pairs;
 #[cfg(feature = "hypo")]
+mod hypo_pick;
+#[cfg(feature = "hypo")]
 mod hypo_simd;
 #[cfg(feature = "hypo")]
 mod hypo_threads;
@@ -61,6 +63,7 @@ mod sha256;
 #[allow(dead_code)]
 mod spirv;
 mod testrun;
+mod trips;
 mod tryout;
 mod unwasm;
 mod verify;
@@ -255,7 +258,7 @@ const HELP: &str = "BackTape
   bt lsp                     language server for editors: shows mistakes while you type, formats on request (stdin and stdout)
   -O0 -O1 -O2 -O3            optimisation level for run, build and check (default -O2); none changes any result
       --hypo PARTS           (build only) Hyper-O: a slower build for a faster program; needs bt feature add hypo.
-                             PARTS is all, or some of 1 deep, 4 simd, 5 threads, 6 memo, 7 ahead, 8 cpu, such as 1+4 or deep+simd
+                             PARTS is all, or some of 1 deep, 2 simd, 3 threads, 4 memo, 5 ahead, 6 cpu, such as 1+2 or deep+simd
   bt decompile PROGRAM       turn an executable, .btb, bt library or bt .wasm back into BackTape
       -o NAME.bt             where to write it
   bt inspect FILE            say what a built file is: kind, target, version, -O level, mirrored or stripped

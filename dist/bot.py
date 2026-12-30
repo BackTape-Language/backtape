@@ -35,7 +35,7 @@ CIRCLECI = "https://circleci.com/api/v2/"
 CIRCLECI_PROJECT = "project/circleci/UKZEMjA8B4je2oqGjyfq2o/RwgkKxgYETu45oEUpwNXSf"
 CIRCLECI_ACCOUNT = "omvgxxtzz@mozmail.com"  # its public pages show who starts a run, so only this one may
 CIRCLECI_TESTS = "5bfdf10b-2350-4e2f-b837-4b7ba7538ac8"  # its name for .circleci/config.yml
-HYPO = "1+4+8"  # the parts whose programs still do the work when they run, so that there is something to time
+HYPO = "deep+simd+cpu"  # the parts whose programs still do the work when they run, so that there is something to time
 
 
 def verdict(attempt, jobs):

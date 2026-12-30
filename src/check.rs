@@ -2328,7 +2328,7 @@ pub fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt))
     }
 }
 
-fn walk(body: &[Stmt], f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
+pub fn walk(body: &[Stmt], f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
     for s in body {
         g(s);
         match s {
@@ -2504,11 +2504,20 @@ pub fn expr_unshareable(e: &Expr, user: &HashSet<String>, bad: &HashSet<String>)
 fn writes_memory(s: &Stmt) -> bool {
     let memory = |t: &Expr| !matches!(t.kind, ExprKind::Var(_));
     match s {
-        Stmt::Assign { target, .. } => memory(target),
+        // A text that grows with `+=` is a new one.
+        Stmt::Assign { target, op, value, .. } => memory(target) || op.is_some() && value.ty.is_heap(),
         // It also builds the tuple it takes apart.
         Stmt::Unpack { .. } => true,
         _ => false,
     }
+}
+
+/// The same for statements.
+pub fn body_unshareable(body: &[Stmt], user: &HashSet<String>, bad: &HashSet<String>) -> bool {
+    let mut writes = false;
+    let mut exprs = Vec::new();
+    walk(body, &mut |e| exprs.push(e.clone()), &mut |s| writes |= writes_memory(s));
+    writes || exprs.iter().any(|e| expr_unshareable(e, user, bad))
 }
 
 fn unshareable(prog: &Program) -> HashSet<String> {
@@ -2520,10 +2529,7 @@ fn unshareable(prog: &Program) -> HashSet<String> {
             if bad.contains(&f.name) {
                 continue;
             }
-            let mut found = false;
-            let mut exprs = Vec::new();
-            walk(&f.body, &mut |e| exprs.push(e.clone()), &mut |s| found |= writes_memory(s));
-            if found || f.name.ends_with('!') || exprs.iter().any(|e| expr_unshareable(e, &user, &bad)) {
+            if f.name.ends_with('!') || body_unshareable(&f.body, &user, &bad) {
                 bad.insert(f.name.clone());
             }
         }

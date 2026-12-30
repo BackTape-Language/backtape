@@ -554,7 +554,7 @@ fn __map_index(m: int, size: int, text: int) {
     }
 }
 
-// The caller has already put `key` and `value` where they live long enough.
+// The caller has already put `value` where it lives long enough; a new key is seen to here.
 fn __map_set(m: int, key: int, value: int, text: int) {
     slot := __map_slot(m, key, text)
     n := peek64(slot)
@@ -562,6 +562,8 @@ fn __map_set(m: int, key: int, value: int, text: int) {
         poke64(peek64(peek64(m + 24) + 24) + (n - 1) * 8, value)
         return
     }
+    // The map keeps a new key as long as it lives itself. For a key it has, nothing is copied.
+    if text != 0 { key = __promote_str(key, peek64(m)) }
     __list_push(peek64(m + 16), key)
     __list_push(peek64(m + 24), value)
     len := peek64(m + 8) + 1
@@ -736,11 +738,15 @@ fn __sort(list: int, kind: int) {
 }
 
 // Stable, by the program's own rule: `before(a, b)` says whether `a` goes before `b`.
+// The rule may change the list, which may then move. So a copy is sorted, and put back over what the list still has of
+// the elements it had at the start. What was pushed meanwhile follows, not compared.
+// Elements taken away are not told from pushed ones: a rule that does both can lose what it pushed.
 fn __sort_by(list: int, before: int) {
     n := peek64(list + 8)
     if n < 2 { return }
     __enter()
-    data := peek64(list + 24)
+    data := __alloc(n * 8)
+    __copy8(data, peek64(list + 24), n)
     left := __alloc(n * 8)
     width := 1
     while width < n {
@@ -774,6 +780,8 @@ fn __sort_by(list: int, before: int) {
         }
         width *= 2
     }
+    if peek64(list + 8) < n { n = peek64(list + 8) }
+    __copy8(peek64(list + 24), data, n)
     __leave()
 }
 
@@ -1532,6 +1540,8 @@ os "exe" {
     }
 
     fn __fail(place: int, message: int) {
+        alone := peek64(__global(62))
+        if alone != 0 { __callptr3(alone, 0, 0, 0) }
         __f_close_all()
         __flush()
         __err(place)
@@ -1990,7 +2000,7 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
         job := jobs + t * size_of_job
         handle := peek64(job + 48)
         // A thread that could not start leaves its share to us.
-        if handle == 0 { __thread_entry(job) } else { __os_join(handle) }
+        if handle == 0 { __stand_in(job) } else { __os_join(handle) }
         t += 1
     }
     __par_end(jobs, threads)
@@ -2002,7 +2012,7 @@ os "loops-on-one-core" {
     fn __par_free(was: int) { }
 }
 
-// Hyper-O, part 5: plain loops on all cores. See hypo_threads.rs for the area and its slots.
+// Hyper-O, part 3: plain loops on all cores. See hypo_threads.rs for the area and its slots.
 os "loops-on-cores" {
     // Only the main thread finds 0 here, so an `each` or loop inside another never clears it too early.
     fn __par_busy() -> int {
@@ -2087,12 +2097,63 @@ os "loops-on-cores" {
 
 // What a job record holds beyond the six words above and the thread handle at +48: a Python
 // module (pyglue.bt) adds the thread's identity, a done flag and an area to escape to.
+// Here a job also has 24 bytes at +56 to say where the thread's stack for signals is: a thread cannot ask for memory
+// itself, as all share one arena.
 os "exe" {
-    fn __job_size() -> int { 56 }
-    fn __par_begin(jobs: int, threads: int) { }
+    fn __job_size() -> int { 80 }
+    fn __par_begin(jobs: int, threads: int) {
+        if peek64(__global(62)) == 0 { __watch_stacks(__alloc(32)) }
+        poke64(__global(62), __funcptr("__first_to_stop"))
+    }
+    // Threads can stop at the same moment. The first one writes its message and ends the program; the others wait
+    // for that. One that is still here after a second goes on, so that a program never hangs while it stops.
+    fn __first_to_stop(a: int, b: int, c: int) -> int {
+        left := 1000
+        while left > 0 and not __os_first(__global(61)) {
+            __os_sleep(1)
+            left -= 1
+        }
+        0
+    }
     fn __par_end(jobs: int, threads: int) { }
     fn __worker_bail() { }
-    fn __thread_entry(job: int) -> int { __slices(job) }
+    // The first job is done by the thread that starts the others.
+    fn __thread_entry(job: int) -> int {
+        if peek64(job + 24) == 0 { return __slices(job) }
+        low := __guard_stack(job)
+        __slices(job)
+        __unguard_stack(low)
+        0
+    }
+    // The main thread has no guard, and must not get one: its stack is larger and in use.
+    fn __stand_in(job: int) -> int { __slices(job) }
+}
+
+// Recursion in a function is stopped by comparing the stack pointer with one address, the end of the main thread's
+// stack. A thread has another stack. At its low end are 64 KB for a signal handler and above them 1 MB nobody may
+// touch: a thread that recurses too deep touches it, and the system calls the handler. That costs nothing until then.
+os "macos" "linux-exe" {
+    fn __too_deep(signal: int, info: int, context: int) {
+        // The handler's stack is the low end of the stack of the thread that faulted; the main thread has none, which
+        // gives 0. This never goes back to the program, so what the system kept in `context` for that is free to use.
+        __signal_stack(0, context)
+        low := peek64(context)
+        at := __fault_address(info)
+        // Up to 16 KB more, where the untouchable part has to start at a page.
+        if low != 0 and at >= low + 65536 and at < low + 1130496 { __stack_overflow() }
+        // Another fault ends the program the way it does without a handler.
+        __on_fault(0, context)
+        __raise(signal)
+        // The first process of a container ignores what it sends itself, but not this.
+        poke64(0, 0)
+    }
+    fn __watch_stacks(space: int) { __on_fault(__funcptr("__too_deep"), space) }
+}
+
+os "vm" "wasm" {
+    fn __watch_stacks(space: int) { }
+    fn __guard_stack(job: int) -> int { 0 }
+    fn __unguard_stack(low: int) { }
 }
 
 // ---- operating systems -----------------------------------------------------------------------
@@ -2112,6 +2173,7 @@ os "vm" {
     extern "vm" "ncpu" fn __os_ncpu() -> int
     extern "vm" "spawn" fn __os_spawn(f: int, arg: int, slot: int) -> int
     extern "vm" "join" fn __os_join(handle: int)
+    fn __os_first(lock: int) -> bool { true }
     // The interpreter's memory is its own.
     fn __os_release(at: int, n: int) {}
 }
@@ -2213,6 +2275,7 @@ os "wasm" {
         __wasi_clock(1, 1000, s)
         peek64(s) / 1000000
     }
+    fn __os_first(lock: int) -> bool { true }
     fn __os_sleep(ms: int) {
         s := __wasi_scratch() + 96
         i := 0
@@ -2305,6 +2368,9 @@ os "macos" {
     fn __os_ncpu() -> int { __c_sysconf(58) }
     fn __os_clock() -> int { __c_nsec(8) / 1000000 }
     fn __os_sleep(ms: int) { __c_usleep(ms * 1000) }
+    extern "libSystem" "_os_unfair_lock_trylock" fn __c_trylock(lock: int) -> int
+    // Whether nobody has had this lock yet. It is never given back.
+    fn __os_first(lock: int) -> bool { __c_trylock(lock) & 255 != 0 }
     fn __os_spawn(f: int, arg: int, slot: int) -> int {
         out := __alloc(8)
         // The default 512 KB is too little for a loop body that recurses.
@@ -2315,6 +2381,37 @@ os "macos" {
         peek64(out)
     }
     fn __os_join(handle: int) { __c_join(handle, 0) }
+
+    extern "libSystem" "_pthread_self" fn __c_self() -> int
+    extern "libSystem" "_pthread_get_stackaddr_np" fn __c_stack_top(thread: int) -> int
+    extern "libSystem" "_mprotect" fn __c_protect(at: int, n: int, how: int) -> int
+    extern "libSystem" "_sigaltstack" fn __c_signal_stack(new: int, old: int) -> int
+    extern "libSystem" "_sigaction" fn __c_on_signal(signal: int, new: int, old: int) -> int
+    extern "libSystem" "_raise" fn __c_raise(signal: int) -> int
+    fn __raise(signal: int) { __c_raise(signal) }
+    fn __signal_stack(new: int, old: int) { __c_signal_stack(new, old) }
+    fn __fault_address(info: int) -> int { peek64(info + 24) }
+    // SIGBUS and SIGSEGV; SA_ONSTACK, SA_NODEFER and SA_SIGINFO.
+    fn __on_fault(f: int, action: int) {
+        poke64(action, f)
+        poke64(action + 8, 81 << 32)
+        __c_on_signal(10, action, 0)
+        __c_on_signal(11, action, 0)
+    }
+    fn __guard_stack(job: int) -> int {
+        low := __c_stack_top(__c_self()) - 16777216
+        stack := job + 56
+        poke64(stack, low)
+        poke64(stack + 8, 65536)
+        poke64(stack + 16, 0)
+        __c_signal_stack(stack, 0)
+        // The stack need not start at a page, the part to protect must.
+        low = (low + 65536 + 16383) & ~16383
+        __c_protect(low, 1048576, 0)
+        low
+    }
+    // The system may give the memory to another thread.
+    fn __unguard_stack(low: int) { __c_protect(low, 1048576, 3) }
 }
 
 // Metal, through the Objective-C runtime. Anything that fails means "do it on the CPU".
@@ -2424,6 +2521,11 @@ os "linux-x64" {
     fn __nr_execve() -> int { 59 }
     fn __nr_wait4() -> int { 61 }
     fn __nr_sigprocmask() -> int { 14 }
+    fn __nr_sigaction() -> int { 13 }
+    fn __nr_sigaltstack() -> int { 131 }
+    fn __nr_getpid() -> int { 39 }
+    fn __nr_kill() -> int { 62 }
+    fn __nr_mprotect() -> int { 10 }
     fn __nr_sigtimedwait() -> int { 128 }
 }
 
@@ -2447,6 +2549,11 @@ os "linux-arm64" {
     fn __nr_execve() -> int { 221 }
     fn __nr_wait4() -> int { 260 }
     fn __nr_sigprocmask() -> int { 135 }
+    fn __nr_sigaction() -> int { 134 }
+    fn __nr_sigaltstack() -> int { 132 }
+    fn __nr_getpid() -> int { 172 }
+    fn __nr_kill() -> int { 129 }
+    fn __nr_mprotect() -> int { 226 }
     fn __nr_sigtimedwait() -> int { 137 }
 }
 
@@ -2482,6 +2589,9 @@ os "linux-x64" "linux-arm64" {
         syscall!(__nr_clock(), 1, ts)
         peek64(ts) * 1000 + peek64(ts + 8) / 1000000
     }
+    // The kernel gives the lock to one thread (FUTEX_TRYLOCK_PI, private). Busy is -11, or -35 for the owner itself;
+    // a kernel without such locks lets everyone through.
+    fn __os_first(lock: int) -> bool { syscall!(__nr_futex(), lock, 136, 0, 0, 0, 0) != -11 }
     fn __os_sleep(ms: int) {
         ts := __global(0) + 70656 + 400
         poke64(ts, ms / 1000)
@@ -2689,13 +2799,17 @@ os "linux-exe" {
     fn __os_spawn(f: int, arg: int, slot: int) -> int {
         stack := peek64(__global(64 + slot))
         if stack == 0 {
-            stack = __os_alloc(16777216)
+            stack = __os_alloc(17891328)
             if stack == 0 { return 0 }
+            syscall!(__nr_mprotect(), stack + 65536, 1048576, 0)
             poke64(__global(64 + slot), stack)
         }
+        poke64(arg + 56, stack)
+        poke64(arg + 64, 0)
+        poke64(arg + 72, 65536)
         tid := __alloc(8)
         poke64(tid, 1)
-        if __clone(f, arg, stack + 16777216, tid) < 0 { return 0 }
+        if __clone(f, arg, stack + 17891328, tid) < 0 { return 0 }
         tid
     }
     fn __os_join(handle: int) {
@@ -2705,6 +2819,24 @@ os "linux-exe" {
             syscall!(__nr_futex(), handle, 0, v, 0, 0, 0)
         }
     }
+    fn __raise(signal: int) { syscall!(__nr_kill(), syscall!(__nr_getpid()), signal) }
+    fn __signal_stack(new: int, old: int) { syscall!(__nr_sigaltstack(), new, old) }
+    fn __fault_address(info: int) -> int { peek64(info + 16) }
+    // SIGBUS and SIGSEGV; SA_ONSTACK, SA_NODEFER, SA_SIGINFO and SA_RESTORER. x64 insists on a function that ends
+    // the handler, but this one never returns.
+    fn __on_fault(f: int, action: int) {
+        poke64(action, f)
+        poke64(action + 8, 1275068420)
+        poke64(action + 16, __funcptr("__too_deep"))
+        poke64(action + 24, 0)
+        syscall!(__nr_sigaction(), 7, action, 0, 8)
+        syscall!(__nr_sigaction(), 11, action, 0, 8)
+    }
+    fn __guard_stack(job: int) -> int {
+        __signal_stack(job + 56, 0)
+        0
+    }
+    fn __unguard_stack(low: int) { }
 }
 
 // A module's threads must be known to the C library Python runs on, so they come from it.
@@ -2740,6 +2872,8 @@ os "windows" {
     extern "kernel32" "GetSystemInfo" fn __w_info(out: int)
     extern "kernel32" "GetTickCount64" fn __os_clock() -> int
     extern "kernel32" "Sleep" fn __os_sleep(ms: int)
+    extern "kernel32" "TryAcquireSRWLockExclusive" fn __w_trylock(lock: int) -> int
+    fn __os_first(lock: int) -> bool { __w_trylock(lock) & 255 != 0 }
     extern "kernel32" "GetConsoleMode" fn __w_mode(h: int, out: int) -> int
     extern "kernel32" "GetCommandLineA" fn __w_command() -> int
 
@@ -2798,6 +2932,20 @@ os "windows" {
 
 os "windows-exe" {
     fn __os_spawn(f: int, arg: int, slot: int) -> int { __w_thread(0, 0, f, arg, 0, 0) }
+    // Windows reports the end of a stack itself. The handler runs on what is left of it, so each thread keeps 64 KB.
+    extern "kernel32" "AddVectoredExceptionHandler" fn __w_on_fault(first: int, f: int) -> int
+    extern "kernel32" "SetThreadStackGuarantee" fn __w_keep_stack(bytes: int) -> int
+    fn __too_deep(what: int) -> int {
+        if peek32(peek64(what)) == 3221225725 { __stack_overflow() }
+        0
+    }
+    fn __watch_stacks(space: int) { __w_on_fault(1, __funcptr("__too_deep")) }
+    fn __guard_stack(job: int) -> int {
+        poke64(job + 56, 65536)
+        __w_keep_stack(job + 56)
+        0
+    }
+    fn __unguard_stack(low: int) { }
     // Splits the command line on spaces, keeping quoted parts together; the program name is dropped.
     fn __args() -> int {
         s := __w_command()

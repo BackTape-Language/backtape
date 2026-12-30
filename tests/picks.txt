@@ -1,0 +1,395 @@
+//// two: two counters and a choice that depends on neither
+r := 12345
+a := 0
+b := 0
+for i in 0..5000 {
+    r = (r * 1103515245 + 12345) % 2147483648
+    if r & 65536 == 0 { a += 1 } else { b += 3 }
+}
+print! a, b
+//// up1: a counter that starts just below the largest number stops on the same trip
+fn go!(from: int, trips: int, step: int) {
+    r := 7
+    a := from
+    b := 0
+    k := 0
+    while k < trips {
+        r = (r * 1103515245 + 12345) % 2147483648
+        if r & 65536 == 0 { a += 1 } else { b += step }
+        k += 1
+        if k % 8 == 0 { show! a, b, "" }
+    }
+    print! a, b
+}
+go!(9223372036854775807 - 400, 700, 2)
+//// up2: a counter that starts just below the largest number stops on the same trip
+fn go!(from: int, trips: int, step: int) {
+    r := 7
+    a := from
+    b := 0
+    k := 0
+    while k < trips {
+        r = (r * 1103515245 + 12345) % 2147483648
+        if r & 65536 == 0 { a += 1 } else { b += step }
+        k += 1
+        if k % 8 == 0 { show! a, b, "" }
+    }
+    print! a, b
+}
+go!(72057594037927936 - 90, 400, 2)
+//// up3: a counter that starts just below the largest number stops on the same trip
+fn go!(from: int, trips: int, step: int) {
+    r := 7
+    a := from
+    b := 0
+    k := 0
+    while k < trips {
+        r = (r * 1103515245 + 12345) % 2147483648
+        if r & 65536 == 0 { a += 1 } else { b += step }
+        k += 1
+        if k % 8 == 0 { show! a, b, "" }
+    }
+    print! a, b
+}
+go!(72057594037927936, 100, 2)
+//// up4: a counter that starts just below the largest number stops on the same trip
+fn go!(from: int, trips: int, step: int) {
+    r := 7
+    a := from
+    b := 0
+    k := 0
+    while k < trips {
+        r = (r * 1103515245 + 12345) % 2147483648
+        if r & 65536 == 0 { a += 1 } else { b += step }
+        k += 1
+        if k % 8 == 0 { show! a, b, "" }
+    }
+    print! a, b
+}
+go!(9223372036854775807 - 30, 700, 5)
+//// down: the same towards the smallest number
+r := 7
+a := -9223372036854775807 + 40
+b := 0
+for k in 0..700 {
+    r = (r * 1103515245 + 12345) % 2147483648
+    if r & 65536 == 0 { a -= 1 } else { b -= 3 }
+    if k % 8 == 0 { show! a, b, "" }
+}
+print! a, b
+//// both: one counter goes up in one arm and down in the other, from both sides of the test's limits
+fn walk(from: int) -> int {
+    r := 99
+    a := from
+    for k in 0..3000 {
+        r = (r * 1103515245 + 12345) % 2147483648
+        if r & 32768 == 0 { a += 7 } else { a -= 9 }
+    }
+    a
+}
+print! walk(0), walk(72057594037927936), walk(-72057594037927936), walk(72057594037927935 + 3), walk(-72057594037927900)
+//// hailstones: an odd or even test of the number that changes
+fn steps(n: int) -> int {
+    x := n
+    s := 0
+    while x != 1 {
+        if x % 2 == 0 { x = x / 2 } else { x = 3 * x + 1 }
+        s += 1
+    }
+    s
+}
+t := 0
+for n in 1..3000 { t += steps(n) }
+print! t, steps(27), steps(837799), steps(4611686018427387904), steps(72057594037927936), steps(72057594037927935 / 7)
+//// negative: halving and remainders of negative numbers
+fn turn(n: int) -> int {
+    x := n
+    s := 0
+    for i in 0..60 {
+        if x % 2 == 0 { x = x / 2 } else { x = 3 * x + 1 }
+        s = (s * 31 + x) % 1000003
+    }
+    s
+}
+for n in -40..40 { show! turn(n), "" }
+print! turn(-9007199254740993), turn(72057594037927937), turn(-72057594037927935)
+//// large1: an odd number whose triple does not fit stops, and an even one of that size does not
+fn turn!(n: int, trips: int) {
+    x := n
+    for i in 0..trips {
+        if x % 2 == 0 { x = x / 2 } else { x = 3 * x + 1 }
+        show! x, ""
+    }
+}
+turn!(9223372036854775806 / 2 - 1, 40)
+//// large2: an odd number whose triple does not fit stops, and an even one of that size does not
+fn turn!(n: int, trips: int) {
+    x := n
+    for i in 0..trips {
+        if x % 2 == 0 { x = x / 2 } else { x = 3 * x + 1 }
+        show! x, ""
+    }
+}
+turn!(-9223372036854775807 - 1, 40)
+//// large3: an odd number whose triple does not fit stops, and an even one of that size does not
+fn turn!(n: int, trips: int) {
+    x := n
+    for i in 0..trips {
+        if x % 2 == 0 { x = x / 2 } else { x = 3 * x + 1 }
+        show! x, ""
+    }
+}
+turn!(3074457345618258601, 40)
+//// large4: an odd number whose triple does not fit stops, and an even one of that size does not
+fn turn!(n: int, trips: int) {
+    x := n
+    for i in 0..trips {
+        if x % 2 == 0 { x = x / 2 } else { x = 3 * x + 1 }
+        show! x, ""
+    }
+}
+turn!(3074457345618258603, 40)
+//// least: three times the smallest numbers
+x := -3074457345618258603
+for i in 0..40 {
+    if x % 2 == 0 { x = x / 2 } else { x = 3 * x + 1 }
+    show! x, ""
+}
+//// again: the number of the first condition is new for the second, which looks the same
+// bt: wrapping
+a := 5
+d := -3074457345618258598
+for i in 0..94 {
+    if d % 2 != 0 { d = d / 2 } else { d = 1 * d + 1 }
+    if d & 1 == 0 { d = d / 2
+        a += 1 }
+    show! a, d, ""
+}
+//// once1: two counters behind one condition, one of which stops
+fn go!(from: int, step: int) {
+    r := 7
+    a := from
+    b := 0
+    c := 9
+    for k in 0..900 {
+        r = (r * 1103515245 + 12345) % 2147483648
+        if r & 65536 == 0 { a += step
+            b += 1
+            c -= 4 } else { b += 2 }
+        if k % 16 == 0 { show! a, b, c, "" }
+    }
+    print! a, b, c
+}
+go!(0, 3)
+//// once2: two counters behind one condition, one of which stops
+fn go!(from: int, step: int) {
+    r := 7
+    a := from
+    b := 0
+    c := 9
+    for k in 0..900 {
+        r = (r * 1103515245 + 12345) % 2147483648
+        if r & 65536 == 0 { a += step
+            b += 1
+            c -= 4 } else { b += 2 }
+        if k % 16 == 0 { show! a, b, c, "" }
+    }
+    print! a, b, c
+}
+go!(9223372036854775807 - 700, 2)
+//// orders: every kind of comparison, with numbers on both sides and equal
+fn count!(xs: [int], ys: [int]) {
+    n := [0; 8]
+    a := 0
+    b := 0
+    c := 0
+    d := 0
+    e := 0
+    f := 0
+    k := 1
+    for i in 0..len(xs) {
+        x := xs[i]
+        y := ys[i]
+        n[i % 8] += 1
+        if x < y { a += k }
+        if x < y { a += 2 }
+        if x <= y { b += 1 } else { b += 4 }
+        if x > y { c += 1 }
+        if x >= y { d += 5 } else { d -= 2 }
+        if x == y { e += 1 }
+        if x != y { f += 3 } else { f += 1 }
+    }
+    print! a, b, c, d, e, f, n
+}
+xs := each i in 0..300 -> i * 7919 % 13 - 6
+ys := each i in 0..300 -> i * 104729 % 11 - 5
+count!(xs, ys)
+//// decimals: comparisons of decimals, and one that is not a number
+zero := float(len([0; 1]) - 1)
+xs := each i in 0..200 -> if i % 9 == 0 { zero / zero } else { float(i * 37 % 19) - 9.0 }
+a := 0
+b := 0
+c := 0
+d := 0
+s := 0
+for i in 0..len(xs) {
+    s = (s * 5 + i) % 101
+    if xs[i] < 1.5 { a += 1 } else { b += 1 }
+    if xs[i] <= 3.0 { c += 2 }
+    if xs[i] == 3.0 { d += 1 } else { d += 10 }
+}
+print! a, b, c, d, s
+//// swap: values that the arms take from each other stay a real choice
+a := 1
+b := 2
+r := 5
+for i in 0..500 {
+    r = (r * 1103515245 + 12345) % 2147483648
+    if r & 4096 == 0 { t := a
+        a = b
+        b = t } else { a += 1 }
+}
+print! a, b
+//// own: a condition that depends on the counter it changes
+a := 0
+b := 0
+for i in 0..2000 {
+    if a * 3 < i { a += 1 } else { b += 1 }
+}
+print! a, b
+//// inner: a choice in a loop in a loop, with a way out
+found := 0
+near := 0
+for i in 0..60 {
+    for j in 0..60 {
+        if i * j % 7 == 3 { found += 1 } else { near += 2 }
+        if found > 300 { break }
+    }
+}
+print! found, near
+//// text: letters
+t := "the quick brown fox jumps over the lazy dog"
+vowels := 0
+rest := 0
+for i in 0..len(t) {
+    c := t[i]
+    if c == 97 or c == 101 or c == 105 or c == 111 or c == 117 { vowels += 1 } else { rest += 1 }
+}
+print! vowels, rest
+//// many: more numbers than there are registers
+r := 3
+a := 0
+b := 0
+c := 0
+d := 0
+e := 0
+f := 0
+g := 0
+h := 0
+k := 0
+l := 0
+m := 0
+n := 0
+o := 0
+p := 0
+q := 0
+s := 0
+for i in 0..4000 {
+    r = (r * 1103515245 + 12345) % 2147483648
+    if r & 1024 == 0 { a += 1 } else { b += 1 }
+    if r & 2048 == 0 { c += 2 } else { d += 3 }
+    if r & 4096 == 0 { e += 4 } else { f += 5 }
+    if r & 8192 == 0 { g += 6 } else { h += 7 }
+    if r & 16384 == 0 { k += 8 } else { l += 9 }
+    if r & 32768 == 0 { m += 10 } else { n += 11 }
+    if r & 65536 == 0 { o += 12 } else { p += 13 }
+    if r & 131072 == 0 { q += 1000000007 } else { s -= 5000000029 }
+}
+print! a, b, c, d, e, f, g, h, k, l, m, n, o, p, q, s
+//// wrapping: numbers that go round
+// bt: wrapping
+x := 9223372036854775807
+r := 5
+b := 0
+for i in 0..100 {
+    r = (r * 1103515245 + 12345) % 2147483648
+    if r & 65536 == 0 { x += 1 } else { b -= 9223372036854775807 }
+}
+print! x, b
+//// between: another comparison between two that are the same
+// bt: wrapping
+r := 5
+a := 0
+b := 0
+c := 0
+d := 0
+for i in 0..300 {
+    r = (r * 1103515245 + 12345) % 2147483648
+    w := i & 16 == 0
+    if w { a += 3 } else { b += 5 }
+    if r < 1073741824 { d += 1 }
+    if w { c += 9 } else { b -= 4 }
+    if r > 536870912 { d += 1 }
+    if w { a += 9 } else { c -= 4 }
+}
+print! a, b, c, d
+//// times1: a large factor, close to where the test in front ends
+fn go!(from: int, trips: int) {
+    x := from
+    for i in 0..trips {
+        if x % 2 == 0 { x = x / 2 } else { x = 99 * x + 1 }
+        show! x, ""
+    }
+}
+go!(72057594037927935, 40)
+//// times2: a large factor, close to where the test in front ends
+fn go!(from: int, trips: int) {
+    x := from
+    for i in 0..trips {
+        if x % 2 == 0 { x = x / 2 } else { x = 99 * x + 1 }
+        show! x, ""
+    }
+}
+go!(-72057594037927935, 40)
+//// times3: a large factor, close to where the test in front ends
+fn go!(from: int, trips: int) {
+    x := from
+    for i in 0..trips {
+        if x % 2 == 0 { x = x / 2 } else { x = 99 * x + 1 }
+        show! x, ""
+    }
+}
+go!(93166400000000001, 40)
+//// times4: a large factor, close to where the test in front ends
+fn go!(from: int, trips: int) {
+    x := from
+    for i in 0..trips {
+        if x % 2 == 0 { x = x / 2 } else { x = 99 * x + 1 }
+        show! x, ""
+    }
+}
+go!(93169400000000001, 40)
+//// unused: a check in an arm for a number that nothing reads
+fn go!(from: int, trips: int) {
+    r := 7
+    a := from
+    for i in 0..trips {
+        r = (r * 1103515245 + 12345) % 2147483648
+        if r & 65536 == 0 { t := a + 1000
+            a += 1 } else { a += 2 }
+        show! a, ""
+    }
+}
+go!(0, 50)
+go!(9223372036854775807 - 1100, 300)
+//// other: the arm that counts one is the second one
+fn go!(xs: [int]) {
+    a := 0
+    b := 0
+    for i in 0..len(xs) {
+        if xs[i] < i { a += 1 } else { b += 1 }
+        if xs[i] <= 50 { a += 0 } else { b += 1 }
+    }
+    print! a, b
+}
+go!(each i in 0..200 -> i * 7919 % 101)
