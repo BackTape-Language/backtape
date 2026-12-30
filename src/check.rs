@@ -2328,7 +2328,7 @@ pub fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt))
     }
 }
 
-fn walk(body: &[Stmt], f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
+pub fn walk(body: &[Stmt], f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
     for s in body {
         g(s);
         match s {

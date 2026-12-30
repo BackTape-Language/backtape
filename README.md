@@ -909,8 +909,9 @@ macOS and 33 KB on Apple silicon (mostly page padding and the signature). Run `b
 - Files read by `lines!` and `chunks!` come back a piece at a time, but `read!` and `lines(text)` still
   hold everything. A file cannot be stored, returned, or used inside a closure or an `each` body; see
   **Files, a piece at a time**.
-- Rewind blocks are the only way memory is given back. A list that keeps growing keeps its old copies
-  until its block ends: 100 million pushes use about 1.8 GB.
+- Memory is given back at the end of a rewind block, and after each trip of a loop that makes text, if only text,
+  numbers and bools leave the trip and no text from outside grows with `+=`. A list that keeps growing keeps its old
+  copies until its block ends: 100 million pushes use about 1.8 GB.
 - Closures cannot do I/O.
 - `==` looks inside lists, maps, records, tuples and enums. Functions and files cannot be compared, and
   `<` is for numbers and text only.

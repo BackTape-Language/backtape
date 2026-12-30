@@ -1,6 +1,6 @@
 # Each trip of a loop frees its own text
 
-Status: waiting for the owner's approval. Ruled on 2026-12-21 that the compiler shall do this; this is the short design that ruling asks for.
+Status: approved on 2026-12-30 and built (`src/trips.rs`). Ruled on 2026-12-21 that the compiler shall do this; this is the short design that ruling asks for.
 
 ## Why
 
@@ -30,6 +30,8 @@ The compiler puts a rewind block around the body of a `for` or `while` loop when
 3. **The loop cannot be reached from its own body.** Rewind blocks go at most 4,000 deep, so a function that calls itself could stop where it works today.
 4. **It is not inside an `each` that runs on several cores.** Such a body makes no text today, so this costs nothing.
 
+5. **No text from outside grows in it**, as in `out += "{i},"`. Added while building: `+=` makes the whole text again, and copying it out of the trip would do that work twice, to free one small piece.
+
 Lists, maps, records and closures may not leave. They can change later, and then a copy shows:
 
 ```
@@ -48,8 +50,8 @@ By type, not by following values. For each function: does it store a list, map, 
 
 - Programs with every way out of a trip (assign, push, map, field, `return`, `break`, `continue`, an open file) print the same with the rule on and off, at each level and in the interpreter.
 - The example above, a function that calls itself 4,500 times through a loop, and `each`.
-- The random programs get loops that make text.
-- Peak memory of `words` below 2 MB and of `strings` below 36 MB, checked in CI on Linux.
+- The random programs get loops that make text. Each runs twice, once with a list of lists that grows, which switches the rule off, and compares the two. All levels follow the rule, so comparing levels would show nothing.
+- `words`, and loops that make over 40 MB of text, run in 8 MB on Linux, checked in CI. `strings` is measured by hand (43.5 MB before, 34.0 MB now): the limit of the system counts memory that is reserved, and there both versions are alike.
 - No benchmark that makes no text changes by a byte.
 
 ## Left out

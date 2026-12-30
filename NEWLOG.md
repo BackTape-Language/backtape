@@ -66,6 +66,15 @@ The README says how to install a beta. Installing the stable release again takes
 - **If you use it:** built files are not byte for byte the same as those of 2.1.0. `bt verify` needs the version that
   built the file.
 
+### Loops that make text use less memory
+
+- **What it is:** each trip of a loop now frees the text it made. A program that counts 400,000 words needs 1.2 MB
+  instead of 27 MB. It works where only text, numbers and bools leave the trip.
+- **How to use it:** nothing to do. Loops that store lists, maps, records or closures, or that grow a text with `+=`,
+  work as before. With `[< ... >]` around its body such a loop frees its text too, but then it stores copies.
+- **Risks found in testing:** none. Random programs give the same output with and without it.
+- **If you use it:** the speed is about the same.
+
 ### One message when threads stop together
 
 - **What it is:** when several threads of an `each` loop stopped at the same moment, their messages were mixed or came
