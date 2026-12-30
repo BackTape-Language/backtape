@@ -2,6 +2,15 @@
 
 The newest section is the notes of the next release.
 
+## 2.1.1 (2026-12-30)
+
+One fix. Update if your programs use `each`.
+
+- **Fixed:** a function that makes text with `+=` and is called from an `each` ran on several threads, which used the
+  same memory at once. The program gave wrong results, said "out of memory", stopped with a false "out of bounds" or
+  crashed. Now such an `each` runs on one thread, so it can take longer than before. To stay on 2.1.0, write
+  `s = s + "..."` instead of `s += "..."` in such functions.
+
 ## 2.1.0 (2026-12-27)
 
 **Released early.** 2.1.0 was planned for 1 January 2027. It is ready now, so it is out five days sooner.

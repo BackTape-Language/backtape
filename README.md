@@ -94,7 +94,7 @@ goes back to 0 when `Y` moves. What changed is in [CHANGELOGS.md](CHANGELOGS.md)
 
 | Channel | Released | What it is | Versions |
 |---|---|---|---|
-| `stable` | monthly, and when a fix is needed | the default: every install command above gives you this | `2.1.0` |
+| `stable` | monthly, and when a fix is needed | the default: every install command above gives you this | `2.1.1` |
 | `beta` | every four weeks, about two weeks after each stable | the next stable, plus optional new features, tested on every platform first; it comes with a newlog | `2.1.0-beta.1` |
 | `nightly` | every push to `main` | the newest code, with no testing, which may break or change the same day | `2.1.0-nightly.20261217.5` |
 

@@ -2378,7 +2378,8 @@ pub fn expr_unshareable(e: &Expr, user: &HashSet<String>, bad: &HashSet<String>)
 fn writes_memory(s: &Stmt) -> bool {
     let memory = |t: &Expr| !matches!(t.kind, ExprKind::Var(_));
     match s {
-        Stmt::Assign { target, .. } => memory(target),
+        // A text that grows with `+=` is a new one.
+        Stmt::Assign { target, op, value, .. } => memory(target) || op.is_some() && value.ty.is_heap(),
         // It also builds the tuple it takes apart.
         Stmt::Unpack { .. } => true,
         _ => false,
