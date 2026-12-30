@@ -31,7 +31,7 @@ pub fn decompile(file: &[u8], name: &str) -> Result<String, String> {
     if file.starts_with(b"\0asm") {
         return unwasm::decompile(file, name);
     }
-    lift::lift(&image::load(file)?, name)
+    lift::lift(&image::load(file)?, name, btb::marker(file).is_some())
 }
 
 fn operand(o: Op) -> String {

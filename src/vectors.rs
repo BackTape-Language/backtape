@@ -189,6 +189,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     fn lines(arch: Arch, bytes: &[u8]) -> Option<Vec<String>> {
+        all_lines(arch, &[bytes])
+    }
+
+    /// The lines of the last of these instructions, which stand one behind the other.
+    fn all_lines(arch: Arch, code: &[&[u8]]) -> Option<Vec<String>> {
+        let bytes = &code.concat();
         let image = Image {
             arch,
             os: Os::Mac,
@@ -203,12 +209,17 @@ mod tests {
         };
         let mut lifter =
             Lifter { image: &image, base: 0, used: BTreeSet::new(), flags: Flags::Unknown, scanning: false, ours: true, packed: true, helpers: BTreeSet::new() };
-        let step = lifter.step(0);
-        if let Flow::Gap(_) = step.flow {
-            return None;
+        let (mut at, mut last) = (0, Vec::new());
+        for one in code {
+            let step = lifter.step(at);
+            if let Flow::Gap(_) = step.flow {
+                return None;
+            }
+            assert_eq!(step.len, one.len() as u64, "{one:x?}");
+            at += step.len;
+            last = step.lines;
         }
-        assert_eq!(step.len, bytes.len() as u64, "{bytes:x?}");
-        Some(step.lines)
+        Some(last)
     }
 
     /// What a program that bt builds would hide: a wrong answer here only sends it another way to the same result.
@@ -226,6 +237,41 @@ mod tests {
         );
         // shl edx, 3 also clears the upper half
         assert_eq!(lines(Arch::X64, &[0xC1, 0xE2, 0x03]).unwrap(), ["rdx = rdx << 3 & 0xffffffff"]);
+    }
+
+    #[test]
+    fn cmov_reads_memory_and_knows_what_a_decimal_that_is_no_number_does() {
+        let compare: &[u8] = &[0x48, 0x39, 0xD8]; // cmp rax, rbx
+        let line = all_lines(Arch::X64, &[compare, &[0x4C, 0x0F, 0x45, 0x4D, 0x90]]); // cmovne r9, [rbp - 112]
+        assert_eq!(line.unwrap(), ["r9 = if ca != cb { peek64(rbp - 112) } else { r9 }"]);
+        // ucomisd says "equal" when one of the two is not a number.
+        let floats: &[u8] = &[0x66, 0x0F, 0x2E, 0xC1];
+        let less = "frombits(ca) < frombits(cb) or frombits(ca) > frombits(cb)";
+        let line = all_lines(Arch::X64, &[floats, &[0x48, 0x0F, 0x44, 0xC3]]); // cmove rax, rbx
+        assert_eq!(line.unwrap(), [format!("rax = if not ({less}) {{ rbx }} else {{ rax }}")]);
+        let line = all_lines(Arch::X64, &[floats, &[0x48, 0x0F, 0x45, 0xC3]]); // cmovne rax, rbx
+        assert_eq!(line.unwrap(), [format!("rax = if {less} {{ rbx }} else {{ rax }}")]);
+    }
+
+    /// Only a program that bt built is known to ask before it uses AVX2.
+    #[test]
+    fn avx2_in_another_program_is_reported() {
+        let code = [0xC5, 0xFD, 0x58, 0xC1, 0xC3]; // vaddpd ymm0, ymm0, ymm1; ret
+        let image = |code: &[u8]| Image {
+            arch: Arch::X64,
+            os: Os::Linux,
+            entry: 0x1000,
+            segments: vec![Segment { addr: 0x1000, bytes: code.to_vec(), size: code.len() as u64, executable: true }],
+            imports: Vec::new(),
+            rebases: Vec::new(),
+            text: Some((0x1000, 0x1000 + code.len() as u64)),
+            function_starts: Vec::new(),
+            data_in_code: Vec::new(),
+            library: None,
+        };
+        let note = "// It stops with a message if it gets as far as any of these:";
+        assert!(super::super::lift(&image(&code), "p", false).unwrap().contains(note));
+        assert!(!super::super::lift(&image(&code), "p", true).unwrap().contains(note));
     }
 
     /// Forms that bt does not write are refused, not guessed at.

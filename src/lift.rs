@@ -214,8 +214,9 @@ impl Lifter<'_> {
         Some(match code {
             2 => format!("not ({})", float_test(">=")),
             3 => float_test(">="),
-            4 => float_test("=="),
-            5 => float_test("!="),
+            // "Equal" is also the answer when one of the two is not a number.
+            4 => format!("not ({} or {})", float_test("<"), float_test(">")),
+            5 => format!("{} or {}", float_test("<"), float_test(">")),
             6 => format!("not ({})", float_test(">")),
             7 => float_test(">"),
             10 => unordered.into(),
@@ -606,9 +607,13 @@ impl Lifter<'_> {
             // cmov
             (true, 0x40..=0x4F) if wide => {
                 let o = c.modrm(rex)?;
-                let Rm::Reg(n) = o.rm else { return None };
+                let next = at + c.pos as u64;
+                let from = match o.rm {
+                    Rm::Reg(n) => self.r(n),
+                    m => format!("peek64({})", self.address(m, next)),
+                };
                 let condition = self.x86_condition(byte & 15)?;
-                let (to, from) = (self.r(o.reg), self.r(n));
+                let to = self.r(o.reg);
                 step.lines.push(format!("{to} = if {condition} {{ {from} }} else {{ {to} }}"));
             }
             // cpuid and xgetbv: a processor that knows nothing special, so a program takes its plain way
@@ -927,7 +932,8 @@ fn identifier(symbol: &str) -> String {
     symbol.trim_start_matches('_').chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
 }
 
-pub fn lift(image: &Image, name: &str) -> Result<String, String> {
+/// `marked`: the file says that bt built it.
+pub fn lift(image: &Image, name: &str, marked: bool) -> Result<String, String> {
     let base = image.base();
     let mut lifter =
         Lifter { image, base, used: BTreeSet::new(), flags: Flags::Unknown, scanning: true, ours: false, packed: false, helpers: BTreeSet::new() };
@@ -937,7 +943,8 @@ pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     let runtime = crate::compile::runtime_externs();
     let ours = image.function_starts.is_empty()
         && image.imports.iter().all(|i| runtime.contains_key(&i.symbol) || STUBS.iter().any(|s| s.0 == i.symbol));
-    lifter.ours = ours;
+    // Only bt's own programs are known to ask before they use AVX2.
+    lifter.ours = ours && marked;
     let bridged = !ours && image.os == Os::Mac;
     let arm = image.arch == Arch::Arm64;
 
