@@ -365,7 +365,9 @@ mod with_the_feature {
                             ok(&dir, &[&["build", "--hypo", "1+2+3+4+6", "--strip", "p.bt", "-o", "p.exe"], *target].concat());
                             let want = said(Command::new(dir.join("p.exe")), &dir);
                             let read = bt(&dir, &["decompile", "p.exe", "-o", "back.bt"]);
-                            assert_eq!(String::from_utf8_lossy(&read.stderr), "", "{name} {target:?}");
+                            let notes = String::from_utf8_lossy(&read.stderr);
+                            let gaps: Vec<_> = notes.lines().filter(|l| !l.starts_with("bt: its AVX2 instructions are left out")).collect();
+                            assert_eq!(gaps, [""; 0], "{name} {target:?}");
                             ok(&dir, &[&["build", "back.bt", "-o", "back.exe"], *target].concat());
                             assert_eq!(said(Command::new(dir.join("back.exe")), &dir), want, "{name} {target:?}");
                         }

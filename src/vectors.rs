@@ -253,9 +253,9 @@ mod tests {
         assert_eq!(line.unwrap(), [format!("rax = if {less} {{ rbx }} else {{ rax }}")]);
     }
 
-    /// Only a program that bt built is known to ask before it uses AVX2.
+    /// Whoever built the program: nothing proves that it asks before it uses AVX2.
     #[test]
-    fn avx2_in_another_program_is_reported() {
+    fn avx2_that_is_left_out_is_always_mentioned() {
         let code = [0xC5, 0xFD, 0x58, 0xC1, 0xC3]; // vaddpd ymm0, ymm0, ymm1; ret
         let image = |code: &[u8]| Image {
             arch: Arch::X64,
@@ -269,9 +269,9 @@ mod tests {
             data_in_code: Vec::new(),
             library: None,
         };
-        let note = "// It stops with a message if it gets as far as any of these:";
-        assert!(super::super::lift(&image(&code), "p", false).unwrap().contains(note));
-        assert!(!super::super::lift(&image(&code), "p", true).unwrap().contains(note));
+        let note = "its AVX2 instructions are left out";
+        assert!(super::super::lift(&image(&code), "p").unwrap().contains(note));
+        assert!(!super::super::lift(&image(&code[4..]), "p").unwrap().contains(note));
     }
 
     /// Forms that bt does not write are refused, not guessed at.

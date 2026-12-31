@@ -18,6 +18,8 @@ use std::fmt::Write;
 const MAX_INSTRUCTIONS: usize = 200_000;
 const STACK: u64 = 64 << 20;
 const NO_AVX2: &str = "it uses AVX2, which it was told is missing";
+/// Not one of the gaps, since a program that asks first never gets there. Whether it asks is not known.
+const AVX2_NOTE: &str = "its AVX2 instructions are left out: the translation says that the processor has none, and stops if it uses them anyway";
 
 /// OS calls that report failure or nothing here, so the program takes its own fallback:
 /// there are no threads to start and no GPU.
@@ -80,7 +82,7 @@ struct Lifter<'a> {
     flags: Flags,
     /// First pass, which only looks for the code; x86 conditions are not written yet.
     scanning: bool,
-    /// The program is one bt built, so it asks for wide vector instructions before it uses them.
+    /// The program asks for nothing but what bt's runtime does, so it is probably one that bt built.
     ours: bool,
     /// The program uses instructions on two numbers at once, so the high halves of xmm registers matter.
     packed: bool,
@@ -903,11 +905,16 @@ struct Stops {
     /// The C library is there to flush its buffers and write to the error stream.
     library: bool,
     reasons: BTreeSet<String>,
+    avx2: bool,
 }
 
 impl Stops {
     fn lines(&mut self, why: &str) -> Vec<String> {
-        self.reasons.insert(why.to_string());
+        if why == NO_AVX2 {
+            self.avx2 = true;
+        } else {
+            self.reasons.insert(why.to_string());
+        }
         let clean: String = why.chars().filter(|c| !matches!(c, '"' | '\\' | '{' | '}')).collect();
         let text = format!("translated program stopped: {clean}");
         if self.library {
@@ -932,8 +939,7 @@ fn identifier(symbol: &str) -> String {
     symbol.trim_start_matches('_').chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
 }
 
-/// `marked`: the file says that bt built it.
-pub fn lift(image: &Image, name: &str, marked: bool) -> Result<String, String> {
+pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     let base = image.base();
     let mut lifter =
         Lifter { image, base, used: BTreeSet::new(), flags: Flags::Unknown, scanning: true, ours: false, packed: false, helpers: BTreeSet::new() };
@@ -943,8 +949,7 @@ pub fn lift(image: &Image, name: &str, marked: bool) -> Result<String, String> {
     let runtime = crate::compile::runtime_externs();
     let ours = image.function_starts.is_empty()
         && image.imports.iter().all(|i| runtime.contains_key(&i.symbol) || STUBS.iter().any(|s| s.0 == i.symbol));
-    // Only bt's own programs are known to ask before they use AVX2.
-    lifter.ours = ours && marked;
+    lifter.ours = ours;
     let bridged = !ours && image.os == Os::Mac;
     let arm = image.arch == Arch::Arm64;
 
@@ -1186,9 +1191,6 @@ pub fn lift(image: &Image, name: &str, marked: bool) -> Result<String, String> {
         arms.push_str("        }\n");
     }
 
-    // It cannot get there: the translated question about them is answered with a no.
-    stops.reasons.remove(NO_AVX2);
-
     // Where the start-up code returns to, on the systems that allow that.
     let finish = image.imports.len() as u64 + 1;
     if image.library.is_some() {
@@ -1335,6 +1337,9 @@ fn preamble(
             let _ = writeln!(out, "//   {why}");
         }
     }
+    if stops.avx2 {
+        let _ = writeln!(out, "// Note: {AVX2_NOTE}.");
+    }
     if externs.contains_key("c_signal") && bridged {
         out.push_str("// A handler for Ctrl+T is left out, so Ctrl+T does nothing.\n");
     }
@@ -1402,6 +1407,9 @@ fn report(mut stops: Stops) {
         if stops.reasons.len() > 12 {
             eprintln!("  - and {} more, listed at the top of the file", stops.reasons.len() - 12);
         }
+    }
+    if stops.avx2 {
+        eprintln!("bt: {AVX2_NOTE}");
     }
 }
 
