@@ -1446,3 +1446,19 @@ fn decimals_are_printed_and_read_exactly() {
         assert_eq!(got.next().unwrap(), (t.parse::<f64>().unwrap().to_bits() as i64).to_string(), "{t}");
     }
 }
+
+/// The last digit is right at points that people know, and at the edges.
+#[test]
+fn well_known_angles_are_exact() {
+    let dir = scratch("angles");
+    let source = "print! atan(1.0) * 4.0, acos(-1.0), acos(0.0) * 2.0, exp(1.0), exp(-1.0), acos(0.5), asin(0.5)
+print! atan2(1.0, -5.0e-324), atan2(-1.0, -5.0e-324), atan2(1.0, 5.0e-324), atan2(0.0, -1.0), atan2(1.7e308, 1.7e308), atan2(5.0e-324, 5.0e-324)
+print! atan(5.0e-324), asin(-5.0e-324), atan(-0.0), atan(1.0 / 0.0), atan2(1.0 / 0.0, -1.0), asin(1.0), asin(-1.0)
+";
+    std::fs::write(dir.join("p.bt"), source).unwrap();
+    let want = "3.141592653589793 3.141592653589793 3.141592653589793 2.718281828459045 0.36787944117144233 1.0471975511965979 0.5235987755982989
+1.5707963267948966 -1.5707963267948966 1.5707963267948966 3.141592653589793 0.7853981633974483 0.7853981633974483
+5.0e-324 -5.0e-324 -0.0 1.5707963267948966 1.5707963267948966 1.5707963267948966 -1.5707963267948966
+";
+    assert_eq!(ok(run(&dir, BT, &["run", "p.bt"])), want);
+}

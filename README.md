@@ -265,7 +265,7 @@ gives a new list or text)
 - On `int`s it gives an `int`: a negative exponent is an error (`negative exponent`), since the answer is
   no whole number; use floats, `2.0 ** -1.0`. On `float`s it gives a `float`. They do not mix: `float(n)`.
 - The functions are written in BackTape, not taken from the system, so every target (WebAssembly too)
-  gives the same bits. They stay within 3 units in the last place of Python's `math` module
+  gives the same bits. They stay within 2 units (`tan`: 3) in the last place of Python's `math` module
   (`tests/math_accuracy.py`) over a few thousand random arguments each. `sin`, `cos` and `tan` are
   that good for `|x|` below 1e15; beyond it they give `nan`. Whole powers of floats come out exact
   (`10.0 ** 15.0`, `log2(8.0)`, `log10(1000.0)`). `round` takes halves away from zero. `exp(710.0)` is `inf`,
