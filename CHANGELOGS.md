@@ -41,6 +41,9 @@ The newest section is the notes of the next release.
   decimals write `"{x:.6}"`.
 - **Fixed:** `float("...")` was off in the last digits for many numbers with 16 or more digits or a large exponent. Now
   it always gives the nearest one.
+- **Fixed:** `-O3` could be slower than `-O2` in loops that read many lists. It kept a copy of each list's place for each
+  time the loop reads it, and so had too few registers left for the numbers. A simulation of planets takes 23% fewer
+  cycles than before (Apple M5), and is now a little faster than with `-O2`.
 - **Hyper-O: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs, as an optional
   feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+2`, or `all`; `hypero` is accepted for `hypo`.
   This version has part 1, `deep`, part 2, `simd`, part 3, `threads`, part 4, `memo`, part 5, `ahead`, and part 6,

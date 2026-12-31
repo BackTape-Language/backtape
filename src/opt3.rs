@@ -529,13 +529,45 @@ fn hoist(f: &mut Func, header: usize, body: &[bool], order: &[usize], idom: &[us
     }
     let pre = f.blocks.len();
     let taken: std::collections::HashSet<(usize, usize)> = moved.iter().copied().collect();
-    let hoisted: Vec<Inst> = moved.iter().map(|&(b, i)| f.blocks[b].insts[i].clone()).collect();
+    let mut hoisted: Vec<Inst> = Vec::new();
+    // What the loop reads instead of a register that moved: of a copy the original, which the loop does not change,
+    // and of two that are the same the first. Behind the loop the original may have changed, so there the copy is read.
+    let mut instead: Vec<Option<(V, bool)>> = vec![None; n];
+    let replace = |instead: &[Option<(V, bool)>], op: &mut Op, inside: bool| {
+        if let Op::V(v) = op
+            && let Some((first, copy)) = instead[*v as usize]
+            && (inside || !copy)
+        {
+            *v = first;
+        }
+    };
+    for &(b, i) in &moved {
+        let mut inst = f.blocks[b].insts[i].clone();
+        inst.each_use(&mut |op| replace(&instead, op, true));
+        let d = inst.def().expect("only these move") as usize;
+        if let Inst::Mov(_, Op::V(from)) = inst {
+            instead[d] = Some((from, true));
+        } else if let Some(first) = hoisted.iter().find(|h| same_value(h, &inst)).and_then(Inst::def) {
+            instead[d] = Some((first, false));
+            continue;
+        }
+        hoisted.push(inst);
+    }
+    let mut still_read = vec![false; n];
     for (b, block) in f.blocks.iter_mut().enumerate() {
         let mut i = 0;
         block.insts.retain(|_| {
             i += 1;
             !taken.contains(&(b, i - 1))
         });
+        let mut read = |op: &mut Op| {
+            replace(&instead, op, body[b]);
+            if let Op::V(v) = op {
+                still_read[*v as usize] = true;
+            }
+        };
+        block.insts.iter_mut().for_each(|i| i.each_use(&mut read));
+        block.term.each_use(&mut read);
         if !body[b] {
             block.term.each_target(&mut |t| {
                 if *t == header {
@@ -544,7 +576,19 @@ fn hoist(f: &mut Func, header: usize, body: &[bool], order: &[usize], idom: &[us
             });
         }
     }
+    hoisted.retain(|i| !matches!(i, Inst::Mov(d, Op::V(_)) if !still_read[*d as usize]));
     f.blocks.push(Block { insts: hoisted, term: Term::Jmp(header) });
+}
+
+/// Whether two instructions without side effects surely give the same.
+fn same_value(a: &Inst, b: &Inst) -> bool {
+    match (a, b) {
+        (Inst::Mov(_, a), Inst::Mov(_, b)) => a == b,
+        (Inst::Un(j, _, a), Inst::Un(k, _, b)) => (j, a) == (k, b),
+        (Inst::Bin(j, _, a, b), Inst::Bin(k, _, c, d)) => (j, a, b) == (k, c, d),
+        (Inst::Data(_, a), Inst::Data(_, b)) | (Inst::Bss(_, a), Inst::Bss(_, b)) => a == b,
+        _ => false,
+    }
 }
 
 /// A closed range of values a register can hold.
@@ -1133,6 +1177,30 @@ mod tests {
         assert!(matches!(f.blocks[3].term, Term::Jmp(1)));
         // A loop back to the header still goes to the header, not the new block.
         assert!(matches!(f.blocks[1].term, Term::Br(_, 1, 2)));
+    }
+
+    /// Every copy that stays alive through the loop takes a register from what the loop calculates.
+    #[test]
+    fn what_moves_in_front_is_there_once() {
+        let mut f = counting_loop(vec![
+            Inst::Mov(3, Op::V(0)),
+            Inst::Bin(BinK::Shl, 4, Op::V(3), Op::C(3)),
+            Inst::Mov(5, Op::V(0)),
+            Inst::Bin(BinK::Shl, 6, Op::V(5), Op::C(3)),
+            Inst::Mov(7, Op::V(1)),
+            Inst::Bin(BinK::Add, 8, Op::V(4), Op::V(6)),
+            Inst::Bin(BinK::Add, 2, Op::V(2), Op::V(8)),
+            Inst::Bin(BinK::Add, 2, Op::V(2), Op::V(7)),
+        ]);
+        f.blocks[2].term = Term::Ret(Op::V(7));
+        licm(&mut f);
+        // The copy that is read behind the loop stays.
+        let front = &f.blocks[3].insts;
+        assert!(
+            matches!(front[..], [Inst::Bin(BinK::Shl, 4, Op::V(0), _), Inst::Mov(7, Op::V(1)), Inst::Bin(BinK::Add, 8, Op::V(4), Op::V(4))]),
+            "{front:?}"
+        );
+        assert!(matches!(in_loop(&f)[1], Inst::Bin(BinK::Add, 2, _, Op::V(1))), "{:?}", f.blocks);
     }
 
     thread_local! {
