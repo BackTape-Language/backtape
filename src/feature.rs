@@ -144,8 +144,12 @@ pub(crate) fn spawn(mut command: Command, program: &str, why: &str) -> Result<Ou
 }
 
 pub(crate) fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    fetch_with(&[], url)
+}
+
+pub(crate) fn fetch_with(flags: &[&str], url: &str) -> Result<Vec<u8>, String> {
     let mut c = Command::new("curl");
-    c.args(["-fsSL", url]);
+    c.args(["-fsSL"]).args(flags).arg(url);
     let o = spawn(c, "curl", "download features")?;
     if !o.status.success() {
         let why = String::from_utf8_lossy(&o.stderr);
