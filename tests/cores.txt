@@ -116,3 +116,73 @@ fn work(n: int) -> int {
  t }
 print! each k in 0..20 -> work(k)
 print! work(3)
+//// lanes_plain: 1 shared
+total := 0
+for py in 0..700 {
+ for px in 0..700 {
+  cx := float(px) / 350.0 - 1.5
+  cy := float(py) / 350.0 - 1.0
+  x := 0.0
+  y := 0.0
+  i := 0
+  while i < 200 and x * x + y * y <= 4.0 {
+   t := x * x - y * y + cx
+   y = 2.0 * x * y + cy
+   x = t
+   i += 1 }
+  total += i } }
+print! total
+//// lanes_stop: 1 shared
+total := 0
+for py in 0..700 {
+ step := py * py * 370000000000
+ for px in 0..700 {
+  cx := float(px) / 350.0 - 1.5
+  cy := float(py) / 350.0 - 1.0
+  x := 0.0
+  y := 0.0
+  i := 0
+  far := px
+  while i < 200 and x * x + y * y <= 4.0 {
+   t := x * x - y * y + cx
+   y = 2.0 * x * y + cy
+   x = t
+   far += step
+   i += 1 }
+  total += i } }
+print! total
+//// lanes_long: 1 shared
+total := 0
+for p in 0..40 {
+ for q in 0..3 {
+  cx := float(q) / 1000.0
+  cy := float(p) / 1000.0
+  most := 300000 + p / 39 * (q / 2) * 20000000
+  x := 0.0
+  y := 0.0
+  i := 0
+  while i < most and x * x + y * y <= 4.0 {
+   t := x * x - y * y + cx
+   y = 2.0 * x * y + cy
+   x = t
+   i += 1 }
+  total += i } }
+print! total
+//// lanes_endless_after_a_stop: 1 shared
+total := 0
+for p in 0..400 {
+ total += 100 / (90 - p)
+ step := if p > 90 { 0 } else { 1 }
+ for q in 0..20 {
+  cx := float(q) / 1000.0
+  cy := 0.0
+  x := 0.0
+  y := 0.0
+  i := 0
+  while i < 20000 and x * x + y * y <= 4.0 {
+   t := x * x - y * y + cx
+   y = 2.0 * x * y + cy
+   x = t
+   i += step }
+  total += i } }
+print! total
