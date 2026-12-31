@@ -163,6 +163,12 @@ branches straight to its right side without building anything.
 The sort is a merge sort, so equal items keep their order. **`{x:.2}`** writes the float's exact
 value in decimal and rounds halves to even, as C's `printf` does.
 
+**Printing and reading floats (2.2)** is exact. `print!` writes the fewest digits that read back as the same float, the
+nearest of them, a tie going to the even digit: the same digits as Python and JavaScript. `float(s)` gives the float
+nearest to the text. From 0.015625 to 1.0e15 the digits come from one 64-bit word: the part behind the point times
+five, in units that double. Outside of that both use whole numbers of any size (`__big_...`), as Steele and White do.
+On an Apple M5 a number takes about 0.04 microseconds to print, a small one such as 0.001 0.7, and one such as 1.0e300 4.
+
 ## C libraries (1.5.3)
 
 `bt build FILE --lib` uses the three writers the Python modules use, with any number of exports and

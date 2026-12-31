@@ -66,6 +66,17 @@ The README says how to install a beta. Installing the stable release again takes
 - **If you use it:** built files are not byte for byte the same as those of 2.1.0. `bt verify` needs the version that
   built the file.
 
+### Decimals print every digit they need
+
+- **What it is:** `print!` and `str` cut decimals off after six places, so `1.0000001` printed as `1.0`. Now they give the
+  fewest digits that read back as the same number, and `float("...")` always reads the nearest number.
+- **How to use it:** nothing to do. For a fixed number of decimals write `"{x:.6}"`.
+- **Risks found in testing:** none in the numbers: 350,000 of them print the same as in Python, and 200,000 texts read the
+  same.
+- **If you use it:** **programs you already have print differently.** `1.0 / 3.0` is `0.3333333333333333` and no longer
+  `0.333333`, and `0.1 + 0.2` shows its real value, `0.30000000000000004`. Where people read the output, or another
+  program expects six decimals, use `"{x:.6}"`. Numbers below 0.016 or with a large exponent take longer to print.
+
 ### Loops that make text use less memory
 
 - **What it is:** each trip of a loop now frees the text it made. A program that counts 400,000 words needs 1.2 MB

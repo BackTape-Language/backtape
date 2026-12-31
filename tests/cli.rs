@@ -1370,3 +1370,75 @@ fn threads_that_stop_together_give_one_message() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Rust prints the fewest digits that read back as the same number. So must `print!`, in its own form, and `float(...)`
+/// must read them back.
+#[test]
+fn decimals_are_printed_and_read_exactly() {
+    let dir = scratch("exact-decimals");
+    let want = |x: f64| {
+        if x.is_nan() {
+            return "nan".to_string();
+        }
+        if x.is_infinite() || x == 0.0 {
+            return format!("{x:?}");
+        }
+        let shortest = format!("{x:e}");
+        // A tie goes to the even digit, as in Python. Rust does that only when it is told how many digits to write.
+        let places = shortest.split_once('e').unwrap().0.split_once('.').map_or(0, |d| d.1.len());
+        let even = format!("{x:.places$e}");
+        let text = if even.parse() == Ok(x) { even } else { shortest };
+        let (digits, exp) = text.split_once('e').unwrap();
+        if x.abs() >= 1.0e15 || x.abs() < 1.0e-4 {
+            return format!("{digits}{}e{exp}", if digits.contains('.') { "" } else { ".0" });
+        }
+        let places = (places as i32 - exp.parse::<i32>().unwrap()).max(1) as usize;
+        let plain = format!("{x:.places$}");
+        if plain.parse() == Ok(x) { plain } else { format!("{x}") }
+    };
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    // Every power of two, where the gap below is half the gap above, and its neighbours.
+    let mut all: Vec<f64> = (0..2047u64).flat_map(|e| [(e << 52).wrapping_sub(1), e << 52, (e << 52) + 1]).chain((0..52).map(|k| 1 << k)).map(f64::from_bits).collect();
+    all.extend((-330..=308).map(|k| format!("1e{k}").parse::<f64>().unwrap()));
+    all.extend((0..4000).map(|_| f64::from_bits(random())));
+    all.extend((0..4000).map(|_| (random() >> 11) as f64 / 2f64.powi((random() % 80) as i32)));
+    all.extend((0..4000).map(|_| (random() % 1_000_000_000) as f64 / 10f64.powi((random() % 14) as i32)));
+    all.extend([0.1 + 0.2, 1.0 / 3.0, 999999999999999.9, 1.0e15, 0.0001, 0.00009999999999999999, 0.015625, 0.015624999999999998, f64::MAX, f64::MIN_POSITIVE, f64::INFINITY, f64::NAN]);
+    let all: Vec<f64> = all.iter().flat_map(|x| [*x, -*x]).collect();
+    // Texts that no float prints as: long ones, some of them right between two floats, and very long ones.
+    let mut texts: Vec<String> = [
+        "9007199254740993", "9007199254740993.0000000000000000000000001", "9007199254740992.9999999999", "1.00000000000000011102230246251565404236316680908203125",
+        "1.00000000000000011102230246251565404236316680908203124", "2.4703282292062327e-324", "2.4703282292062328e-324", "1.7976931348623158e308",
+        "1.7976931348623159e308", "123456789012345678901234567890", "0.000000000000000000000000000001234567890123456789e-280", "1e400", "1e-400", "00000000000000000000000000001.5", "0e999",
+        "2.2250738585072011e-308", "8.5", "4503599627370497.5", "4503599627370496.5",
+    ]
+    .map(String::from)
+    .to_vec();
+    texts.push(format!("{:.1074}", f64::from_bits(1)));
+    texts.push(format!("0.5{}1", "0".repeat(900)));
+    texts.push(format!("9007199254740993.{}1", "0".repeat(900)));
+    texts.extend((0..3000).map(|_| format!("{}.{}e{}", random() % 1000, random(), (random() % 650) as i64 - 335)));
+    texts.extend((0..2000).map(|_| format!("{}.{:017}", random() % 1000, random() % 100_000_000_000_000_000)));
+    let lines = |v: Vec<String>| v.join("\n") + "\n";
+    std::fs::write(dir.join("bits"), lines(all.iter().map(|x| (x.to_bits() as i64).to_string()).collect())).unwrap();
+    std::fs::write(dir.join("texts"), lines(texts.clone())).unwrap();
+    std::fs::write(
+        dir.join("p.bt"),
+        "for l in lines(read!(\"bits\")) { x := frombits(int(l))\n s := str(x)\n print! s, x - x != 0.0 or bits(float(s)) == bits(x) }\nfor l in lines(read!(\"texts\")) { print! bits(float(l)) }\n",
+    )
+    .unwrap();
+    let got = ok(run(&dir, BT, &["run", "p.bt"]));
+    let mut got = got.lines();
+    for x in &all {
+        assert_eq!(got.next().unwrap(), format!("{} true", want(*x)), "{:#x}", x.to_bits());
+    }
+    for t in &texts {
+        assert_eq!(got.next().unwrap(), (t.parse::<f64>().unwrap().to_bits() as i64).to_string(), "{t}");
+    }
+}

@@ -907,50 +907,246 @@ fn __str_bool(v: int) -> int {
 
 fn __str_quote(s: int) -> int { __str_concat(__str_concat("\"", s), "\"") }
 
-// Up to six decimals; very large and very small numbers use an exponent.
-fn __str_float(x: float) -> int {
-    if x != x { return addr("nan") }
-    sign := addr("")
-    if bits(x) < 0 {
-        sign = addr("-")
-        x = frombits(bits(x) & 9223372036854775807)
+// Whole numbers of any size, for decimals: `n` words of 32 bits, each in 8 bytes, the lowest first.
+fn __big_new(v: int, n: int) -> int {
+    a := __alloc(n * 8)
+    i := 0
+    while i < n {
+        poke64(a + i * 8, v & 4294967295)
+        v = ushr(v, 32)
+        i += 1
     }
-    if x > 1.7976931348623157e308 { return __str_concat(sign, addr("inf")) }
-    exp := 0
-    if x != 0.0 and (x >= 1.0e15 or x < 1.0e-4) {
-        while x >= 10.0 {
-            x /= 10.0
-            exp += 1
-        }
-        while x < 1.0 {
-            x *= 10.0
-            exp -= 1
-        }
+    a
+}
+
+// a * by + add
+fn __big_mul(a: int, n: int, by: int, add: int) {
+    end := a + n * 8
+    while a < end {
+        add += peek64(a) * by
+        poke64(a, add & 4294967295)
+        add = ushr(add, 32)
+        a += 8
     }
-    whole := int(x)
-    frac := int((x - float(whole)) * 1000000.0 + 0.5)
-    if frac >= 1000000 {
-        whole += 1
-        frac -= 1000000
+}
+
+fn __big_tens(a: int, n: int, times: int) {
+    while times >= 9 {
+        __big_mul(a, n, 1000000000, 0)
+        times -= 9
     }
-    if exp != 0 and whole >= 10 {
-        whole = 1
-        exp += 1
+    while times > 0 {
+        __big_mul(a, n, 10, 0)
+        times -= 1
     }
-    scratch := __global(0) + 70656 + 128
-    n := 6
-    poke8(scratch, 46)
+}
+
+fn __big_twos(a: int, n: int, times: int) {
+    while times >= 30 {
+        __big_mul(a, n, 1073741824, 0)
+        times -= 30
+    }
+    if times > 0 { __big_mul(a, n, 1 << times, 0) }
+}
+
+// Below 0, 0 or above 0, as a is less than b, the same or more.
+fn __big_compare(a: int, b: int, n: int) -> int {
     while n > 0 {
-        poke8(scratch + n, 48 + frac % 10)
-        frac /= 10
         n -= 1
+        d := peek64(a + n * 8) - peek64(b + n * 8)
+        if d != 0 { return d }
     }
-    len := 7
-    while len > 2 and peek8(scratch + len - 1) == 48 { len -= 1 }
-    tail := __str_from(scratch, len)
-    out := __str_concat(__str_concat(sign, __str_int(whole)), tail)
-    if exp != 0 { out = __str_concat(__str_concat(out, "e"), __str_int(exp)) }
-    out
+    0
+}
+
+fn __big_add(out: int, a: int, b: int, n: int) {
+    i := 0
+    v := 0
+    while i < n {
+        v += peek64(a + i * 8) + peek64(b + i * 8)
+        poke64(out + i * 8, v & 4294967295)
+        v = ushr(v, 32)
+        i += 1
+    }
+}
+
+fn __big_sub(a: int, b: int, n: int) {
+    i := 0
+    v := 0
+    while i < n {
+        v += peek64(a + i * 8) - peek64(b + i * 8)
+        poke64(a + i * 8, v & 4294967295)
+        v = v >> 32
+        i += 1
+    }
+}
+
+// Writes the fewest digits that read back as m * 2^e, and a 0 behind them. Gives the power of ten of the first one.
+// `low` is 1 if the next float below is only half as far away as the one above, or else 2. This is the method of
+// Steele and White: digits are written until what is left is less than half the way to the next float.
+fn __shortest(m: int, e: int, low: int, to: int) -> int {
+    size := e
+    if e < 0 { size = -e }
+    n := size / 32 + 4
+    __enter()
+    // All in quarters of the last bit: the number is rest / unit.
+    rest := __big_new(m * 4, n)
+    unit := __big_new(4, n)
+    below := __big_new(low, n)
+    above := __big_new(2, n)
+    sum := __big_new(0, n)
+    if e > 0 {
+        __big_twos(rest, n, e)
+        __big_twos(below, n, e)
+        __big_twos(above, n, e)
+    } else {
+        __big_twos(unit, n, -e)
+    }
+    even := m % 2 == 0
+    // About how many digits stand in front of the point; at most a few off, which the loops below put right.
+    top := e
+    while m > 1 {
+        m = m >> 1
+        top += 1
+    }
+    power := (top * 1233) >> 12
+    if power > 0 {
+        __big_tens(unit, n, power)
+    } else {
+        __big_tens(rest, n, -power)
+        __big_tens(below, n, -power)
+        __big_tens(above, n, -power)
+    }
+    while true {
+        __big_add(sum, rest, above, n)
+        c := __big_compare(sum, unit, n)
+        if c < 0 or c == 0 and not even { break }
+        __big_mul(unit, n, 10, 0)
+        power += 1
+    }
+    first := true
+    while true {
+        __big_mul(rest, n, 10, 0)
+        __big_mul(below, n, 10, 0)
+        __big_mul(above, n, 10, 0)
+        power -= 1
+        digit := 0
+        while __big_compare(rest, unit, n) >= 0 {
+            __big_sub(rest, unit, n)
+            digit += 1
+        }
+        c := __big_compare(rest, below, n)
+        down := c < 0 or c == 0 and even
+        __big_add(sum, rest, above, n)
+        c = __big_compare(sum, unit, n)
+        up := c > 0 or c == 0 and even
+        if down and up {
+            __big_add(sum, rest, rest, n)
+            c = __big_compare(sum, unit, n)
+            up = c > 0 or c == 0 and digit % 2 == 1
+        }
+        if up { digit += 1 }
+        if first and digit == 0 { continue }
+        if first { size = power }
+        first = false
+        poke8(to, 48 + digit)
+        to += 1
+        if down or up { break }
+    }
+    poke8(to, 0)
+    __leave()
+    size
+}
+
+// The fewest digits that read back as the same number. From 1.0e15 on and below 1.0e-4 with an exponent.
+fn __str_float(x: float) -> int {
+    b := bits(x)
+    e := ushr(b, 52) & 2047
+    m := b & 4503599627370495
+    if e == 2047 {
+        if m != 0 { return addr("nan") }
+        if b < 0 { return addr("-inf") }
+        return addr("inf")
+    }
+    low := 2
+    if m == 0 and e > 1 { low = 1 }
+    if e != 0 { m += 4503599627370496 } else { e = 1 }
+    e -= 1075
+    x = frombits(b & 9223372036854775807)
+    // The digits in front of the point end at `point`.
+    point := __global(0) + 70656 + 168
+    start := point
+    at := point + 1
+    if x < 1.0e15 and x >= 0.015625 or m == 0 {
+        // The part behind the point fits in one word, in quarters of the last bit: it is rest / 2^k.
+        k := 2 - e
+        rest := 0
+        if m == 0 { start = __digits(0, point) } else {
+            start = __digits(ushr(m, -e), point)
+            rest = (m & ((1 << -e) - 1)) * 4
+        }
+        if rest == 0 {
+            poke8(at, 48)
+            at += 1
+        }
+        above := 2
+        while rest != 0 {
+            // Ten times as much is five times as much of units that are twice as large.
+            rest *= 5
+            low *= 5
+            above *= 5
+            k -= 1
+            digit := rest >> k
+            rest = rest & ((1 << k) - 1)
+            down := rest < low or rest == low and m % 2 == 0
+            up := rest + above > 1 << k or rest + above == 1 << k and m % 2 == 0
+            if down or up {
+                if up and (not down or rest * 2 > 1 << k or rest * 2 == 1 << k and digit % 2 == 1) { digit += 1 }
+                rest = 0
+            }
+            poke8(at, 48 + digit)
+            at += 1
+        }
+    } else {
+        digits := point + 40
+        power := __shortest(m, e, low, digits)
+        start = point - 1
+        if x < 1.0e-4 or x >= 1.0e15 {
+            poke8(start, peek8(digits))
+            digits += 1
+            if peek8(digits) == 0 {
+                poke8(at, 48)
+                at += 1
+            }
+        } else {
+            poke8(start, 48)
+            while power < -1 {
+                poke8(at, 48)
+                at += 1
+                power += 1
+            }
+            power = 0
+        }
+        while peek8(digits) != 0 {
+            poke8(at, peek8(digits))
+            at += 1
+            digits += 1
+        }
+        if power != 0 {
+            poke8(at, 101)
+            // Written behind where it goes, because its length is not known.
+            end := point + 70
+            from := __digits(power, end)
+            __copy1(at + 1, from, end - from)
+            at += end - from + 1
+        }
+    }
+    poke8(point, 46)
+    if b < 0 {
+        start -= 1
+        poke8(start, 45)
+    }
+    __str_from(start, at - start)
 }
 
 fn __is_space(c: int) -> bool { c == 32 or c >= 9 and c <= 13 }
@@ -1199,14 +1395,17 @@ fn __parse_float(s: int, place: int) -> float {
     exp := 0
     digits := 0
     dot := false
+    first := i
+    dropped := false
     while i < n {
         c := peek8(at + i)
         if c >= 48 and c <= 57 {
             if mantissa < 100000000000000000 {
                 mantissa = mantissa * 10 + c - 48
                 if dot { exp -= 1 }
-            } else if not dot {
-                exp += 1
+            } else {
+                dropped = true
+                if not dot { exp += 1 }
             }
             digits += 1
         } else if c == 46 and not dot {
@@ -1233,18 +1432,146 @@ fn __parse_float(s: int, place: int) -> float {
         if down { exp -= e } else { exp += e }
     }
     if i != n { __parse_fail(s, place) }
-    power := 1.0
-    k := exp
-    if k < 0 { k = -k }
-    if k > 350 { k = 350 }
-    while k > 0 {
-        power *= 10.0
-        k -= 1
-    }
     out := float(mantissa)
-    if exp < 0 { out /= power } else { out *= power }
+    if mantissa == 0 {
+        // Zero stays zero with any exponent.
+    } else if not dropped and mantissa <= 9007199254740992 and exp >= -22 and exp <= 22 {
+        // Both numbers are exact, so the one operation rounds once.
+        power := 1.0
+        k := exp
+        if k < 0 { k = -k }
+        while k > 0 {
+            power *= 10.0
+            k -= 1
+        }
+        if exp < 0 { out /= power } else { out *= power }
+    } else if not dropped and exp >= -26 and exp <= 0 {
+        out = __divided(mantissa, -exp)
+    } else {
+        out = __nearest(at + first, n - first, mantissa, exp)
+    }
     if negative { out = -out }
     out
+}
+
+// The float that is nearest to m / 10^k, halves going to the even one: m is above 0 and k from 0 to 26.
+fn __divided(m: int, k: int) -> float {
+    // 10^k is 5^k * 2^k, and 5^26 fits in one word. The twos go into the exponent.
+    by := 1
+    e := -k
+    while k > 0 {
+        by *= 5
+        k -= 1
+    }
+    v := m / by
+    rest := m % by
+    // 53 bits and one more to round with.
+    while v < 9007199254740992 {
+        v *= 2
+        rest *= 2
+        if rest >= by {
+            rest -= by
+            v += 1
+        }
+        e -= 1
+    }
+    while v >= 18014398509481984 {
+        rest = rest | (v & 1)
+        v = ushr(v, 1)
+        e += 1
+    }
+    __rounded(v, rest != 0, e)
+}
+
+// v * 2^e as a float: v has 53 bits and one more, or fewer where floats have fewer. `more`: a bit above that.
+fn __rounded(v: int, more: bool, e: int) -> float {
+    up := v & 1
+    if not more and v & 2 == 0 { up = 0 }
+    v = ushr(v, 1) + up
+    // A carry goes into the exponent by itself, and past the largest float that gives inf.
+    if v < 4503599627370496 { return frombits(v) }
+    if e > 970 { return frombits(9218868437227405312) }
+    frombits(((e + 1075) << 52) + v)
+}
+
+// The float that is nearest to the digits at `at`, which are about m * 10^exp: m holds the first 17 or 18 of them.
+fn __nearest(at: int, n: int, m: int, exp: int) -> float {
+    digits := 0
+    more := false
+    t := m
+    while t > 0 {
+        t /= 10
+        digits += 1
+    }
+    if exp + digits > 310 { return frombits(9218868437227405312) }
+    if exp + digits < -325 { return 0.0 }
+    // No number between two floats has more than 770 digits, so behind them it only matters whether there is more.
+    used := 0
+    i := 0
+    while i < n {
+        c := peek8(at + i)
+        if c == 101 or c == 69 { break }
+        if c != 46 and (used > 0 or c != 48) { used += 1 }
+        i += 1
+    }
+    end := i
+    if used > 800 { used = 800 }
+    exp += digits - used
+    size := used * 4 + 160
+    if exp > 0 { size += exp * 4 } else { size -= exp * 4 }
+    size = size / 32
+    __enter()
+    rest := __big_new(0, size)
+    i = 0
+    left := 800
+    while i < end {
+        c := peek8(at + i)
+        if c != 46 {
+            if left > 0 { __big_mul(rest, size, 10, c - 48) } else if c != 48 { more = true }
+            if left < 800 or c != 48 { left -= 1 }
+        }
+        i += 1
+    }
+    unit := __big_new(1, size)
+    if exp > 0 { __big_tens(rest, size, exp) } else { __big_tens(unit, size, -exp) }
+    // How many twos bring the number to 54 bits.
+    e := __big_bits(rest, size) - __big_bits(unit, size) - 54
+    if e < -1075 { e = -1075 }
+    if e > 0 { __big_twos(unit, size, e) } else { __big_twos(rest, size, -e) }
+    __big_twos(unit, size, 54)
+    if __big_compare(rest, unit, size) >= 0 {
+        __big_mul(unit, size, 2, 0)
+        e += 1
+    }
+    v := 0
+    i = 0
+    while i < 54 {
+        __big_mul(rest, size, 2, 0)
+        v *= 2
+        if __big_compare(rest, unit, size) >= 0 {
+            __big_sub(rest, unit, size)
+            v += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < size {
+        if peek64(rest + i * 8) != 0 { more = true }
+        i += 1
+    }
+    __leave()
+    __rounded(v, more, e)
+}
+
+fn __big_bits(a: int, n: int) -> int {
+    while n > 1 and peek64(a + n * 8 - 8) == 0 { n -= 1 }
+    top := peek64(a + n * 8 - 8)
+    count := n * 32 - 32
+    while top > 0 {
+        top = top >> 1
+        count += 1
+    }
+    count
 }
 
 fn __find_at(s: int, sub: int, from: int) -> int {
