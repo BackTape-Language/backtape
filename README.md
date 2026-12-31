@@ -206,7 +206,8 @@ side := [Song { title: "Hiss", plays: 3 }]
 side[0].plays += 1
 
 // numbers: whole numbers stop at the edge, floats have the usual functions
-print! 2 ** 10, 2.0 ** 0.5, sqrt(2.0), sin(1.0), log(8.0)   // 1024 1.414214 1.414214 0.841471 2.079442
+print! 2 ** 10, 2.0 ** 0.5, sin(1.0)     // 1024 1.4142135623730951 0.8414709848078965
+print! 0.1 + 0.2, "{0.1 + 0.2:.6}"       // 0.30000000000000004 0.300000: every digit it needs, or six
 big := 9223372036854775807
 // big + 1                               // stops: "app.bt:9: integer overflow"
 print! wadd(big, 1)                      // wraps on purpose: -9223372036854775808

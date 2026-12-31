@@ -35,6 +35,12 @@ The newest section is the notes of the next release.
 - **Less memory for maps:** `counts[w] = ...` in a rewind block copied the key each time. Now only a new key is copied.
 - **Faster builds:** `-O3` and `--hypo` builds take about half the time or less. Large functions also get checks removed
   that were kept before, because the compiler now counts only the registers a function still uses.
+- **Changed: decimals print every digit they need.** `print! 1.0 / 3.0` gives `0.3333333333333333` and no longer
+  `0.333333`, and `0.1 + 0.2` gives `0.30000000000000004`, as in Python. Before, digits were lost without a word:
+  `1.0000001` printed as `1.0`. The digits are the fewest that read back as the same number. For six
+  decimals write `"{x:.6}"`.
+- **Fixed:** `float("...")` was off in the last digits for many numbers with 16 or more digits or a large exponent. Now
+  it always gives the nearest one.
 - **Fixed:** `-O3` could be slower than `-O2` in loops that read many lists. It kept a copy of each list's place for each
   time the loop reads it, and so had too few registers left for the numbers. A simulation of planets takes 23% fewer
   cycles than before (Apple M5), and is now a little faster than with `-O2`.
