@@ -697,6 +697,32 @@ for i in 0..9 { if len("{i * n}") > 1 { return [i, n] } }
             out += [f"r{f}_{n} := a{f}({n})", f"print! r{f}_{n}", f"if r{f}_{n} != b{f}({n}) {{ print! \"DIFFERENT\" }}"]
     return "\n".join(out) + "\n"
 
+def lanes_on_cores(seed):
+    """Loops on all cores whose inner loops run for several trips at once: wrong guesses, stops, trips without an end."""
+    r = random.Random(seed)
+    rows, trips = r.choice([(300, 100), (90, 400), (1500, 20)])
+    out = ["fn go!(k: int, h: float) {", f"t := {r.choice(['0', 'k', '-5', '4611686018427387000'])}", "u := 0", "best := -1", "at := 0", f"for p in 0..{rows} {{"]
+    # The stops come late, so that later slices are already at work when an earlier one stops.
+    when = r.choice([rows // 2, rows - 2, rows // 3, rows // 70 + 1])
+    stop = r.randrange(6)
+    if stop == 0: out.append(f"t += 100 / ({when} - p)")
+    out += [f"step := if p > {when} and k == 3 {{ 0 }} else {{ 1 }}" if stop == 0 else f"step := {r.choice(['1', '1', '1 + p % 2', '3'])}"]
+    out += [f"far := {f'p * p * {9223372036854775807 // (when * when * 150)}' if stop == 1 else 'p % 4'}", f"for q in 0..{trips} {{"]
+    out += [f"cx := {r.choice([f'float(q) / {trips / 2} - 1.5', 'float(q % 9) * 0.1 - 0.4', 'h * float(q)', 'float(q * q % 17) * 0.05 - 0.5'])}",
+            f"cy := {r.choice([f'float(p) / {rows / 2} - 1.0', 'h * 0.1', 'float(p % 5) * 0.1', 'float(p + q) * 0.0001'])}",
+            f"x := {r.choice(['0.0', '0.0', 'cx'])}", f"y := {r.choice(['0.0', '0.0', 'cy'])}", f"i := {r.choice(['0', '0', 'q % 4'])}", "w := far"]
+    body = ["v := x * x - y * y + cx", r.choice(["y = 2.0 * x * y + cy", "y = -y * x + abs(cy)", "y = 2.0 * x * y + cy * h"]), "x = v",
+            f"w {r.choice(['+=', '+=', '^='])} {'far' if stop == 1 else r.choice(['i', '3', 'i & 5'])}"]
+    body.insert(r.choice([0, len(body)]), "i += step")
+    if r.random() < 0.3: body.insert(r.randrange(len(body) + 1), r.choice(["if x > 1.5 { break }", "if i == 77 { break }", "if y != y { break }"]))
+    limit = r.choice(["400", "300", "200 + p % 50", "150 + q * 3"])
+    out += [f"while {r.choice([f'i < {limit} and x * x + y * y <= 4.0', f'x * x + y * y <= 4.0 and i < {limit}', f'i < {limit}'])} {{"] + body + ["}"]
+    out += r.sample(["t += i", "t += i % 7 * q", "u += w % 1000", "if i > best { best = i\n at = p * 1000 + q }", "if x > 0.1 { u += 1 }", "t -= w & 255"], r.randrange(1, 5))
+    if stop == 2: out.append(f"if p == {when} and q == 7 {{ t += 1 / (p - {when}) }}")
+    if stop == 3: out.append(f"if p > {when} {{ t += {(1 << 62) - 1}\n t -= {(1 << 62) - 1} }}")
+    out += ["}", "}", "print! t, u, best, at", "}", f"go!({r.choice(['3', '3', '8'])}, {r.choice(['0.01', '0.003', '0.5'])})"]
+    return "\n".join(out) + "\n"
+
 def fuzz_lists(first, count, make=list_loops, target=None):
     """-O0 against Hyper-O: output, message and exit code."""
     from concurrent.futures import ThreadPoolExecutor
@@ -761,7 +787,7 @@ def main():
         if t == "macos-x64" and HALF == "arm":
             failures += fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
         elif t != "wasm":
-            failures += fuzz_lists(first, count * 10, tight_numbers, t) + fuzz_lists(first, count * 8, mixed_calls, t) + fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 8, pair_loops, t)
+            failures += fuzz_lists(first, count * 10, tight_numbers, t) + fuzz_lists(first, count * 8, mixed_calls, t) + fuzz_lists(first, count * 5, lane_loops, t) + fuzz_lists(first, count * 8, total_loops, t) + fuzz_lists(first, count * 5, recursions, t) + fuzz_lists(first, count * 3, core_loops, t) + fuzz_lists(first, count * 3, lanes_on_cores, t) + fuzz_lists(first, count * 8, pair_loops, t)
     if HALF == "intel":
         sys.exit(1 if failures else 0)
     with tempfile.TemporaryDirectory() as d:
