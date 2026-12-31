@@ -120,6 +120,11 @@ fn install_release(channel: &str, tag: &str) -> Result<(), String> {
         return Err(format!("{file} does not match its SHA256SUMS entry (wanted {want}, got {got}); nothing was installed"));
     }
     let dir = folder(channel)?;
+    // Installs of one channel at the same moment take turns. The file stays: deleting it would let two in.
+    let turn = dir.with_extension("lock");
+    let _ = std::fs::create_dir_all(dir.parent().unwrap_or(&dir));
+    let lock = std::fs::File::create(&turn).and_then(|f| f.lock().map(|()| f));
+    let _lock = lock.map_err(|e| format!("cannot lock {}: {e}", turn.display()))?;
     let stage = dir.with_extension("part");
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage).map_err(|e| format!("cannot create {}: {e}", stage.display()))?;

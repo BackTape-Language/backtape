@@ -149,8 +149,13 @@ fn release(dir: &Path) -> PathBuf {
 }
 
 fn with_release(dir: &Path, args: &[&str]) -> Output {
-    let release = release(dir);
-    let url = |name: &str| format!("file://{}", release.join(name).display());
+    release(dir);
+    from_release(dir, args)
+}
+
+/// The same, with the release that is there already.
+fn from_release(dir: &Path, args: &[&str]) -> Output {
+    let url = |name: &str| format!("file://{}", dir.join("release").join(name).display());
     Command::new(BT)
         .current_dir(dir)
         .env("BT_HOME", dir.join("home"))
@@ -399,4 +404,21 @@ fn an_update_that_cannot_be_put_in_place_keeps_the_old_one() {
         let _ = std::fs::set_permissions(dir.join("home/tryouts").join(at).join("kept"), std::fs::Permissions::from_mode(0o755));
     }
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "42\n", "{} {}", said(&o), said(&ran));
+}
+
+/// Two installs of one channel at the same moment take turns.
+#[test]
+fn installs_at_the_same_time_do_not_disturb_each_other() {
+    let dir = scratch("together");
+    assert!(with_release(&dir, &["setup", "tryout", "nightly"]).status.success());
+    std::fs::write(dir.join("ok.bt"), "print!(6 * 7)\n").unwrap();
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..6).map(|_| s.spawn(|| from_release(&dir, &["setup", "tryout", "nightly"]))).collect();
+        for one in all {
+            let o = one.join().unwrap();
+            assert!(o.status.success(), "{}", said(&o));
+        }
+    });
+    let ran = with_release(&dir, &["tryout", "--nightly", "ok.bt"]);
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "42\n", "{}", said(&ran));
 }
