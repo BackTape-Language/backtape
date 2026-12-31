@@ -791,8 +791,10 @@ Build the same `export fn` functions into a `.dylib`, `.so` or `.dll`, with no C
 
 ```sh
 bt build speed.bt --lib            # libspeed.dylib (.so, or speed.dll) and speed.h
-cc main.c -L. -lspeed              # or load it with ctypes, cgo, Rust, C#, ...
+cc main.c -L. -lspeed -Wl,-rpath,. # or load it with ctypes, cgo, Rust, C#, ...
 ```
+
+`-Wl,-rpath,.` lets the program find the library in the folder you start it from. Windows does not need it.
 
 ```c
 int64_t total_len = 3;
