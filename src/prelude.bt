@@ -1426,7 +1426,8 @@ fn __parse_float(s: int, place: int) -> float {
         e := 0
         if i == n { __parse_fail(s, place) }
         while i < n and peek8(at + i) >= 48 and peek8(at + i) <= 57 {
-            if e < 10000 { e = e * 10 + peek8(at + i) - 48 }
+            // Zeros in the text can cancel a large exponent, but no text is long enough to cancel this one.
+            if e < 100000000000000000 { e = e * 10 + peek8(at + i) - 48 }
             i += 1
         }
         if down { exp -= e } else { exp += e }

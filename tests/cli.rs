@@ -1423,6 +1423,10 @@ fn decimals_are_printed_and_read_exactly() {
     texts.push(format!("{:.1074}", f64::from_bits(1)));
     texts.push(format!("0.5{}1", "0".repeat(900)));
     texts.push(format!("9007199254740993.{}1", "0".repeat(900)));
+    // Exponents that a long run of zeros cancels, and ones that do not fit in a word.
+    let zeros = "0".repeat(100_000);
+    texts.extend([format!("0.{zeros}1e100001"), format!("-0.{zeros}25e100002"), format!("1{zeros}e-100001"), format!("0.{zeros}1e99999")]);
+    texts.extend(["0e99999999999999999999", "1e99999999999999999999", "-1e-99999999999999999999", "1e18446744073709551617", "1e00000000000000000000005"].map(String::from));
     texts.extend((0..3000).map(|_| format!("{}.{}e{}", random() % 1000, random(), (random() % 650) as i64 - 335)));
     texts.extend((0..2000).map(|_| format!("{}.{:017}", random() % 1000, random() % 100_000_000_000_000_000)));
     let lines = |v: Vec<String>| v.join("\n") + "\n";
