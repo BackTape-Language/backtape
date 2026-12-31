@@ -3511,6 +3511,11 @@ fn __angle(y: float, x: float, extra: float) -> float {
         a *= 0.0625
         b *= 0.0625
     }
+    // A quarter of a number this small would be rounded.
+    if b < 1.0e-290 {
+        a *= 18014398509481984.0
+        b *= 18014398509481984.0
+    }
     q := a / b
     place := int(floor(q * 4.0 + 0.5))
     // The differences below are exact: each takes away a number that is near.
