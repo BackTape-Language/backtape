@@ -346,9 +346,7 @@ mod with_the_feature {
     fn a_stripped_program_is_read_back() {
         let dir = scratch("read-back");
         let files = [include_str!("cores.txt"), include_str!("pairs.txt"), include_str!("totals.txt"), include_str!("shape.txt"), include_str!("picks.txt")];
-        // Translated programs have no threads, and without them this one does not end.
-        let ends = |p: &(&str, &str)| !p.0.starts_with("endless_after_a_stop");
-        let programs: Vec<_> = files.iter().flat_map(|f| f.split("//// ").skip(1)).map(|p| p.split_once('\n').unwrap()).filter(ends).collect();
+        let programs: Vec<_> = files.iter().flat_map(|f| f.split("//// ").skip(1)).map(|p| p.split_once('\n').unwrap()).collect();
         assert!(programs.len() > 90, "only {} programs were found", programs.len());
         let rosetta = cfg!(all(target_os = "macos", target_arch = "aarch64"))
             && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success());

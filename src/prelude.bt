@@ -1946,21 +1946,20 @@ fn __random(n: int) -> int {
 
 // ---- threads ---------------------------------------------------------------------------------
 
-// A job is [function, context, items, first slice, stride, slice size]. Threads take slices in turn,
+// A job is [function, context, items, first item, stride, slice size]. Threads take slices in turn,
 // which spreads uneven work well enough without a shared counter.
 fn __slices(job: int) -> int {
     f := peek64(job)
     context := peek64(job + 8)
     n := peek64(job + 16)
-    k := peek64(job + 24)
+    lo := peek64(job + 24)
     stride := peek64(job + 32)
     size := peek64(job + 40)
-    while k * size < n {
-        lo := k * size
+    while lo < n {
         hi := lo + size
         if hi > n { hi = n }
         __callptr3(f, context, lo, hi)
-        k += stride
+        lo += stride
     }
     0
 }
@@ -1980,26 +1979,35 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
     size_of_job := __job_size()
     jobs := __alloc(threads * size_of_job)
     __par_begin(jobs, threads)
-    t := 0
-    while t < threads {
+    // From the last one down: if one cannot start, its slices and those of the ones before it lie next to ours. We
+    // do them as one, in order. An endless trip only ends if an earlier one stops the program, so nothing of ours
+    // may wait behind it.
+    ours := 1
+    t := threads - 1
+    while t >= 0 {
         job := jobs + t * size_of_job
         poke64(job, f)
         poke64(job + 8, context)
         poke64(job + 16, n)
-        poke64(job + 24, t)
-        poke64(job + 32, threads)
+        poke64(job + 24, t * size)
+        poke64(job + 32, threads * size)
         poke64(job + 40, size)
         handle := 0
-        if t > 0 { handle = __os_spawn(__funcptr("__thread_entry"), job, t) }
+        if t > 0 and ours == 1 {
+            handle = __os_spawn(__funcptr("__thread_entry"), job, t)
+            if handle == 0 { ours = t + 1 }
+        }
+        if t > 0 and handle == 0 { poke64(job + 16, 0) }
+        if t == 0 { poke64(job + 40, ours * size) }
         poke64(job + 48, handle)
-        t += 1
+        t -= 1
     }
     __thread_entry(jobs)
     t = 1
     while t < threads {
         job := jobs + t * size_of_job
         handle := peek64(job + 48)
-        // A thread that could not start leaves its share to us.
+        // Nothing is left to do for one that could not start, but a Python module notes that it is done.
         if handle == 0 { __stand_in(job) } else { __os_join(handle) }
         t += 1
     }
