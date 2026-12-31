@@ -39,6 +39,10 @@ The newest section is the notes of the next release.
   `0.333333`, and `0.1 + 0.2` gives `0.30000000000000004`, as in Python. Before, digits were lost without a word:
   `1.0000001` printed as `1.0`. The digits are the fewest that read back as the same number. For six
   decimals write `"{x:.6}"`.
+- **Fixed:** `atan(1.0) * 4.0` and `exp(1.0)` were one step off in the last digit, which shows now that all digits are
+  printed. They give `3.141592653589793` and `2.718281828459045`. All angle functions, `exp`, `log`, `sin` and `cos` are
+  closer to the exact answer (at most 2 units in the last place from Python's; `tan` stays at 3), and `asin` and `acos`
+  take about 20% fewer cycles (Apple M5).
 - **Fixed:** `float("...")` was off in the last digits for many numbers with 16 or more digits or a large exponent. Now
   it always gives the nearest one.
 - **Fixed:** `-O3` could be slower than `-O2` in loops that read many lists. It kept a copy of each list's place for each

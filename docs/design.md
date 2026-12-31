@@ -220,7 +220,8 @@ bare executable). Argument reduction for `sin cos tan` carries a quarter turn as
 exact products (`__two_prod_tail`), good to `|x| < 1e15`; `pow` takes a double-double logarithm for
 non-integer exponents; whole exponents up to 32 are repeated squaring, which is exact for floats that
 fit. `tests/math_accuracy.py` compares 400 random arguments per function with Python's `math`
-and fails above 4 units in the last place; the measured worst is 3. `**` is `power()` in the parser,
+and fails above 2 units in the last place, 3 for `tan`; the measured worst are the same. `exp`, `sin` and `cos` keep what their
+largest part loses by rounding, and the angle functions share `__angle`: one of nine known angles plus a small rest. `**` is `power()` in the parser,
 between unary and postfix, right-associative, and becomes `pow(a, b)`; `x **= n` becomes
 `x = pow(x, n)`. For `int ** int` the result is an `int`, checked for overflow like `*`.
 

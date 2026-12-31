@@ -3350,13 +3350,18 @@ fn __exp(x: float) -> float {
     if x > 709.782712893384 { return __inf() }
     if x < -745.1332191019412 { return 0.0 }
     k := floor(x * 1.4426950408889634 + 0.5)
-    r := x - k * 6.93147180369123816490e-01 - k * 1.90821492927058770002e-10
+    // 1 + r is by far the largest part. What it loses by rounding is added to the small part.
+    high := x - k * 6.93147180369123816490e-01
+    low := k * 1.90821492927058770002e-10
+    r := high - low
     p := 1.0
     n := 13
-    while n > 0 {
+    while n > 2 {
         p = 1.0 + r * p / float(n)
         n -= 1
     }
+    big := 1.0 + r
+    p = big + ((r - (big - 1.0)) + (r * r * 0.5 * p + ((high - r) - low)))
     e := int(k)
     if e > 1000 { return p * __pow2(e - 100) * __pow2(100) }
     if e < -1000 { return p * __pow2(e + 200) * __pow2(-200) }
@@ -3381,15 +3386,18 @@ fn __log(x: float, mode: int) -> float {
         m = m * 0.5
         e += 1
     }
-    s := (m - 1.0) / (m + 1.0)
+    // 2 * (s + s^3 / 3 + ...) with its largest part, f - f * f / 2, taken out: that part has no error from the division.
+    f := m - 1.0
+    s := f / (m + 1.0)
     z := s * s
     p := 1.0 / 23.0
     n := 10
-    while n >= 0 {
+    while n > 0 {
         p = 1.0 / float(2 * n + 1) + z * p
         n -= 1
     }
-    l := 2.0 * s * p
+    half := f * f * 0.5
+    l := f - (half - s * (half + 2.0 * z * p))
     ef := float(e)
     if mode == 1 { return ef + l * 1.4426950408889634 }
     if mode == 2 {
@@ -3432,22 +3440,25 @@ fn __sin_kernel(r: float) -> float {
     z := r * r
     p := 1.0
     k := 10
-    while k > 0 {
+    while k > 1 {
         p = 1.0 - z / float(2 * k * (2 * k + 1)) * p
         k -= 1
     }
-    r * p
+    r - r * z / 6.0 * p
 }
 
 fn __cos_kernel(r: float) -> float {
     z := r * r
     p := 1.0
     k := 10
-    while k > 0 {
+    while k > 2 {
         p = 1.0 - z / float((2 * k - 1) * 2 * k) * p
         k -= 1
     }
-    p
+    // As in __exp: 1 - half is the largest part, and what it loses goes to the small part.
+    half := 0.5 * z
+    big := 1.0 - half
+    big + (((1.0 - big) - half) + half * z / 12.0 * p)
 }
 
 fn __sin(x: float) -> float {
@@ -3483,32 +3494,73 @@ fn __tan(x: float) -> float {
 
 fn __atan(x: float) -> float {
     if x != x { return x }
-    a := abs(x)
-    if a == __inf() { return if x < 0.0 { -1.5707963267948966 } else { 1.5707963267948966 } }
-    flip := a > 1.0
-    if flip { a = 1.0 / a }
-    // Halving the angle twice leaves a small number for the series.
-    a = a / (1.0 + sqrt(1.0 + a * a))
-    a = a / (1.0 + sqrt(1.0 + a * a))
-    z := -(a * a)
-    p := 1.0 / 31.0
-    k := 14
-    while k >= 0 {
-        p = 1.0 / float(2 * k + 1) + z * p
-        k -= 1
+    if x < 0.0 { return -__angle(-x, 1.0, 0.0) }
+    if x == __inf() { return 1.5707963267948966 }
+    // Minus zero stays minus zero.
+    if x == 0.0 { return x }
+    __angle(x, 1.0, 0.0)
+}
+
+// The angle whose tangent is y / x, for y and x >= 0 and not both 0, plus something very small. It is the angle of the nearest quarter, or what is missing to a
+// right angle, whose digits are known beyond a float's, and a small rest.
+fn __angle(y: float, x: float, extra: float) -> float {
+    flip := y > x
+    a := if flip { x } else { y }
+    b := if flip { y } else { x }
+    if b > 1.0e300 {
+        a *= 0.0625
+        b *= 0.0625
     }
-    t := 4.0 * a * p
-    if flip { t = 1.5707963267948966 - t }
-    if x < 0.0 { return -t }
-    t
+    // A quarter of a number this small would be rounded.
+    if b < 1.0e-290 {
+        a *= 18014398509481984.0
+        b *= 18014398509481984.0
+    }
+    q := a / b
+    place := int(floor(q * 4.0 + 0.5))
+    // The differences below are exact: each takes away a number that is near.
+    t := q
+    if place == 1 { t = (a - 0.25 * b) / (b + 0.25 * a) }
+    if place == 2 { t = (a - 0.5 * b) / (b + 0.5 * a) }
+    if place == 3 { t = ((a - 0.5 * b) - 0.25 * b) / (b + 0.75 * a) }
+    if place == 4 { t = (a - b) / (b + a) }
+    z := t * t
+    p := 1.0 / 17.0 - z * (1.0 / 19.0)
+    p = 1.0 / 13.0 - z * (1.0 / 15.0 - z * p)
+    p = 1.0 / 9.0 - z * (1.0 / 11.0 - z * p)
+    p = 1.0 / 5.0 - z * (1.0 / 7.0 - z * p)
+    t = t - t * z * (1.0 / 3.0 - z * p)
+    if flip {
+        t = -t
+        if place != 4 { place += 8 }
+    }
+    if place == 1 { return 0.24497866312686414 + (t + (1.0698755618734451e-17 + extra)) }
+    if place == 2 { return 0.4636476090008061 + (t + (2.2698777452961687e-17 + extra)) }
+    if place == 3 { return 0.6435011087932844 + (t + (1.5834785051444286e-17 + extra)) }
+    if place == 4 { return 0.7853981633974483 + (t + (3.061616997868383e-17 + extra)) }
+    if place == 8 { return 1.5707963267948966 + (t + (6.123233995736766e-17 + extra)) }
+    if place == 9 { return 1.3258176636680326 + (t + (-8.824429373951136e-17 + extra)) }
+    if place == 10 { return 1.1071487177940904 + (t + (9.40447137356638e-17 + extra)) }
+    if place == 11 { return 0.9272952180016122 + (t + (4.5397554905923374e-17 + extra)) }
+    t + extra
+}
+
+// Pi minus that angle. It is added to the right angle or taken from pi, whichever is nearer: both have more digits than a
+// float holds.
+fn __angle_left(y: float, x: float, extra: float) -> float {
+    if y > x { return 1.5707963267948966 + (__angle(x, y, -extra) + 6.123233995736766e-17) }
+    3.141592653589793 - (__angle(y, x, extra) - 1.2246467991473532e-16)
 }
 
 fn __atan2(y: float, x: float) -> float {
     if x != x or y != y { return __nan() }
-    if x > 0.0 { return __atan(y / x) }
+    if x > 0.0 {
+        if y < 0.0 { return -__angle(-y, x, 0.0) }
+        return __angle(y, x, 0.0)
+    }
     if x < 0.0 {
-        if y >= 0.0 { return __atan(y / x) + 3.141592653589793 }
-        return __atan(y / x) - 3.141592653589793
+        if y >= 0.0 { return __angle_left(y, -x, 0.0) }
+        return -__angle_left(-y, -x, 0.0)
     }
     if y > 0.0 { return 1.5707963267948966 }
     if y < 0.0 { return -1.5707963267948966 }
@@ -3517,12 +3569,29 @@ fn __atan2(y: float, x: float) -> float {
 
 fn __asin(x: float) -> float {
     if x != x or x > 1.0 or x < -1.0 { return __nan() }
-    __atan2(x, sqrt((1.0 - x) * (1.0 + x)))
+    a := abs(x)
+    side := sqrt((1.0 - a) * (1.0 + a))
+    r := __angle(a, side, -a * __side_tail(a, side))
+    if x < 0.0 { return -r }
+    r
 }
 
 fn __acos(x: float) -> float {
     if x != x or x > 1.0 or x < -1.0 { return __nan() }
-    __atan2(sqrt((1.0 - x) * (1.0 + x)), x)
+    a := abs(x)
+    side := sqrt((1.0 - a) * (1.0 + a))
+    extra := a * __side_tail(a, side)
+    if x < 0.0 { return __angle_left(side, a, extra) }
+    __angle(side, a, extra)
+}
+
+// What `side` misses to the square root of 1 - a * a.
+fn __side_tail(a: float, side: float) -> float {
+    if side == 0.0 { return 0.0 }
+    p := a * a
+    d := 1.0 - p
+    q := side * side
+    ((d - q) + ((((1.0 - d) - p) - __two_prod_tail(a, a, p)) - __two_prod_tail(side, side, q))) / (2.0 * side)
 }
 
 fn __ceil(x: float) -> float { -floor(-x) }
