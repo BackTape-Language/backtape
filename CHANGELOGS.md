@@ -98,7 +98,9 @@ The newest section is the notes of the next release.
   lists, add up whole numbers, and keep the largest or smallest value so far and what belongs to it. On an Apple M5,
   `collatz` takes 30 ms instead of 160 and `mandel` 20 instead of 120, with 7 to 11% more processor time in all. Short loops stay
   on one core: the program does the first trips and counts. A loop that stops the program does so on the same trip,
-  with the same message. Not yet: loops that write to lists, add up decimals or call functions that are not inlined.
+  with the same message. Inner loops that `simd` runs for several trips at once do so on every core: with both, a
+  `mandel` of 3000 by 3000 points takes 74 ms. Not yet: loops that write to lists, add up decimals or call functions that
+  are not inlined.
 - **Hyper-O part 6, `cpu`.** On x64, the loops of `simd` work on four numbers at a time if the processor has AVX2. The
   program asks it once and carries both forms, so it still runs on every x64 processor. `cpu` includes `simd`. `mandel`
   takes 34 ms on an AMD EPYC 7763 (`simd` 72, `-O3` 229) and 41 ms on an Intel Core i7-8700B (82 and 198). Loops over

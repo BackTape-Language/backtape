@@ -41,6 +41,35 @@ pub struct Race {
     /// The registers with the results: for each pair, each result of both lanes.
     pub results: Vec<u8>,
     pub scratch: [u8; 2],
+    /// Stops after `1 << MOST_ROUNDS` rounds, even if this trip is not done.
+    pub limited: bool,
+}
+
+/// On all cores a trip without an end must notice that its work is not wanted any more. The loop as it was looks
+/// for that, so this many rounds later it takes over.
+pub const MOST_ROUNDS: u8 = 24;
+
+/// How a loop in a slice of `hypo_threads` starts: it counts its steps, and now and then looks whether its work is
+/// still wanted. What the loop itself does begins at `real`.
+struct Counted {
+    left: V,
+    steps: i64,
+    look: usize,
+    real: usize,
+    stop: usize,
+}
+
+fn counted(f: &Func, header: usize, body: &[bool], preds: &[Vec<usize>]) -> Option<Counted> {
+    // No name in a program has a `$`, and the only calls in a slice are these.
+    if !f.name.ends_with("$slice") {
+        return None;
+    }
+    let [Inst::Bin(BinK::Sub, left, Op::V(a), Op::C(steps)), Inst::Bin(BinK::Lt, over, Op::V(b), Op::C(0))] = f.blocks[header].insts[..] else { return None };
+    let Term::Br(Op::V(asked), look, real) = f.blocks[header].term else { return None };
+    let Term::Br(_, wanted, stop) = f.blocks[look].term else { return None };
+    let calls = f.blocks[look].insts.iter().any(Inst::is_call);
+    let right = left == a && left == b && asked == over && calls && wanted == real && preds[look] == [header] && body[look] && body[real] && !body[stop];
+    right.then_some(Counted { left, steps, look, real, stop })
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -146,8 +175,9 @@ fn one(f: &mut Func, regs: &[u8], wide: bool) -> bool {
         let Some((outer, around)) = loops.iter().find(|l| l.0 != *header && l.1[*header]) else { continue };
         let mut front = preds[*header].iter().filter(|p| !body[**p]);
         let (Some(&front), None) = (front.next(), front.next()) else { continue };
-        let Some((round, leave)) = round(f, *header, body, &live) else { continue };
-        if share(f, (regs, wide), &live, round, &preds, front, *header, leave, body, (*outer, around)) {
+        let count = counted(f, *header, body, &preds);
+        let Some((round, leave)) = round(f, *header, body, &live, count.as_ref()) else { continue };
+        if share(f, (regs, wide), &live, round, &preds, front, *header, leave, body, (*outer, around), count) {
             return true;
         }
     }
@@ -199,14 +229,20 @@ impl Round {
     }
 }
 
-/// What one round of the loop at `header` does, and the block it leaves to.
-fn round(f: &Func, header: usize, body: &[bool], live: &[Vec<u64>]) -> Option<(Round, usize)> {
-    let written = written(f, body);
-    let trap = |b: usize| !body[b] && matches!(f.blocks[b].term, Term::Trap);
+/// What one round of the loop at `header` does, and the block it leaves to. The steps are not counted.
+fn round(f: &Func, header: usize, body: &[bool], live: &[Vec<u64>], count: Option<&Counted>) -> Option<(Round, usize)> {
+    let mut body = body.to_vec();
+    if let Some(c) = count {
+        (body[header], body[c.look]) = (false, false);
+    }
+    // The way back goes to the header.
+    let inside = |b: usize| body[b] || b == header;
+    let written = written(f, &body);
+    let trap = |b: usize| !inside(b) && (matches!(f.blocks[b].term, Term::Trap) || count.is_some_and(|c| c.stop == b));
     let mut leave = None;
     for b in (0..body.len()).filter(|b| body[*b]) {
         for t in f.blocks[b].term.targets() {
-            if !body[t] && !trap(t) && *leave.get_or_insert(t) != t {
+            if !inside(t) && !trap(t) && *leave.get_or_insert(t) != t {
                 return None;
             }
         }
@@ -226,7 +262,7 @@ fn round(f: &Func, header: usize, body: &[bool], live: &[Vec<u64>]) -> Option<(R
     // `a < b` that hold in every lane that still runs.
     let mut below: Vec<(usize, usize)> = Vec::new();
     let mut decimals = 0;
-    let (mut b, mut seen) = (header, 0);
+    let (mut b, mut seen) = (count.map_or(header, |c| c.real), 0);
     loop {
         seen += 1;
         for inst in &f.blocks[b].insts {
@@ -289,8 +325,8 @@ fn round(f: &Func, header: usize, body: &[bool], live: &[Vec<u64>]) -> Option<(R
         let (stay, next, stops) = match f.blocks[b].term {
             Term::Jmp(t) => (None, t, false),
             Term::Br(c, yes, no) => {
-                let (next, other, not) = if body[yes] { (yes, no, false) } else { (no, yes, true) };
-                if body[other] || !body[next] {
+                let (next, other, not) = if inside(yes) { (yes, no, false) } else { (no, yes, true) };
+                if inside(other) || !inside(next) {
                     return None;
                 }
                 let stay = match value(&mut r, &cur, c) {
@@ -461,7 +497,7 @@ impl Guess<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn share(f: &mut Func, (regs, wide): (&[u8], bool), live: &[Vec<u64>], mut round: Round, preds: &[Vec<usize>], front: usize, header: usize, leave: usize, body: &[bool], outer: (usize, &[bool])) -> bool {
+fn share(f: &mut Func, (regs, wide): (&[u8], bool), live: &[Vec<u64>], mut round: Round, preds: &[Vec<usize>], front: usize, header: usize, leave: usize, body: &[bool], outer: (usize, &[bool]), counted: Option<Counted>) -> bool {
     let changes = written(f, outer.1);
     // The blocks every trip goes through, from the front of the inner loop back.
     let mut way = vec![front];
@@ -529,7 +565,7 @@ fn share(f: &mut Func, (regs, wide): (&[u8], bool), live: &[Vec<u64>], mut round
     // Trip 0 is this one.
     let guesses: Vec<Vec<V>> = (0..lanes).map(|_| new(varies.len())).collect();
     let found: Vec<Vec<V>> = (0..lanes).map(|_| new(results.len())).collect();
-    let [waiting, pause, longer, count, rounds, a, b] = new(7)[..] else { unreachable!() };
+    let [waiting, pause, longer, count, rounds, a, b, steps] = new(8)[..] else { unreachable!() };
     let mut go = Vec::new();
     for (k, guess) in guesses.iter().enumerate().skip(1) {
         let mut g = Guess { way: way.clone(), grows: grows.clone(), changes: &changes, made: Vec::new(), known: HashMap::new(), next };
@@ -542,6 +578,7 @@ fn share(f: &mut Func, (regs, wide): (&[u8], bool), live: &[Vec<u64>], mut round
     }
 
     let mut race = race;
+    race.limited = counted.is_some();
     for (k, guess) in guesses.iter().enumerate() {
         for s in &starts {
             let Slot::Var(v) = round.slots[*s] else { unreachable!() };
@@ -562,6 +599,10 @@ fn share(f: &mut Func, (regs, wide): (&[u8], bool), live: &[Vec<u64>], mut round
     }
 
     let bin = Inst::Bin;
+    if let Some(c) = counted {
+        go.push(bin(BinK::Mul, steps, Op::V(rounds), Op::C(c.steps)));
+        go.push(bin(BinK::Sub, c.left, Op::V(c.left), Op::V(steps)));
+    }
     let base = f.blocks.len();
     let [check, hit, miss, off, start, good, resume, poor, paid, rest, enter, own] = std::array::from_fn(|n| base + 1 + n);
     let mut blocks = vec![Block { insts: vec![], term: Term::Br(Op::V(waiting), check, off) }];
@@ -885,6 +926,7 @@ fn plan(r: &Round, regs: &[u8], pairs: usize, wait: usize) -> Option<(Race, Vec<
         bad: of(Slot::Bad).unwrap_or_default(),
         results,
         scratch: [scratch[0], scratch[1]],
+        limited: false,
     };
     Some((race, starts))
 }
@@ -909,6 +951,24 @@ mod tests {
                     f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Race(..))).count()
                 });
                 assert_eq!(format!("{} shared", shared.sum::<usize>()), want, "{count} registers: {part}");
+            }
+        }
+    }
+
+    /// On all cores the loops count their steps. The inner ones still run for several trips at once.
+    #[test]
+    fn loops_on_all_cores_are_shared_too() {
+        crate::opt::set_level(3);
+        let programs: Vec<&str> = include_str!("../tests/cores.txt").split("//// ").filter(|p| p.starts_with("lanes_")).collect();
+        assert_eq!(programs.len(), 4);
+        for parts in [0, crate::hypo::Parts::DEEP] {
+            crate::opt::set_hypo(crate::hypo::Parts(parts | crate::hypo::Parts::SIMD | crate::hypo::Parts::THREADS));
+            for part in &programs {
+                let m = compile(part.split_once('\n').unwrap().1, std::path::Path::new("t.bt"), Target::LinuxX64).unwrap();
+                let mut slices: Vec<Func> = m.funcs.iter().filter(|f| f.name.ends_with("$slice")).cloned().collect();
+                assert_eq!(slices.len(), 1, "{part}");
+                run(&mut slices[0], &(0..24).collect::<Vec<u8>>(), false);
+                assert!(slices[0].blocks.iter().flat_map(|b| &b.insts).any(|i| matches!(i, Inst::Race(..))), "{parts}: {part}");
             }
         }
     }
