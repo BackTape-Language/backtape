@@ -332,3 +332,17 @@ for by in [1, 2, 3, 7, 8, 9, 16, 17, 40] {
     move(at + 4, at + by * 8, 40)
     print! each i in 0..100 -> peek64(at + i * 8)
 }
+//// equal_decimals: 3 fast
+fn count(xs: [float], ys: [float]) -> int {
+    t := 0
+    for i in 0..len(xs) { if xs[i] <= ys[i] { t += 1 } }
+    t
+}
+fn choose(xs: [float], ys: [float], zs: [float]) {
+    for i in 0..len(xs) { zs[i] = if xs[i] <= ys[i] { 1.0 } else { 2.0 } }
+}
+xs := each i in 0..100 -> float(i % 7)
+ys := each i in 0..100 -> float(i % 5)
+zs := each i in 0..100 -> 0.0
+choose(xs, ys, zs)
+print! count(xs, ys), zs

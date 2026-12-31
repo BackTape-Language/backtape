@@ -72,7 +72,7 @@ The newest section is the notes of the next release.
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
   that overflows still stops the program at the same trip. WebAssembly and `.btb` files keep their normal loops.
-  `bt decompile` cannot translate these loops back from a program built with `--strip`, and says where.
+  `bt decompile` also translates these loops back from a program built with `--strip`.
   Loops that add up whole numbers, count, join bits or look for the largest or smallest value work in the same way, and
   so do an `if` that chooses between two values and a list filled from the counter, such as `ys.push(i * 3 + k)`. For
   lists of 1000, compared with part 1 alone, sums and fills take about half the time on an Apple M5 and the others about a fifth;
