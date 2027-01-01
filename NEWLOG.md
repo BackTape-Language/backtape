@@ -31,8 +31,8 @@ The README says how to install a beta. Installing the stable release again takes
 ### Messages that say what to write instead
 
 - **What it is:** when you write something from another language, such as `let x = 5`, `elif`, `n++`, `&&` or
-  `a ? b : c`, the error says how BackTape writes it. A mistyped name gets "did you mean". If nothing calls your
-  `fn main!()`, `bt` says so.
+  `a ? b : c`, the error says how BackTape writes it. A mistyped name gets "did you mean". If a file
+  only defines functions and nothing calls its `fn main!()`, `bt` says so.
 - **How to use it:** nothing to do.
 - **Risks found in testing:** none that changes a program.
 - **If you use it:** a script that compares the exact text of error messages may need a change.

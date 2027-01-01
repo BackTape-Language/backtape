@@ -1587,7 +1587,7 @@ impl Checker<'_> {
                     let name = [&**a, &**b].into_iter().find_map(|e| if let ExprKind::Var(n) = &e.kind { (e.ty == *t).then_some(n.as_str()) } else { None });
                     let e = Error::new(line, col, format!("this is {}, which may be missing: use '??' or 'match' first", self.name_of(t)));
                     return Err(match name {
-                        Some(n) => e.help(format!("'{n} ?? other' is other when {n} is missing; in 'match {n} {{ none => ...  v => ... }}' v is never missing")),
+                        Some(n) => e.help(format!("'{n} ?? other' is other when {n} is missing; in 'match {n} {{ none => ...  v => ... }}' v is the value inside")),
                         None => e,
                     });
                 }
@@ -2246,7 +2246,7 @@ impl Checker<'_> {
                 if known.contains(&name) {
                     let e = Error::new(line, col, format!("'{name}' does not work with ({})", given.join(", "))).len(name.chars().count());
                     return Err(match (name, types.first()) {
-                        ("range", Some(Int)) if types.len() == 1 => e.help("write 0..n, as in for i in 0..n"),
+                        ("range", Some(Int)) if types.len() == 1 => e.help("write 'for i in 0..n' to count, or range(0, n) for a list"),
                         ("push", Some(Ty::List(t))) => e.help(format!("the list holds {}, so push {}", self.name_of(t), self.name_of(t))),
                         _ => e,
                     });

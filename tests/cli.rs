@@ -155,12 +155,16 @@ fn match_needs_no_brackets_after_print() {
 #[test]
 fn a_main_that_nothing_calls_is_noted() {
     let dir = scratch("uncalled-main");
+    std::fs::write(dir.join("k.bt"), "size := $ 4\n").unwrap();
     let note = "nothing calls 'main!'; a program starts at its first line, so end the file with 'main!()'";
     for (text, printed, noted) in [
         ("fn main!() { print! 1 }\n", "", true),
         ("fn main!() { print! 1 }\nmain!()\n", "1\n", false),
         ("fn main!() { print! 1 }\nprint! 2\n", "2\n", false),
         ("fn other!() { print! 1 }\n", "", false),
+        // The constant of the module is not a statement of this file.
+        ("import \"k.bt\"\nfn main!() { print! k.size }\n", "", true),
+        ("import \"k.bt\"\nx := $ 2\nfn main!() { print! k.size }\n", "", false),
     ] {
         std::fs::write(dir.join("m.bt"), text).unwrap();
         let o = run(&dir, env!("CARGO_BIN_EXE_bt"), &["run", "m.bt"]);
