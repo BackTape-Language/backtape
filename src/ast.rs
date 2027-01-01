@@ -188,6 +188,8 @@ pub struct Func {
     pub module: String,
     /// `fn f<T, U>`: the checker makes one copy for each set of types it is used with.
     pub generics: Vec<String>,
+    /// The source of a runtime function that nothing has asked for yet: `body` is empty until then.
+    pub unread: Option<&'static str>,
 }
 
 impl Func {

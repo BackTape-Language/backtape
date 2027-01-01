@@ -4,7 +4,7 @@ use crate::ast::*;
 use crate::check::{Checked, check, const_reads};
 use crate::ir::Module;
 use crate::lower::Lowerer;
-use crate::parse::parse;
+use crate::parse::{library, parse};
 use crate::vm::{Stop, Vm};
 use crate::{Error, opt};
 use std::collections::{HashMap, HashSet};
@@ -134,7 +134,7 @@ pub fn runtime_externs() -> HashMap<String, (usize, bool)> {
 /// Parses and checks the runtime plus `source`.
 pub fn front(source: &str, target: Target) -> Result<(Program, Checked), Error> {
     let mut prog = Program::default();
-    parse(PRELUDE, &mut prog, true, &target.tags()).map_err(|e| e.within("prelude"))?;
+    library(PRELUDE, &mut prog, &target.tags()).map_err(|e| e.within("prelude"))?;
     parse(source, &mut prog, false, &target.tags())?;
     let checked = check(&mut prog)?;
     Ok((prog, checked))
@@ -576,4 +576,42 @@ pub fn shaders(source: &str, kind: ShaderKind) -> Result<Vec<(u32, Result<String
         Ok(())
     })?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::Reader;
+
+    /// A mistake in a runtime function that no test program uses would otherwise stay unseen.
+    #[test]
+    fn the_prelude_read_piece_by_piece_is_the_prelude() {
+        for target in NATIVE.into_iter().chain([Target::Vm, Target::Wasm]) {
+            for loops in ["loops-on-one-core", "loops-on-cores"] {
+                let mut tags = target.system_tags().to_vec();
+                tags.push(loops);
+                let (mut whole, mut pieces) = (Program::default(), Program::default());
+                parse(PRELUDE, &mut whole, true, &tags).unwrap();
+                library(PRELUDE, &mut pieces, &tags).unwrap();
+                assert!(whole.funcs.len() > 200 && whole.records.is_empty() && whole.main.is_empty() && whole.module_consts.is_empty());
+                assert_eq!(format!("{:?}", whole.externs), format!("{:?}", pieces.externs));
+                assert_eq!(whole.funcs.len(), pieces.funcs.len());
+
+                let checked = check(&mut pieces).unwrap();
+                let mut reader = Reader::new(&pieces.externs, &checked);
+                let all = check(&mut whole).unwrap();
+                for (f, unread) in whole.funcs.iter().zip(&pieces.funcs) {
+                    let read = reader.read(unread, unread.unread.unwrap()).unwrap();
+                    assert!(f.generics.is_empty() && (f.line, &f.name) == (read.line, &read.name));
+                    assert_eq!(format!("{:?}", all.sigs[&f.name].params), format!("{:?}", checked.sigs[&f.name].params));
+                    assert_eq!(places(format!("{f:?}")), places(format!("{read:?}")), "{} for {}", f.name, target.name());
+                }
+            }
+        }
+    }
+
+    /// Without the columns, which are others for a function inside an `os` block.
+    fn places(tree: String) -> String {
+        tree.split("col: ").map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit())).collect()
+    }
 }

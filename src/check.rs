@@ -26,6 +26,7 @@ impl RecInfo {
     }
 }
 
+#[derive(Clone)]
 pub struct Sig {
     pub params: Vec<Ty>,
     pub ret: Ty,
@@ -569,31 +570,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
         }
     }
 
-    let mut ck = Checker {
-        types,
-        sigs,
-        templates: &templates,
-        pending: Vec::new(),
-        bindings: HashMap::new(),
-        externs: &prog.externs,
-        scopes: Vec::new(),
-        globals: Vec::new(),
-        ret: Ty::Unit,
-        effects: true,
-        prelude: false,
-        loops: 0,
-        lambdas: Vec::new(),
-        module: String::new(),
-        runtime: false,
-        each_floor: 0,
-        comptime: false,
-        comptime_floor: 0,
-        errors: Vec::new(),
-        poisoned: HashSet::new(),
-        top_names: HashSet::new(),
-        dead_files: HashSet::new(),
-        in_opener: false,
-    };
+    let mut ck = Checker::new(types, sigs, &templates, &prog.externs);
 
     // Top-level `$` constants are visible inside every function.
     let mut consts = Vec::new();
@@ -618,7 +595,7 @@ pub fn check(prog: &mut Program) -> R<Checked> {
     ck.scopes.clear();
 
     ck.top_names = prog.main.iter().filter_map(|s| if let Stmt::Let { name, .. } = s { Some(name.clone()) } else { None }).collect();
-    for f in &mut prog.funcs {
+    for f in prog.funcs.iter_mut().filter(|f| f.unread.is_none()) {
         if let Err(e) = ck.func(f) {
             ck.note(e);
         }
@@ -712,6 +689,57 @@ fn has_break(body: &[Stmt]) -> bool {
         },
         _ => false,
     })
+}
+
+/// Reads and checks the functions of the prelude that were left unread, when they are asked for.
+pub struct Reader<'a>(Checker<'a>);
+
+impl<'a> Reader<'a> {
+    pub fn new(externs: &'a [Extern], checked: &Checked) -> Reader<'a> {
+        // The prelude has no types and no generic functions of its own.
+        static NONE: std::sync::LazyLock<HashMap<String, Func>> = std::sync::LazyLock::new(HashMap::new);
+        Reader(Checker::new(Types::default(), checked.sigs.clone(), &NONE, externs))
+    }
+
+    /// `f` with its body.
+    pub fn read(&mut self, f: &Func, source: &str) -> R<Func> {
+        let mut f = crate::parse::function(source, f.line, 1).map_err(|e| e.within("prelude"))?;
+        self.0.func(&mut f)?;
+        match self.0.errors.pop() {
+            Some(e) => Err(e.within("runtime")),
+            None => Ok(f),
+        }
+    }
+}
+
+impl<'a> Checker<'a> {
+    fn new(types: Types, sigs: HashMap<String, Sig>, templates: &'a HashMap<String, Func>, externs: &'a [Extern]) -> Checker<'a> {
+        Checker {
+            types,
+            sigs,
+            templates,
+            pending: Vec::new(),
+            bindings: HashMap::new(),
+            externs,
+            scopes: Vec::new(),
+            globals: Vec::new(),
+            ret: Ty::Unit,
+            effects: true,
+            prelude: false,
+            loops: 0,
+            lambdas: Vec::new(),
+            module: String::new(),
+            runtime: false,
+            each_floor: 0,
+            comptime: false,
+            comptime_floor: 0,
+            errors: Vec::new(),
+            poisoned: HashSet::new(),
+            top_names: HashSet::new(),
+            dead_files: HashSet::new(),
+            in_opener: false,
+        }
+    }
 }
 
 impl Checker<'_> {
@@ -2529,7 +2557,8 @@ fn unshareable(prog: &Program) -> HashSet<String> {
             if bad.contains(&f.name) {
                 continue;
             }
-            if f.name.ends_with('!') || body_unshareable(&f.body, &user, &bad) {
+            // What nobody has read may do anything.
+            if f.unread.is_some() || f.name.ends_with('!') || body_unshareable(&f.body, &user, &bad) {
                 bad.insert(f.name.clone());
             }
         }

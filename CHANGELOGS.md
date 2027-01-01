@@ -34,7 +34,8 @@ The newest section is the notes of the next release.
   or that call closures or functions of other libraries work as before.
 - **Less memory for maps:** `counts[w] = ...` in a rewind block copied the key each time. Now only a new key is copied.
 - **Faster builds:** `-O3` and `--hypo` builds take about half the time or less. Large functions also get checks removed
-  that were kept before, because the compiler now counts only the registers a function still uses.
+  that were kept before, because the compiler now counts only the registers a function still uses. Small programs build
+  in about 60% of the time, because the compiler only reads the parts of its library that a program uses.
 - **Changed: decimals print every digit they need.** `print! 1.0 / 3.0` gives `0.3333333333333333` and no longer
   `0.333333`, and `0.1 + 0.2` gives `0.30000000000000004`, as in Python. Before, digits were lost without a word:
   `1.0000001` printed as `1.0`. The digits are the fewest that read back as the same number. For six
