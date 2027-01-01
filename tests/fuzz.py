@@ -746,7 +746,11 @@ def fuzz_lists(first, count, make=list_loops, target=None):
                     ways = [ways[0], ways[-1]]
             for flags, avx in ways:
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
-                built = timed("building", [BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 900)
+                try:
+                    built = timed("building", [BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 900)
+                except subprocess.TimeoutExpired:
+                    print(f"seed {seed} of {make.__name__}: {' '.join(flags)} is still building after 900 s", flush=True)
+                    raise
                 try:
                     said.append(timed("running", [exe], d, 3 if make is pair_loops and not said else 60, avx) if built[0] == 0 else ("build", built[2]))
                 except subprocess.TimeoutExpired:
