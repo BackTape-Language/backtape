@@ -35,6 +35,19 @@ The newest section is the notes of the next release.
 - **Less memory for maps:** `counts[w] = ...` in a rewind block copied the key each time. Now only a new key is copied.
 - **Faster builds:** `-O3` and `--hypo` builds take about half the time or less. Large functions also get checks removed
   that were kept before, because the compiler now counts only the registers a function still uses.
+- **Changed: decimals print every digit they need.** `print! 1.0 / 3.0` gives `0.3333333333333333` and no longer
+  `0.333333`, and `0.1 + 0.2` gives `0.30000000000000004`, as in Python. Before, digits were lost without a word:
+  `1.0000001` printed as `1.0`. The digits are the fewest that read back as the same number. For six
+  decimals write `"{x:.6}"`.
+- **Fixed:** `atan(1.0) * 4.0` and `exp(1.0)` were one step off in the last digit, which shows now that all digits are
+  printed. They give `3.141592653589793` and `2.718281828459045`. All angle functions, `exp`, `log`, `sin` and `cos` are
+  closer to the exact answer (at most 2 units in the last place from Python's; `tan` stays at 3), and `asin` and `acos`
+  take about 20% fewer cycles (Apple M5).
+- **Fixed:** `float("...")` was off in the last digits for many numbers with 16 or more digits or a large exponent. Now
+  it always gives the nearest one.
+- **Fixed:** `-O3` could be slower than `-O2` in loops that read many lists. It kept a copy of each list's place for each
+  time the loop reads it, and so had too few registers left for the numbers. A simulation of planets takes 23% fewer
+  cycles than before (Apple M5), and is now a little faster than with `-O2`.
 - **Hyper-O: `bt feature add hypo` and `bt build --hypo PARTS`.** Slower builds for faster programs, as an optional
   feature. `PARTS` are numbers or names, such as `1`, `simd` or `1+2`, or `all`; `hypero` is accepted for `hypo`.
   This version has part 1, `deep`, part 2, `simd`, part 3, `threads`, part 4, `memo`, part 5, `ahead`, and part 6,
@@ -72,7 +85,7 @@ The newest section is the notes of the next release.
   `for i in 0..len(xs) { ys[i] = xs[i] * k + ys[i] }`, work on two numbers at a time on arm64 and x64. Copying between
   lists with an addition takes a third of the cycles of `-O3`, and scaling decimals a ninth (Apple M5). A whole number
   that overflows still stops the program at the same trip. WebAssembly and `.btb` files keep their normal loops.
-  `bt decompile` cannot translate these loops back from a program built with `--strip`, and says where.
+  `bt decompile` also translates these loops back from a program built with `--strip`.
   Loops that add up whole numbers, count, join bits or look for the largest or smallest value work in the same way, and
   so do an `if` that chooses between two values and a list filled from the counter, such as `ys.push(i * 3 + k)`. For
   lists of 1000, compared with part 1 alone, sums and fills take about half the time on an Apple M5 and the others about a fifth;
@@ -89,7 +102,9 @@ The newest section is the notes of the next release.
   lists, add up whole numbers, and keep the largest or smallest value so far and what belongs to it. On an Apple M5,
   `collatz` takes 30 ms instead of 160 and `mandel` 20 instead of 120, with 7 to 11% more processor time in all. Short loops stay
   on one core: the program does the first trips and counts. A loop that stops the program does so on the same trip,
-  with the same message. Not yet: loops that write to lists, add up decimals or call functions that are not inlined.
+  with the same message. Inner loops that `simd` runs for several trips at once do so on every core: with both, a
+  `mandel` of 3000 by 3000 points takes 74 ms. Not yet: loops that write to lists, add up decimals or call functions that
+  are not inlined.
 - **Hyper-O part 6, `cpu`.** On x64, the loops of `simd` work on four numbers at a time if the processor has AVX2. The
   program asks it once and carries both forms, so it still runs on every x64 processor. `cpu` includes `simd`. `mandel`
   takes 34 ms on an AMD EPYC 7763 (`simd` 72, `-O3` 229) and 41 ms on an Intel Core i7-8700B (82 and 198). Loops over
@@ -133,8 +148,8 @@ The newest section is the notes of the next release.
   running it can read. `bt setup tryout beta|nightly` downloads that channel's newest `bt`, checks it against the
   release's `SHA256SUMS` and keeps it under `~/.bt/tryouts/`; `bt tryout --beta FILE` (or `--nightly`) runs the
   program with it, so new syntax can be tried without trusting it with your files. `bt setup tryout list` and
-  `remove beta|nightly` show and remove them. Updating is by running `bt setup tryout` again; a daily check that
-  asks first is not built yet.
+  `remove beta|nightly` show and remove them. At most once a day, `bt tryout --beta` or `--nightly` looks for a
+  newer release of that channel and asks before it updates. It does not look or ask when a script runs it.
 
 ### Changed
 

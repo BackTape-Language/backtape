@@ -856,6 +856,10 @@ impl Asm {
             self.step(step);
         }
         self.put(0x91000421); // add x1, x1, #1
+        let limit = r.limited.then(|| {
+            self.put(0);
+            self.text.len() - 4
+        });
         let running = |asm: &mut Self, pair: usize, to: u8| match r.bad.get(pair) {
             Some(bad) => {
                 asm.rrr(0x4E601C00, to, r.live[pair], *bad); // bic
@@ -883,6 +887,10 @@ impl Asm {
         let back = (top as i64 - self.text.len() as i64) / 4;
         self.put(0x54000000 | (back as u32 & 0x7FFFF) << 5 | 12); // b.gt
         self.patch(out, 0xB4000002 | ((self.text.len() - out) as u32 / 4) << 5); // cbz x2
+        if let Some(at) = limit {
+            let bit = crate::hypo_pairs::MOST_ROUNDS as u32;
+            self.patch(at, 0x37000001 | bit << 19 | ((self.text.len() - at) as u32 / 4) << 5); // tbnz x1
+        }
         self.imm(0, 0);
         let mut done = Vec::new();
         for (pair, live) in r.live.iter().enumerate() {

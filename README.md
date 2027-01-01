@@ -206,7 +206,8 @@ side := [Song { title: "Hiss", plays: 3 }]
 side[0].plays += 1
 
 // numbers: whole numbers stop at the edge, floats have the usual functions
-print! 2 ** 10, 2.0 ** 0.5, sqrt(2.0), sin(1.0), log(8.0)   // 1024 1.414214 1.414214 0.841471 2.079442
+print! 2 ** 10, 2.0 ** 0.5, sin(1.0)     // 1024 1.4142135623730951 0.8414709848078965
+print! 0.1 + 0.2, "{0.1 + 0.2:.6}"       // 0.30000000000000004 0.300000: every digit it needs, or six
 big := 9223372036854775807
 // big + 1                               // stops: "app.bt:9: integer overflow"
 print! wadd(big, 1)                      // wraps on purpose: -9223372036854775808
@@ -264,7 +265,7 @@ gives a new list or text)
 - On `int`s it gives an `int`: a negative exponent is an error (`negative exponent`), since the answer is
   no whole number; use floats, `2.0 ** -1.0`. On `float`s it gives a `float`. They do not mix: `float(n)`.
 - The functions are written in BackTape, not taken from the system, so every target (WebAssembly too)
-  gives the same bits. They stay within 3 units in the last place of Python's `math` module
+  gives the same bits. They stay within 2 units (`tan`: 3) in the last place of Python's `math` module
   (`tests/math_accuracy.py`) over a few thousand random arguments each. `sin`, `cos` and `tan` are
   that good for `|x|` below 1e15; beyond it they give `nan`. Whole powers of floats come out exact
   (`10.0 ** 15.0`, `log2(8.0)`, `log10(1000.0)`). `round` takes halves away from zero. `exp(710.0)` is `inf`,
@@ -623,7 +624,8 @@ bt new NAME                make the folder NAME with main.bt (it has a test_ fun
 bt completions SHELL       print the tab-completion script for zsh, bash or fish
 bt clean                   remove the inline-translation cache and temporary folders over an hour old
 bt tryout FILE             run a program that can read and print and change nothing; --beta or --nightly runs it
-                           with that channel's bt (bt setup tryout beta|nightly installs it; list, remove)
+                           with that channel's bt (bt setup tryout beta|nightly installs it; list, remove);
+                           once a day it looks for a newer one and asks before updating
 ```
 
 ## Decompiling, honestly
@@ -790,8 +792,10 @@ Build the same `export fn` functions into a `.dylib`, `.so` or `.dll`, with no C
 
 ```sh
 bt build speed.bt --lib            # libspeed.dylib (.so, or speed.dll) and speed.h
-cc main.c -L. -lspeed              # or load it with ctypes, cgo, Rust, C#, ...
+cc main.c -L. -lspeed -Wl,-rpath,. # or load it with ctypes, cgo, Rust, C#, ...
 ```
+
+`-Wl,-rpath,.` lets the program find the library in the folder you start it from. Windows does not need it.
 
 ```c
 int64_t total_len = 3;

@@ -907,50 +907,246 @@ fn __str_bool(v: int) -> int {
 
 fn __str_quote(s: int) -> int { __str_concat(__str_concat("\"", s), "\"") }
 
-// Up to six decimals; very large and very small numbers use an exponent.
-fn __str_float(x: float) -> int {
-    if x != x { return addr("nan") }
-    sign := addr("")
-    if bits(x) < 0 {
-        sign = addr("-")
-        x = frombits(bits(x) & 9223372036854775807)
+// Whole numbers of any size, for decimals: `n` words of 32 bits, each in 8 bytes, the lowest first.
+fn __big_new(v: int, n: int) -> int {
+    a := __alloc(n * 8)
+    i := 0
+    while i < n {
+        poke64(a + i * 8, v & 4294967295)
+        v = ushr(v, 32)
+        i += 1
     }
-    if x > 1.7976931348623157e308 { return __str_concat(sign, addr("inf")) }
-    exp := 0
-    if x != 0.0 and (x >= 1.0e15 or x < 1.0e-4) {
-        while x >= 10.0 {
-            x /= 10.0
-            exp += 1
-        }
-        while x < 1.0 {
-            x *= 10.0
-            exp -= 1
-        }
+    a
+}
+
+// a * by + add
+fn __big_mul(a: int, n: int, by: int, add: int) {
+    end := a + n * 8
+    while a < end {
+        add += peek64(a) * by
+        poke64(a, add & 4294967295)
+        add = ushr(add, 32)
+        a += 8
     }
-    whole := int(x)
-    frac := int((x - float(whole)) * 1000000.0 + 0.5)
-    if frac >= 1000000 {
-        whole += 1
-        frac -= 1000000
+}
+
+fn __big_tens(a: int, n: int, times: int) {
+    while times >= 9 {
+        __big_mul(a, n, 1000000000, 0)
+        times -= 9
     }
-    if exp != 0 and whole >= 10 {
-        whole = 1
-        exp += 1
+    while times > 0 {
+        __big_mul(a, n, 10, 0)
+        times -= 1
     }
-    scratch := __global(0) + 70656 + 128
-    n := 6
-    poke8(scratch, 46)
+}
+
+fn __big_twos(a: int, n: int, times: int) {
+    while times >= 30 {
+        __big_mul(a, n, 1073741824, 0)
+        times -= 30
+    }
+    if times > 0 { __big_mul(a, n, 1 << times, 0) }
+}
+
+// Below 0, 0 or above 0, as a is less than b, the same or more.
+fn __big_compare(a: int, b: int, n: int) -> int {
     while n > 0 {
-        poke8(scratch + n, 48 + frac % 10)
-        frac /= 10
         n -= 1
+        d := peek64(a + n * 8) - peek64(b + n * 8)
+        if d != 0 { return d }
     }
-    len := 7
-    while len > 2 and peek8(scratch + len - 1) == 48 { len -= 1 }
-    tail := __str_from(scratch, len)
-    out := __str_concat(__str_concat(sign, __str_int(whole)), tail)
-    if exp != 0 { out = __str_concat(__str_concat(out, "e"), __str_int(exp)) }
-    out
+    0
+}
+
+fn __big_add(out: int, a: int, b: int, n: int) {
+    i := 0
+    v := 0
+    while i < n {
+        v += peek64(a + i * 8) + peek64(b + i * 8)
+        poke64(out + i * 8, v & 4294967295)
+        v = ushr(v, 32)
+        i += 1
+    }
+}
+
+fn __big_sub(a: int, b: int, n: int) {
+    i := 0
+    v := 0
+    while i < n {
+        v += peek64(a + i * 8) - peek64(b + i * 8)
+        poke64(a + i * 8, v & 4294967295)
+        v = v >> 32
+        i += 1
+    }
+}
+
+// Writes the fewest digits that read back as m * 2^e, and a 0 behind them. Gives the power of ten of the first one.
+// `low` is 1 if the next float below is only half as far away as the one above, or else 2. This is the method of
+// Steele and White: digits are written until what is left is less than half the way to the next float.
+fn __shortest(m: int, e: int, low: int, to: int) -> int {
+    size := e
+    if e < 0 { size = -e }
+    n := size / 32 + 4
+    __enter()
+    // All in quarters of the last bit: the number is rest / unit.
+    rest := __big_new(m * 4, n)
+    unit := __big_new(4, n)
+    below := __big_new(low, n)
+    above := __big_new(2, n)
+    sum := __big_new(0, n)
+    if e > 0 {
+        __big_twos(rest, n, e)
+        __big_twos(below, n, e)
+        __big_twos(above, n, e)
+    } else {
+        __big_twos(unit, n, -e)
+    }
+    even := m % 2 == 0
+    // About how many digits stand in front of the point; at most a few off, which the loops below put right.
+    top := e
+    while m > 1 {
+        m = m >> 1
+        top += 1
+    }
+    power := (top * 1233) >> 12
+    if power > 0 {
+        __big_tens(unit, n, power)
+    } else {
+        __big_tens(rest, n, -power)
+        __big_tens(below, n, -power)
+        __big_tens(above, n, -power)
+    }
+    while true {
+        __big_add(sum, rest, above, n)
+        c := __big_compare(sum, unit, n)
+        if c < 0 or c == 0 and not even { break }
+        __big_mul(unit, n, 10, 0)
+        power += 1
+    }
+    first := true
+    while true {
+        __big_mul(rest, n, 10, 0)
+        __big_mul(below, n, 10, 0)
+        __big_mul(above, n, 10, 0)
+        power -= 1
+        digit := 0
+        while __big_compare(rest, unit, n) >= 0 {
+            __big_sub(rest, unit, n)
+            digit += 1
+        }
+        c := __big_compare(rest, below, n)
+        down := c < 0 or c == 0 and even
+        __big_add(sum, rest, above, n)
+        c = __big_compare(sum, unit, n)
+        up := c > 0 or c == 0 and even
+        if down and up {
+            __big_add(sum, rest, rest, n)
+            c = __big_compare(sum, unit, n)
+            up = c > 0 or c == 0 and digit % 2 == 1
+        }
+        if up { digit += 1 }
+        if first and digit == 0 { continue }
+        if first { size = power }
+        first = false
+        poke8(to, 48 + digit)
+        to += 1
+        if down or up { break }
+    }
+    poke8(to, 0)
+    __leave()
+    size
+}
+
+// The fewest digits that read back as the same number. From 1.0e15 on and below 1.0e-4 with an exponent.
+fn __str_float(x: float) -> int {
+    b := bits(x)
+    e := ushr(b, 52) & 2047
+    m := b & 4503599627370495
+    if e == 2047 {
+        if m != 0 { return addr("nan") }
+        if b < 0 { return addr("-inf") }
+        return addr("inf")
+    }
+    low := 2
+    if m == 0 and e > 1 { low = 1 }
+    if e != 0 { m += 4503599627370496 } else { e = 1 }
+    e -= 1075
+    x = frombits(b & 9223372036854775807)
+    // The digits in front of the point end at `point`.
+    point := __global(0) + 70656 + 168
+    start := point
+    at := point + 1
+    if x < 1.0e15 and x >= 0.015625 or m == 0 {
+        // The part behind the point fits in one word, in quarters of the last bit: it is rest / 2^k.
+        k := 2 - e
+        rest := 0
+        if m == 0 { start = __digits(0, point) } else {
+            start = __digits(ushr(m, -e), point)
+            rest = (m & ((1 << -e) - 1)) * 4
+        }
+        if rest == 0 {
+            poke8(at, 48)
+            at += 1
+        }
+        above := 2
+        while rest != 0 {
+            // Ten times as much is five times as much of units that are twice as large.
+            rest *= 5
+            low *= 5
+            above *= 5
+            k -= 1
+            digit := rest >> k
+            rest = rest & ((1 << k) - 1)
+            down := rest < low or rest == low and m % 2 == 0
+            up := rest + above > 1 << k or rest + above == 1 << k and m % 2 == 0
+            if down or up {
+                if up and (not down or rest * 2 > 1 << k or rest * 2 == 1 << k and digit % 2 == 1) { digit += 1 }
+                rest = 0
+            }
+            poke8(at, 48 + digit)
+            at += 1
+        }
+    } else {
+        digits := point + 40
+        power := __shortest(m, e, low, digits)
+        start = point - 1
+        if x < 1.0e-4 or x >= 1.0e15 {
+            poke8(start, peek8(digits))
+            digits += 1
+            if peek8(digits) == 0 {
+                poke8(at, 48)
+                at += 1
+            }
+        } else {
+            poke8(start, 48)
+            while power < -1 {
+                poke8(at, 48)
+                at += 1
+                power += 1
+            }
+            power = 0
+        }
+        while peek8(digits) != 0 {
+            poke8(at, peek8(digits))
+            at += 1
+            digits += 1
+        }
+        if power != 0 {
+            poke8(at, 101)
+            // Written behind where it goes, because its length is not known.
+            end := point + 70
+            from := __digits(power, end)
+            __copy1(at + 1, from, end - from)
+            at += end - from + 1
+        }
+    }
+    poke8(point, 46)
+    if b < 0 {
+        start -= 1
+        poke8(start, 45)
+    }
+    __str_from(start, at - start)
 }
 
 fn __is_space(c: int) -> bool { c == 32 or c >= 9 and c <= 13 }
@@ -1199,14 +1395,17 @@ fn __parse_float(s: int, place: int) -> float {
     exp := 0
     digits := 0
     dot := false
+    first := i
+    dropped := false
     while i < n {
         c := peek8(at + i)
         if c >= 48 and c <= 57 {
             if mantissa < 100000000000000000 {
                 mantissa = mantissa * 10 + c - 48
                 if dot { exp -= 1 }
-            } else if not dot {
-                exp += 1
+            } else {
+                dropped = true
+                if not dot { exp += 1 }
             }
             digits += 1
         } else if c == 46 and not dot {
@@ -1227,24 +1426,153 @@ fn __parse_float(s: int, place: int) -> float {
         e := 0
         if i == n { __parse_fail(s, place) }
         while i < n and peek8(at + i) >= 48 and peek8(at + i) <= 57 {
-            if e < 10000 { e = e * 10 + peek8(at + i) - 48 }
+            // Zeros in the text can cancel a large exponent, but no text is long enough to cancel this one.
+            if e < 100000000000000000 { e = e * 10 + peek8(at + i) - 48 }
             i += 1
         }
         if down { exp -= e } else { exp += e }
     }
     if i != n { __parse_fail(s, place) }
-    power := 1.0
-    k := exp
-    if k < 0 { k = -k }
-    if k > 350 { k = 350 }
-    while k > 0 {
-        power *= 10.0
-        k -= 1
-    }
     out := float(mantissa)
-    if exp < 0 { out /= power } else { out *= power }
+    if mantissa == 0 {
+        // Zero stays zero with any exponent.
+    } else if not dropped and mantissa <= 9007199254740992 and exp >= -22 and exp <= 22 {
+        // Both numbers are exact, so the one operation rounds once.
+        power := 1.0
+        k := exp
+        if k < 0 { k = -k }
+        while k > 0 {
+            power *= 10.0
+            k -= 1
+        }
+        if exp < 0 { out /= power } else { out *= power }
+    } else if not dropped and exp >= -26 and exp <= 0 {
+        out = __divided(mantissa, -exp)
+    } else {
+        out = __nearest(at + first, n - first, mantissa, exp)
+    }
     if negative { out = -out }
     out
+}
+
+// The float that is nearest to m / 10^k, halves going to the even one: m is above 0 and k from 0 to 26.
+fn __divided(m: int, k: int) -> float {
+    // 10^k is 5^k * 2^k, and 5^26 fits in one word. The twos go into the exponent.
+    by := 1
+    e := -k
+    while k > 0 {
+        by *= 5
+        k -= 1
+    }
+    v := m / by
+    rest := m % by
+    // 53 bits and one more to round with.
+    while v < 9007199254740992 {
+        v *= 2
+        rest *= 2
+        if rest >= by {
+            rest -= by
+            v += 1
+        }
+        e -= 1
+    }
+    while v >= 18014398509481984 {
+        rest = rest | (v & 1)
+        v = ushr(v, 1)
+        e += 1
+    }
+    __rounded(v, rest != 0, e)
+}
+
+// v * 2^e as a float: v has 53 bits and one more, or fewer where floats have fewer. `more`: a bit above that.
+fn __rounded(v: int, more: bool, e: int) -> float {
+    up := v & 1
+    if not more and v & 2 == 0 { up = 0 }
+    v = ushr(v, 1) + up
+    // A carry goes into the exponent by itself, and past the largest float that gives inf.
+    if v < 4503599627370496 { return frombits(v) }
+    if e > 970 { return frombits(9218868437227405312) }
+    frombits(((e + 1075) << 52) + v)
+}
+
+// The float that is nearest to the digits at `at`, which are about m * 10^exp: m holds the first 17 or 18 of them.
+fn __nearest(at: int, n: int, m: int, exp: int) -> float {
+    digits := 0
+    more := false
+    t := m
+    while t > 0 {
+        t /= 10
+        digits += 1
+    }
+    if exp + digits > 310 { return frombits(9218868437227405312) }
+    if exp + digits < -325 { return 0.0 }
+    // No number between two floats has more than 770 digits, so behind them it only matters whether there is more.
+    used := 0
+    i := 0
+    while i < n {
+        c := peek8(at + i)
+        if c == 101 or c == 69 { break }
+        if c != 46 and (used > 0 or c != 48) { used += 1 }
+        i += 1
+    }
+    end := i
+    if used > 800 { used = 800 }
+    exp += digits - used
+    size := used * 4 + 160
+    if exp > 0 { size += exp * 4 } else { size -= exp * 4 }
+    size = size / 32
+    __enter()
+    rest := __big_new(0, size)
+    i = 0
+    left := 800
+    while i < end {
+        c := peek8(at + i)
+        if c != 46 {
+            if left > 0 { __big_mul(rest, size, 10, c - 48) } else if c != 48 { more = true }
+            if left < 800 or c != 48 { left -= 1 }
+        }
+        i += 1
+    }
+    unit := __big_new(1, size)
+    if exp > 0 { __big_tens(rest, size, exp) } else { __big_tens(unit, size, -exp) }
+    // How many twos bring the number to 54 bits.
+    e := __big_bits(rest, size) - __big_bits(unit, size) - 54
+    if e < -1075 { e = -1075 }
+    if e > 0 { __big_twos(unit, size, e) } else { __big_twos(rest, size, -e) }
+    __big_twos(unit, size, 54)
+    if __big_compare(rest, unit, size) >= 0 {
+        __big_mul(unit, size, 2, 0)
+        e += 1
+    }
+    v := 0
+    i = 0
+    while i < 54 {
+        __big_mul(rest, size, 2, 0)
+        v *= 2
+        if __big_compare(rest, unit, size) >= 0 {
+            __big_sub(rest, unit, size)
+            v += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < size {
+        if peek64(rest + i * 8) != 0 { more = true }
+        i += 1
+    }
+    __leave()
+    __rounded(v, more, e)
+}
+
+fn __big_bits(a: int, n: int) -> int {
+    while n > 1 and peek64(a + n * 8 - 8) == 0 { n -= 1 }
+    top := peek64(a + n * 8 - 8)
+    count := n * 32 - 32
+    while top > 0 {
+        top = top >> 1
+        count += 1
+    }
+    count
 }
 
 fn __find_at(s: int, sub: int, from: int) -> int {
@@ -1946,21 +2274,20 @@ fn __random(n: int) -> int {
 
 // ---- threads ---------------------------------------------------------------------------------
 
-// A job is [function, context, items, first slice, stride, slice size]. Threads take slices in turn,
+// A job is [function, context, items, first item, stride, slice size]. Threads take slices in turn,
 // which spreads uneven work well enough without a shared counter.
 fn __slices(job: int) -> int {
     f := peek64(job)
     context := peek64(job + 8)
     n := peek64(job + 16)
-    k := peek64(job + 24)
+    lo := peek64(job + 24)
     stride := peek64(job + 32)
     size := peek64(job + 40)
-    while k * size < n {
-        lo := k * size
+    while lo < n {
         hi := lo + size
         if hi > n { hi = n }
         __callptr3(f, context, lo, hi)
-        k += stride
+        lo += stride
     }
     0
 }
@@ -1980,26 +2307,35 @@ fn __parallel(f: int, context: int, n: int, minimum: int) {
     size_of_job := __job_size()
     jobs := __alloc(threads * size_of_job)
     __par_begin(jobs, threads)
-    t := 0
-    while t < threads {
+    // From the last one down: if one cannot start, its slices and those of the ones before it lie next to ours. We
+    // do them as one, in order. An endless trip only ends if an earlier one stops the program, so nothing of ours
+    // may wait behind it.
+    ours := 1
+    t := threads - 1
+    while t >= 0 {
         job := jobs + t * size_of_job
         poke64(job, f)
         poke64(job + 8, context)
         poke64(job + 16, n)
-        poke64(job + 24, t)
-        poke64(job + 32, threads)
+        poke64(job + 24, t * size)
+        poke64(job + 32, threads * size)
         poke64(job + 40, size)
         handle := 0
-        if t > 0 { handle = __os_spawn(__funcptr("__thread_entry"), job, t) }
+        if t > 0 and ours == 1 {
+            handle = __os_spawn(__funcptr("__thread_entry"), job, t)
+            if handle == 0 { ours = t + 1 }
+        }
+        if t > 0 and handle == 0 { poke64(job + 16, 0) }
+        if t == 0 { poke64(job + 40, ours * size) }
         poke64(job + 48, handle)
-        t += 1
+        t -= 1
     }
     __thread_entry(jobs)
     t = 1
     while t < threads {
         job := jobs + t * size_of_job
         handle := peek64(job + 48)
-        // A thread that could not start leaves its share to us.
+        // Nothing is left to do for one that could not start, but a Python module notes that it is done.
         if handle == 0 { __stand_in(job) } else { __os_join(handle) }
         t += 1
     }
@@ -3014,13 +3350,18 @@ fn __exp(x: float) -> float {
     if x > 709.782712893384 { return __inf() }
     if x < -745.1332191019412 { return 0.0 }
     k := floor(x * 1.4426950408889634 + 0.5)
-    r := x - k * 6.93147180369123816490e-01 - k * 1.90821492927058770002e-10
+    // 1 + r is by far the largest part. What it loses by rounding is added to the small part.
+    high := x - k * 6.93147180369123816490e-01
+    low := k * 1.90821492927058770002e-10
+    r := high - low
     p := 1.0
     n := 13
-    while n > 0 {
+    while n > 2 {
         p = 1.0 + r * p / float(n)
         n -= 1
     }
+    big := 1.0 + r
+    p = big + ((r - (big - 1.0)) + (r * r * 0.5 * p + ((high - r) - low)))
     e := int(k)
     if e > 1000 { return p * __pow2(e - 100) * __pow2(100) }
     if e < -1000 { return p * __pow2(e + 200) * __pow2(-200) }
@@ -3045,15 +3386,18 @@ fn __log(x: float, mode: int) -> float {
         m = m * 0.5
         e += 1
     }
-    s := (m - 1.0) / (m + 1.0)
+    // 2 * (s + s^3 / 3 + ...) with its largest part, f - f * f / 2, taken out: that part has no error from the division.
+    f := m - 1.0
+    s := f / (m + 1.0)
     z := s * s
     p := 1.0 / 23.0
     n := 10
-    while n >= 0 {
+    while n > 0 {
         p = 1.0 / float(2 * n + 1) + z * p
         n -= 1
     }
-    l := 2.0 * s * p
+    half := f * f * 0.5
+    l := f - (half - s * (half + 2.0 * z * p))
     ef := float(e)
     if mode == 1 { return ef + l * 1.4426950408889634 }
     if mode == 2 {
@@ -3096,22 +3440,25 @@ fn __sin_kernel(r: float) -> float {
     z := r * r
     p := 1.0
     k := 10
-    while k > 0 {
+    while k > 1 {
         p = 1.0 - z / float(2 * k * (2 * k + 1)) * p
         k -= 1
     }
-    r * p
+    r - r * z / 6.0 * p
 }
 
 fn __cos_kernel(r: float) -> float {
     z := r * r
     p := 1.0
     k := 10
-    while k > 0 {
+    while k > 2 {
         p = 1.0 - z / float((2 * k - 1) * 2 * k) * p
         k -= 1
     }
-    p
+    // As in __exp: 1 - half is the largest part, and what it loses goes to the small part.
+    half := 0.5 * z
+    big := 1.0 - half
+    big + (((1.0 - big) - half) + half * z / 12.0 * p)
 }
 
 fn __sin(x: float) -> float {
@@ -3147,32 +3494,73 @@ fn __tan(x: float) -> float {
 
 fn __atan(x: float) -> float {
     if x != x { return x }
-    a := abs(x)
-    if a == __inf() { return if x < 0.0 { -1.5707963267948966 } else { 1.5707963267948966 } }
-    flip := a > 1.0
-    if flip { a = 1.0 / a }
-    // Halving the angle twice leaves a small number for the series.
-    a = a / (1.0 + sqrt(1.0 + a * a))
-    a = a / (1.0 + sqrt(1.0 + a * a))
-    z := -(a * a)
-    p := 1.0 / 31.0
-    k := 14
-    while k >= 0 {
-        p = 1.0 / float(2 * k + 1) + z * p
-        k -= 1
+    if x < 0.0 { return -__angle(-x, 1.0, 0.0) }
+    if x == __inf() { return 1.5707963267948966 }
+    // Minus zero stays minus zero.
+    if x == 0.0 { return x }
+    __angle(x, 1.0, 0.0)
+}
+
+// The angle whose tangent is y / x, for y and x >= 0 and not both 0, plus something very small. It is the angle of the nearest quarter, or what is missing to a
+// right angle, whose digits are known beyond a float's, and a small rest.
+fn __angle(y: float, x: float, extra: float) -> float {
+    flip := y > x
+    a := if flip { x } else { y }
+    b := if flip { y } else { x }
+    if b > 1.0e300 {
+        a *= 0.0625
+        b *= 0.0625
     }
-    t := 4.0 * a * p
-    if flip { t = 1.5707963267948966 - t }
-    if x < 0.0 { return -t }
-    t
+    // A quarter of a number this small would be rounded.
+    if b < 1.0e-290 {
+        a *= 18014398509481984.0
+        b *= 18014398509481984.0
+    }
+    q := a / b
+    place := int(floor(q * 4.0 + 0.5))
+    // The differences below are exact: each takes away a number that is near.
+    t := q
+    if place == 1 { t = (a - 0.25 * b) / (b + 0.25 * a) }
+    if place == 2 { t = (a - 0.5 * b) / (b + 0.5 * a) }
+    if place == 3 { t = ((a - 0.5 * b) - 0.25 * b) / (b + 0.75 * a) }
+    if place == 4 { t = (a - b) / (b + a) }
+    z := t * t
+    p := 1.0 / 17.0 - z * (1.0 / 19.0)
+    p = 1.0 / 13.0 - z * (1.0 / 15.0 - z * p)
+    p = 1.0 / 9.0 - z * (1.0 / 11.0 - z * p)
+    p = 1.0 / 5.0 - z * (1.0 / 7.0 - z * p)
+    t = t - t * z * (1.0 / 3.0 - z * p)
+    if flip {
+        t = -t
+        if place != 4 { place += 8 }
+    }
+    if place == 1 { return 0.24497866312686414 + (t + (1.0698755618734451e-17 + extra)) }
+    if place == 2 { return 0.4636476090008061 + (t + (2.2698777452961687e-17 + extra)) }
+    if place == 3 { return 0.6435011087932844 + (t + (1.5834785051444286e-17 + extra)) }
+    if place == 4 { return 0.7853981633974483 + (t + (3.061616997868383e-17 + extra)) }
+    if place == 8 { return 1.5707963267948966 + (t + (6.123233995736766e-17 + extra)) }
+    if place == 9 { return 1.3258176636680326 + (t + (-8.824429373951136e-17 + extra)) }
+    if place == 10 { return 1.1071487177940904 + (t + (9.40447137356638e-17 + extra)) }
+    if place == 11 { return 0.9272952180016122 + (t + (4.5397554905923374e-17 + extra)) }
+    t + extra
+}
+
+// Pi minus that angle. It is added to the right angle or taken from pi, whichever is nearer: both have more digits than a
+// float holds.
+fn __angle_left(y: float, x: float, extra: float) -> float {
+    if y > x { return 1.5707963267948966 + (__angle(x, y, -extra) + 6.123233995736766e-17) }
+    3.141592653589793 - (__angle(y, x, extra) - 1.2246467991473532e-16)
 }
 
 fn __atan2(y: float, x: float) -> float {
     if x != x or y != y { return __nan() }
-    if x > 0.0 { return __atan(y / x) }
+    if x > 0.0 {
+        if y < 0.0 { return -__angle(-y, x, 0.0) }
+        return __angle(y, x, 0.0)
+    }
     if x < 0.0 {
-        if y >= 0.0 { return __atan(y / x) + 3.141592653589793 }
-        return __atan(y / x) - 3.141592653589793
+        if y >= 0.0 { return __angle_left(y, -x, 0.0) }
+        return -__angle_left(-y, -x, 0.0)
     }
     if y > 0.0 { return 1.5707963267948966 }
     if y < 0.0 { return -1.5707963267948966 }
@@ -3181,12 +3569,29 @@ fn __atan2(y: float, x: float) -> float {
 
 fn __asin(x: float) -> float {
     if x != x or x > 1.0 or x < -1.0 { return __nan() }
-    __atan2(x, sqrt((1.0 - x) * (1.0 + x)))
+    a := abs(x)
+    side := sqrt((1.0 - a) * (1.0 + a))
+    r := __angle(a, side, -a * __side_tail(a, side))
+    if x < 0.0 { return -r }
+    r
 }
 
 fn __acos(x: float) -> float {
     if x != x or x > 1.0 or x < -1.0 { return __nan() }
-    __atan2(sqrt((1.0 - x) * (1.0 + x)), x)
+    a := abs(x)
+    side := sqrt((1.0 - a) * (1.0 + a))
+    extra := a * __side_tail(a, side)
+    if x < 0.0 { return __angle_left(side, a, extra) }
+    __angle(side, a, extra)
+}
+
+// What `side` misses to the square root of 1 - a * a.
+fn __side_tail(a: float, side: float) -> float {
+    if side == 0.0 { return 0.0 }
+    p := a * a
+    d := 1.0 - p
+    q := side * side
+    ((d - q) + ((((1.0 - d) - p) - __two_prod_tail(a, a, p)) - __two_prod_tail(side, side, q))) / (2.0 * side)
 }
 
 fn __ceil(x: float) -> float { -floor(-x) }

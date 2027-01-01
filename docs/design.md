@@ -163,6 +163,12 @@ branches straight to its right side without building anything.
 The sort is a merge sort, so equal items keep their order. **`{x:.2}`** writes the float's exact
 value in decimal and rounds halves to even, as C's `printf` does.
 
+**Printing and reading floats (2.2)** is exact. `print!` writes the fewest digits that read back as the same float, the
+nearest of them, a tie going to the even digit: the same digits as Python and JavaScript. `float(s)` gives the float
+nearest to the text. From 0.015625 to 1.0e15 the digits come from one 64-bit word: the part behind the point times
+five, in units that double. Outside of that both use whole numbers of any size (`__big_...`), as Steele and White do.
+On an Apple M5 a number takes about 0.04 microseconds to print, a small one such as 0.001 0.7, and one such as 1.0e300 4.
+
 ## C libraries (1.5.3)
 
 `bt build FILE --lib` uses the three writers the Python modules use, with any number of exports and
@@ -214,7 +220,8 @@ bare executable). Argument reduction for `sin cos tan` carries a quarter turn as
 exact products (`__two_prod_tail`), good to `|x| < 1e15`; `pow` takes a double-double logarithm for
 non-integer exponents; whole exponents up to 32 are repeated squaring, which is exact for floats that
 fit. `tests/math_accuracy.py` compares 400 random arguments per function with Python's `math`
-and fails above 4 units in the last place; the measured worst is 3. `**` is `power()` in the parser,
+and fails above 2 units in the last place, 3 for `tan`; the measured worst are the same. `exp`, `sin` and `cos` keep what their
+largest part loses by rounding, and the angle functions share `__angle`: one of nine known angles plus a small rest. `**` is `power()` in the parser,
 between unary and postfix, right-associative, and becomes `pow(a, b)`; `x **= n` becomes
 `x = pow(x, n)`. For `int ** int` the result is an `int`, checked for overflow like `*`.
 

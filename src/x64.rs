@@ -1217,10 +1217,20 @@ impl Asm {
         self.bytes(&[0x0F, 0x8E]); // jle, on what is left of the rounds
         let spent = self.text.len();
         self.word(0);
+        let limit = r.limited.then(|| {
+            self.rr(true, &[0x81], 7, RAX); // cmp
+            self.word(1 << crate::hypo_pairs::MOST_ROUNDS);
+            self.bytes(&[0x0F, 0x8D]); // jge
+            self.word(0);
+            self.text.len() - 4
+        });
         self.rr(false, &[0x85], RDX, RDX);
         self.bytes(&[0x0F, 0x85]); // jne
         self.word((top as i64 - self.text.len() as i64 - 4) as i32);
         self.land(spent);
+        if let Some(at) = limit {
+            self.land(at);
+        }
         // A lane that would stop the program is not finished either.
         self.imm(R8, 0);
         for (pair, live) in r.live.iter().enumerate().rev() {

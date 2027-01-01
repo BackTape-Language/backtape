@@ -8,6 +8,8 @@ mod a64;
 mod libc;
 #[path = "unlib.rs"]
 mod unlib;
+#[path = "vectors.rs"]
+mod vectors;
 
 use crate::image::{Arch, Image, Os};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +17,9 @@ use std::fmt::Write;
 
 const MAX_INSTRUCTIONS: usize = 200_000;
 const STACK: u64 = 64 << 20;
+const NO_AVX2: &str = "it uses AVX2, which it was told is missing";
+/// Not one of the gaps, since a program that asks first never gets there. Whether it asks is not known.
+const AVX2_NOTE: &str = "its AVX2 instructions are left out: the translation says that the processor has none, and stops if it uses them anyway";
 
 /// OS calls that report failure or nothing here, so the program takes its own fallback:
 /// there are no threads to start and no GPU.
@@ -64,6 +69,8 @@ enum Flags {
     /// An x86 addition or subtraction read by `jo`/`jno`: `ca` and `cb` are the two operands.
     AddOverflow,
     SubOverflow,
+    /// A product read by `jo`/`jno`: `ca` and `cb` are the two factors.
+    MulOverflow,
     Float,
 }
 
@@ -75,6 +82,10 @@ struct Lifter<'a> {
     flags: Flags,
     /// First pass, which only looks for the code; x86 conditions are not written yet.
     scanning: bool,
+    /// The program asks for nothing but what bt's runtime does, so it is probably one that bt built.
+    ours: bool,
+    /// The program uses instructions on two numbers at once, so the high halves of xmm registers matter.
+    packed: bool,
     /// Functions the output has to define for itself.
     helpers: BTreeSet<&'static str>,
 }
@@ -143,19 +154,35 @@ impl Lifter<'_> {
         self.name(format!("xmm{n}"))
     }
 
+    /// The halves of a vector register, for an instruction that uses both.
+    fn halves(&mut self, n: u8) -> [String; 2] {
+        self.packed = true;
+        [self.xmm(n), self.name(format!("high{n}"))]
+    }
+
+    /// What a move does to the high half, in programs where that matters.
+    fn high(&mut self, n: u8, from: Option<u8>) -> Vec<String> {
+        if !self.packed {
+            return Vec::new();
+        }
+        let from = from.map_or("0".into(), |m| self.name(format!("high{m}")));
+        vec![format!("{} = {from}", self.name(format!("high{n}")))]
+    }
+
     fn x86_condition(&self, code: u8) -> Option<String> {
         if self.scanning {
             return Some(String::new());
         }
         let wrong_sign = |ca_op: &str| format!("({ca_op}) < 0");
         match self.flags {
-            Flags::AddOverflow | Flags::SubOverflow => {
+            Flags::AddOverflow | Flags::SubOverflow | Flags::MulOverflow => {
                 // The result has a sign neither operand has (sum), or differs from the first
                 // operand when the operands differ (difference).
-                let overflow = if self.flags == Flags::AddOverflow {
-                    wrong_sign("(ca ^ (ca + cb)) & (cb ^ (ca + cb))")
-                } else {
-                    wrong_sign("(ca ^ cb) & (ca ^ (ca - cb))")
+                let overflow = match self.flags {
+                    Flags::AddOverflow => wrong_sign("(ca ^ (ca + cb)) & (cb ^ (ca + cb))"),
+                    Flags::SubOverflow => wrong_sign("(ca ^ cb) & (ca ^ (ca - cb))"),
+                    // The high half of a product that fits only repeats its sign.
+                    _ => "mulh(ca, cb) != (ca * cb) >> 63".into(),
                 };
                 return match code {
                     0 => Some(overflow),
@@ -189,8 +216,9 @@ impl Lifter<'_> {
         Some(match code {
             2 => format!("not ({})", float_test(">=")),
             3 => float_test(">="),
-            4 => float_test("=="),
-            5 => float_test("!="),
+            // "Equal" is also the answer when one of the two is not a number.
+            4 => format!("not ({} or {})", float_test("<"), float_test(">")),
+            5 => format!("{} or {}", float_test("<"), float_test(">")),
             6 => format!("not ({})", float_test(">")),
             7 => float_test(">"),
             10 => unordered.into(),
@@ -232,6 +260,14 @@ impl Lifter<'_> {
             byte = c.byte()?;
         }
         let mut step = Step { len: 0, lines: Vec::new(), flow: Flow::Next, refers: None };
+        if two
+            && let Some(lines) = self.vector(byte, prefix, rex, &mut c)
+        {
+            return Some(Step { len: c.pos as u64, lines: lines?, ..step });
+        }
+        if self.ours && !two && rex == 0 && prefix == 0 && matches!(byte, 0xC4 | 0xC5) {
+            return Some(Step { flow: Flow::Gap(NO_AVX2.into()), ..step });
+        }
         // 16-bit forms keep the rest of the register; only the ones below handle that.
         if prefix == 0x66 && !two && !matches!(byte, 0x89 | 0x8B | 0x90) {
             return None;
@@ -305,11 +341,22 @@ impl Lifter<'_> {
                 };
                 let (to, from) = if to_reg { (reg, other) } else { (other, reg) };
                 if !wide {
-                    // The only 32-bit form used: zeroing a register.
-                    if op != 6 || to != from {
+                    let sym = match op {
+                        1 => "|",
+                        4 => "&",
+                        6 => "^",
+                        _ => return None,
+                    };
+                    if to.starts_with("peek") || from.starts_with("peek") {
                         return None;
                     }
-                    step.lines.push(format!("{to} = 0"));
+                    self.flags = Flags::Unknown;
+                    if op == 6 && to == from {
+                        step.lines.push(format!("{to} = 0"));
+                    } else {
+                        step.lines.push(format!("{to} = ({to} {sym} {from}) & 0xffffffff"));
+                        flags_from = Some((format!("{to} << 32"), Flags::ZeroSign));
+                    }
                 } else if op == 7 {
                     step.lines = self.compare(&to, &from, false);
                 } else if to.starts_with("peek") {
@@ -376,7 +423,26 @@ impl Lifter<'_> {
                     _ => return None,
                 };
                 if !wide {
-                    return None;
+                    let v = imm?;
+                    match (byte, ext) {
+                        (0xC1, 4) => {
+                            step.lines.push(format!("{to} = {to} << {} & 0xffffffff", v & 31));
+                            self.flags = Flags::Unknown;
+                        }
+                        (0x81 | 0x83, 0) => {
+                            step.lines.push(format!("{to} = {to} + {} & 0xffffffff", number(v)));
+                            self.flags = Flags::Unknown;
+                        }
+                        (0x81 | 0x83, 4) => {
+                            step.lines.push(format!("{to} = {to} & {}", number(v & 0xFFFF_FFFF)));
+                            self.flags = Flags::Unknown;
+                        }
+                        // In the high half of 64 bits, both compare as they do in 32.
+                        (0x81 | 0x83, 7) => step.lines = self.compare(&format!("{to} << 32"), &number(v << 32), false),
+                        _ => return None,
+                    }
+                    step.len = c.pos as u64;
+                    return Some(step);
                 }
                 match byte {
                     0xC7 if ext == 0 => step.lines.push(format!("{to} = {}", number(imm?))),
@@ -431,8 +497,21 @@ impl Lifter<'_> {
                 let Rm::Reg(n) = o.rm else { return None };
                 let x = self.r(n);
                 let ext = o.reg & 7;
+                if ext == 0 {
+                    // test, with a constant
+                    let value = format!("({x} & {})", number(c.int()? as i64));
+                    let value = if wide { value } else { format!("{value} << 32") };
+                    step.lines = self.compare(&value, "0", false);
+                    step.len = c.pos as u64;
+                    return Some(step);
+                }
                 if !wide {
-                    return None;
+                    if ext != 2 {
+                        return None;
+                    }
+                    step.lines.push(format!("{x} = ~{x} & 0xffffffff"));
+                    step.len = c.pos as u64;
+                    return Some(step);
                 }
                 if ext != 2 {
                     self.flags = Flags::Unknown;
@@ -470,8 +549,13 @@ impl Lifter<'_> {
                 if !wide {
                     return None;
                 }
+                let by = imm.map_or_else(|| to.clone(), number);
                 self.flags = Flags::Unknown;
-                let value = imm.map_or_else(|| format!("{to} * {other}"), |v| format!("{other} * {}", number(v)));
+                if overflow_is_read(code, c.pos) {
+                    step.lines = self.compare(&other, &by, false);
+                    self.flags = Flags::MulOverflow;
+                }
+                let value = if imm.is_some() { format!("{other} * {by}") } else { format!("{to} * {other}") };
                 step.lines.push(format!("{to} = {value}"));
             }
             (false, 0x50..=0x57) => {
@@ -521,6 +605,31 @@ impl Lifter<'_> {
                 let disp = if two { c.int()? as i64 } else { c.byte()? as i8 as i64 };
                 let t = (at + c.pos as u64).wrapping_add(disp as u64);
                 step.flow = Flow::Branch(self.x86_condition(byte & 15)?, t);
+            }
+            // cmov
+            (true, 0x40..=0x4F) if wide => {
+                let o = c.modrm(rex)?;
+                let next = at + c.pos as u64;
+                let from = match o.rm {
+                    Rm::Reg(n) => self.r(n),
+                    m => format!("peek64({})", self.address(m, next)),
+                };
+                let condition = self.x86_condition(byte & 15)?;
+                let to = self.r(o.reg);
+                step.lines.push(format!("{to} = if {condition} {{ {from} }} else {{ {to} }}"));
+            }
+            // cpuid and xgetbv: a processor that knows nothing special, so a program takes its plain way
+            (true, 0xA2) => {
+                for n in 0..4 {
+                    let x = self.r(n);
+                    step.lines.push(format!("{x} = 0"));
+                }
+            }
+            (true, 0x01) if c.byte()? == 0xD0 => {
+                for n in [0, 2] {
+                    let x = self.r(n);
+                    step.lines.push(format!("{x} = 0"));
+                }
             }
             (true, 0x90..=0x9F) => {
                 let o = c.modrm(rex)?;
@@ -585,13 +694,19 @@ impl Lifter<'_> {
                 let Rm::Reg(n) = o.rm else { return None };
                 let (x, r) = (self.xmm(o.reg), self.r(n));
                 step.lines.push(if byte == 0x6E { format!("{x} = {r}") } else { format!("{r} = {x}") });
+                if byte == 0x6E {
+                    step.lines.extend(self.high(o.reg, None));
+                }
             }
             (true, 0x28 | 0x2E | 0x51 | 0x58 | 0x59 | 0x5C | 0x5E) => {
                 let o = c.modrm(rex)?;
                 let Rm::Reg(n) = o.rm else { return None };
                 let (to, from) = (self.xmm(o.reg), self.xmm(n));
                 match (prefix, byte) {
-                    (0, 0x28) => step.lines.push(format!("{to} = {from}")),
+                    (0, 0x28) => {
+                        step.lines.push(format!("{to} = {from}"));
+                        step.lines.extend(self.high(o.reg, Some(n)));
+                    }
                     (0x66, 0x2E) => step.lines = self.compare(&to, &from, true),
                     (0xF2, 0x51) => step.lines.push(format!("{to} = bits(sqrt(frombits({from})))")),
                     (0xF2, _) => {
@@ -678,19 +793,29 @@ impl Lifter<'_> {
     }
 }
 
-/// Whether the instruction at `at` is a conditional jump or set.
-fn flags_are_read(code: &[u8], at: usize) -> bool {
+/// The code from `at` on, behind a `mov [rbp + n], register` that may be there: it leaves the flags alone.
+fn behind_a_store(code: &[u8], at: usize) -> &[u8] {
     let rest = code.get(at..).unwrap_or_default();
+    match rest {
+        [0x48 | 0x4C, 0x89, to, _, tail @ ..] if to & 0xC7 == 0x45 => tail,
+        [0x48 | 0x4C, 0x89, to, _, _, _, _, tail @ ..] if to & 0xC7 == 0x85 => tail,
+        _ => rest,
+    }
+}
+
+/// Whether the instruction at `at` is a conditional jump, move or set.
+fn flags_are_read(code: &[u8], at: usize) -> bool {
+    let rest = behind_a_store(code, at);
     let rest = match rest {
         [0x40..=0x4F, tail @ ..] => tail,
         _ => rest,
     };
-    matches!(rest, [0x70..=0x7F, ..] | [0x0F, 0x80..=0x9F, ..])
+    matches!(rest, [0x70..=0x7F, ..] | [0x0F, 0x40..=0x4F | 0x80..=0x9F, ..])
 }
 
 /// Whether the instruction at `at` is `jo` or `jno`, which read the overflow flag.
 fn overflow_is_read(code: &[u8], at: usize) -> bool {
-    let rest = code.get(at..).unwrap_or_default();
+    let rest = behind_a_store(code, at);
     matches!(rest, [0x70 | 0x71, ..] | [0x0F, 0x80 | 0x81, ..])
 }
 
@@ -780,11 +905,16 @@ struct Stops {
     /// The C library is there to flush its buffers and write to the error stream.
     library: bool,
     reasons: BTreeSet<String>,
+    avx2: bool,
 }
 
 impl Stops {
     fn lines(&mut self, why: &str) -> Vec<String> {
-        self.reasons.insert(why.to_string());
+        if why == NO_AVX2 {
+            self.avx2 = true;
+        } else {
+            self.reasons.insert(why.to_string());
+        }
         let clean: String = why.chars().filter(|c| !matches!(c, '"' | '\\' | '{' | '}')).collect();
         let text = format!("translated program stopped: {clean}");
         if self.library {
@@ -812,13 +942,14 @@ fn identifier(symbol: &str) -> String {
 pub fn lift(image: &Image, name: &str) -> Result<String, String> {
     let base = image.base();
     let mut lifter =
-        Lifter { image, base, used: BTreeSet::new(), flags: Flags::Unknown, scanning: true, helpers: BTreeSet::new() };
+        Lifter { image, base, used: BTreeSet::new(), flags: Flags::Unknown, scanning: true, ours: false, packed: false, helpers: BTreeSet::new() };
 
     // A program that bt built only asks for what the runtime does. Anything else is another
     // compiler's, and its calls go to the C library.
     let runtime = crate::compile::runtime_externs();
     let ours = image.function_starts.is_empty()
         && image.imports.iter().all(|i| runtime.contains_key(&i.symbol) || STUBS.iter().any(|s| s.0 == i.symbol));
+    lifter.ours = ours;
     let bridged = !ours && image.os == Os::Mac;
     let arm = image.arch == Arch::Arm64;
 
@@ -1206,6 +1337,9 @@ fn preamble(
             let _ = writeln!(out, "//   {why}");
         }
     }
+    if stops.avx2 {
+        let _ = writeln!(out, "// Note: {AVX2_NOTE}.");
+    }
     if externs.contains_key("c_signal") && bridged {
         out.push_str("// A handler for Ctrl+T is left out, so Ctrl+T does nothing.\n");
     }
@@ -1273,6 +1407,9 @@ fn report(mut stops: Stops) {
         if stops.reasons.len() > 12 {
             eprintln!("  - and {} more, listed at the top of the file", stops.reasons.len() - 12);
         }
+    }
+    if stops.avx2 {
+        eprintln!("bt: {AVX2_NOTE}");
     }
 }
 

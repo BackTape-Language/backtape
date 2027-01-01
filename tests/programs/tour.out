@@ -5,4 +5,4 @@ Whirr (1 plays)
 play press press rewind then
 ["play", "press", "press", "rewind", "then"]
 Song { title: "Hiss", plays: 3 }
-pi is about 3.141593, half of 7 is 3 or 3.5
+pi is about 3.14159265, half of 7 is 3 or 3.5

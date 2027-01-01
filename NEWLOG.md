@@ -40,7 +40,8 @@ The README says how to install a beta. Installing the stable release again takes
 
 - **What it is:** `bt tryout` runs a program that can read and print, but cannot change anything on your computer.
 - **How to use it:** `bt tryout FILE`. With `--beta` or `--nightly` it uses that channel's `bt`, which
-  `bt setup tryout beta` or `bt setup tryout nightly` installs next to yours.
+  `bt setup tryout beta` or `bt setup tryout nightly` installs next to yours. Once a day it asks whether to update,
+  if there is a newer one.
 - **Risks found in testing:** `extern`, `syscall!`, and `rust!` or `c!` blocks in imported files were not refused early or
   clearly. All of them are refused now, before anything runs.
 - **If you use it:** a tryout can still read every file that you can read, and print it. Do not send the output of a
@@ -64,6 +65,17 @@ The README says how to install a beta. Installing the stable release again takes
 - **Risks found in testing:** none. The tests and thousands of random programs give the same output at every level.
 - **If you use it:** built files are not byte for byte the same as those of 2.1.0. `bt verify` needs the version that
   built the file.
+
+### Decimals print every digit they need
+
+- **What it is:** `print!` and `str` cut decimals off after six places, so `1.0000001` printed as `1.0`. Now they give the
+  fewest digits that read back as the same number, and `float("...")` always reads the nearest number.
+- **How to use it:** nothing to do. For a fixed number of decimals write `"{x:.6}"`.
+- **Risks found in testing:** none in the numbers: 350,000 of them print the same as in Python, and 200,000 texts read the
+  same.
+- **If you use it:** **programs you already have print differently.** `1.0 / 3.0` is `0.3333333333333333` and no longer
+  `0.333333`, and `0.1 + 0.2` shows its real value, `0.30000000000000004`. Where people read the output, or another
+  program expects six decimals, use `"{x:.6}"`. Numbers below 0.016 or with a large exponent take longer to print.
 
 ### Loops that make text use less memory
 

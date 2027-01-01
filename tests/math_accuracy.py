@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """How far the built-in math functions are from Python's math module, in units in the last place.
-Every function must stay within 4."""
+Every function must stay within 2, tan within 3."""
 import math, os, random, struct, subprocess, sys, tempfile
 BT = os.path.abspath(os.environ.get("BT", "target/release/bt"))
 tmp = tempfile.mkdtemp()
@@ -65,7 +65,7 @@ i = 0
 def report(name, got, want):
     u = [ulps(a, b) for a, b in zip(got, want)]
     print(f"{name:10} max {max(u):>6} ulp   mean {sum(u)/len(u):.2f}")
-    if max(u) > 4: bad.append(name)
+    if max(u) > (3 if name.startswith("tan") else 2): bad.append(name)
 for name, (fn, xs, ys) in expect.items():
     report(name, vals[i:i+len(xs)], ys); i += len(xs)
 report("pow", vals[i:i+400], [z for x, y, z in two]); i += 400

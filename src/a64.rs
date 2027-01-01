@@ -58,16 +58,16 @@ impl Lifter<'_> {
         if n == 31 { "sp".into() } else { self.name(format!("x{n}")) }
     }
 
-    fn d(&mut self, n: u32) -> String {
+    pub(super) fn d(&mut self, n: u32) -> String {
         self.name(format!("d{n}"))
     }
 
-    fn h(&mut self, n: u32) -> String {
+    pub(super) fn h(&mut self, n: u32) -> String {
         self.name(format!("h{n}"))
     }
 
     /// Writes register `n`; a 32-bit write clears the top half.
-    fn set(&mut self, n: u32, value: String, wide: bool) -> Vec<String> {
+    pub(super) fn set(&mut self, n: u32, value: String, wide: bool) -> Vec<String> {
         if n == 31 {
             return Vec::new();
         }
@@ -736,7 +736,7 @@ impl Lifter<'_> {
                     0x1E60_C000 => format!("bits(abs(frombits({x})))"),
                     0x1E61_C000 => format!("bits(sqrt(frombits({x})))"),
                     0x1E65_4000 => format!("bits(floor(frombits({x})))"),
-                    _ => return None,
+                    _ => return self.arm_vector(w, step),
                 };
                 step.lines = self.vector_set(d, value, "0".into());
             }
