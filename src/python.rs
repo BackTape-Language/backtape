@@ -214,8 +214,8 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
             ExprKind::Index(base, _) if !targets.borrow().contains(&(e as *const Expr)) => mark(base),
             ExprKind::Each { source: Iter::List(source), .. } if !nested(&source.ty) => mark(source),
             ExprKind::Call(name, args) => {
-                // A copy of a list of lists still holds the same rows.
-                let shallow = matches!(name.as_str(), "copy" | "filter") && args.first().is_some_and(|a| nested(&a.ty));
+                // A copy of a list of lists still holds the same rows, and one of a record the same lists.
+                let shallow = matches!(name.as_str(), "copy" | "filter") && args.first().is_some_and(|a| nested(&a.ty) || matches!(a.ty, Ty::Rec(_)));
                 if matches!(name.as_str(), "len" | "sum" | "min" | "max" | "contains" | "join" | "copy" | "filter") && !shallow {
                     args.first().map(mark);
                 } else if let Some(callee) = bits.get(name.as_str()) {

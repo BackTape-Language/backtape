@@ -260,7 +260,8 @@ report := [<
 contains starts_with ends_with replace reverse slice repeat chr ord range copy str int float assert get remove keys values`
 (`sort` changes the list; what its rule pushes to that list goes to the end, if the rule does not also take elements
 away or reorder them; `reverse`
-gives a new list or text)
+gives a new list or text; `copy` takes a list, a map or a record and goes one level deep: a list inside it is still
+the same list, so for rows of their own write `each row in grid -> copy(row)`)
 
 **Maths:** `** pow sqrt exp log log2 log10 sin cos tan asin acos atan atan2 floor ceil round`, and
 `wadd wsub wmul` for whole numbers that wrap.
