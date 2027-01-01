@@ -1396,9 +1396,9 @@ impl Parser {
                 Tok::Punct(")" | "]" | "}" | ">]") if deep > 0 => deep -= 1,
                 Tok::Punct(":=") if deep == 0 => return true,
                 Tok::Punct(":") if deep == 0 => colon = true,
-                Tok::Newline if deep == 0 => {
+                Tok::Newline | Tok::Punct(";") if deep == 0 => {
                     let last = i - 1;
-                    while *self.peek_at(i) == Tok::Newline {
+                    while matches!(self.peek_at(i), Tok::Newline | Tok::Punct(";")) {
                         i += 1;
                     }
                     if !self.continues(last, i) {
@@ -1407,7 +1407,7 @@ impl Parser {
                     continue;
                 }
                 // A comma says nothing: it may be one of `a, b := f()`, `Pair<int, int>` or a map.
-                Tok::Punct(";" | "}") if deep == 0 => return !colon,
+                Tok::Punct("}") if deep == 0 => return !colon,
                 Tok::Eof => return !colon,
                 _ => {}
             }
