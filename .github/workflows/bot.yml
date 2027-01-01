@@ -120,11 +120,11 @@ jobs:
           python=$(command -v python3 || command -v python)
           pids=()
           for i in 0 1 2 3; do
-            "$python" tests/fuzz.py $((first + i * EACH)) "$EACH" > "pests-$i.txt" 2>&1 & pids+=($!)
+            # Into the log as it goes, so a job that is cut off still shows what it found.
+            ( set -o pipefail; "$python" tests/fuzz.py $((first + i * EACH)) "$EACH" 2>&1 | tee "pests-$i.txt" ) & pids+=($!)
           done
           bad=0
           for p in "${pids[@]}"; do wait "$p" || bad=1; done
-          cat pests-*.txt
           if [ $bad = 1 ]; then
             { grep -hE '^seed|[1-9][0-9]* failing' pests-*.txt || tail -qn 1 pests-*.txt; } | head -5 | cut -c1-500 | sed 's/^/::error::/'
           fi

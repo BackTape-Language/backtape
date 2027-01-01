@@ -735,8 +735,11 @@ def fuzz_lists(first, count, make=list_loops, target=None):
             spent[what].append(time.time() - start)
     def one(seed):
         with tempfile.TemporaryDirectory() as d:
-            src, said = os.path.join(d, "p.bt"), []
-            open(src, "w").write(make(seed))
+            src, text, want = os.path.join(d, "p.bt"), make(seed), None
+            open(src, "w").write(text)
+            def failed(why):
+                print(f"seed {seed} of {make.__name__}: {' '.join(flags)} {why}", flush=True)  # now, as the next build may take long
+                return seed, False, want[0] if want else 0
             ways = [(["-O0"], None), (["--hypo", "1"], None), (["--hypo", "deep+simd+threads+memo"], None), (["--hypo", "simd" if make is pair_loops else "ahead"], None)]
             if make in (lane_loops, pair_loops, total_loops) and (target or "").endswith("-x64"):
                 # Rosetta can run AVX2, but says so only when told to. Without it the program takes its narrow loops.
@@ -746,17 +749,24 @@ def fuzz_lists(first, count, make=list_loops, target=None):
                     ways = [ways[0], ways[-1]]
             for flags, avx in ways:
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
-                built = timed("building", [BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 180)
                 try:
-                    said.append(timed("running", [exe], d, 3 if make is pair_loops and not said else 60, avx) if built[0] == 0 else ("build", built[2]))
+                    built = timed("building", [BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 900)
                 except subprocess.TimeoutExpired:
-                    if not said:
+                    return failed("is still building after 900 s")
+                if built[0] != 0:
+                    return failed(f"does not build: {built[2][:300]}")
+                try:
+                    got = timed("running", [exe], d, 3 if make is pair_loops and not want else 60, avx)
+                except subprocess.TimeoutExpired:
+                    if not want:
                         return seed, True, 0  # It never ends, so there is nothing to compare.
-                    said.append("never ends")
-            # When several threads stop at once, their messages mix in another way each time.
-            if "each i in" in make(seed) and said[0][0] not in (0, "build"):
-                said = [(s[0],) for s in said]
-            return seed, all(s == said[0] for s in said) and said[0][0] != "build" and "DIFFERENT" not in str(said[0][1:2]), said[0][0]
+                    return failed("never ends")
+                want = want or got
+                # When several threads stop at once, their messages mix in another way each time.
+                same = got[0] == want[0] if "each i in" in text and want[0] != 0 else got == want
+                if not same or "DIFFERENT" in got[1]:
+                    return failed("prints DIFFERENT" if same else f"differs from -O0 (exit {got[0]}; -O0 has {want[0]})")
+            return seed, True, want[0]
     # macOS checks each new program for about 0.3 seconds before its first run, and only waits meanwhile.
     with ThreadPoolExecutor(12 if platform.system() == "Darwin" else 4) as pool:
         results = list(pool.map(one, range(first, first + count)))
@@ -766,7 +776,8 @@ def fuzz_lists(first, count, make=list_loops, target=None):
     print(f"    {target or 'this computer'}, {time.time() - began:.0f} s; each program: {each}", flush=True)
     return len(bad)
 
-def run(cmd, cwd, timeout=60, avx=None):
+# A busy Intel runner needs minutes for what takes seconds elsewhere; the time limit of the job catches what hangs.
+def run(cmd, cwd, timeout=300, avx=None):
     env = {**os.environ, "ROSETTA_ADVERTISE_AVX": avx} if avx else None
     p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=timeout, env=env)
     return p.returncode, p.stdout, p.stderr
@@ -792,12 +803,21 @@ def main():
         sys.exit(1 if failures else 0)
     with tempfile.TemporaryDirectory() as d:
         for seed in range(first, first + count):
+            problems = []
+            def problem(what):
+                problems.append(what)
+                print(f"seed {seed}: {what}", flush=True)  # now, as the next build may take long
+            def go(*args):
+                try:
+                    return run(*args)
+                except subprocess.TimeoutExpired:
+                    print(f"seed {seed}: took too long", flush=True)
+                    raise
             src = os.path.join(d, "p.bt")
             open(src, "w").write(Gen(seed).program())
-            want = run([BT, "run", "--interpret", src], d)
-            problems = []
+            want = go([BT, "run", "--interpret", src], d)
             if want[0] != 0:
-                problems.append(f"interpreter failed: {want[2][:300]}")
+                problem(f"interpreter failed: {want[2][:300]}")
             # A program that prints something else must never be called identical.
             import re
             text = open(src).read()
@@ -806,44 +826,44 @@ def main():
                 m = at[len(at) // 2]
                 mutant = os.path.join(d, "q.bt")
                 open(mutant, "w").write(text[:m.start()] + str(int(m.group()) + 1) + text[m.end():])
-                other = run([BT, "run", "--interpret", mutant], d)
-                if other[:2] != want[:2] and run([BT, "same", src, mutant], d)[0] == 0:
-                    problems.append("bt same called two programs that print different things identical")
+                other = go([BT, "run", "--interpret", mutant], d)
+                if other[:2] != want[:2] and go([BT, "same", src, mutant], d)[0] == 0:
+                    problem("bt same called two programs that print different things identical")
             # No optimisation level may change a result.
             for level in ("-O0", "-O1", "-O3") + (("--hypo=deep+simd+threads+memo", "--hypo=ahead") if HYPO else ()):
                 lexe = os.path.join(d, "level" + (".exe" if os.name == "nt" else ""))
-                got = run([BT, "build", *level.split("="), src, "--target", targets[0], "--strip", "-o", lexe], d)
+                got = go([BT, "build", *level.split("="), src, "--target", targets[0], "--strip", "-o", lexe], d)
                 if got[0] != 0:
-                    problems.append(f"{level} build: {got[2][:300]}")
+                    problem(f"{level} build: {got[2][:300]}")
                     continue
-                got = run([lexe], d)
+                got = go([lexe], d)
                 if got[:2] != want[:2]:
-                    problems.append(f"{level} differs (exit {got[0]}) {got[2][:200]}")
+                    problem(f"{level} differs (exit {got[0]}) {got[2][:200]}")
             for t in targets:
                 exe = os.path.join(d, t + (".exe" if os.name == "nt" else ""))
                 how = [NODE, "--no-warnings", WASM] if t == "wasm" else []
-                got = run([BT, "build", src, "--target", t, "--strip", "-o", exe], d)
+                got = go([BT, "build", src, "--target", t, "--strip", "-o", exe], d)
                 if got[0] != 0:
-                    problems.append(f"{t} build: {got[2][:300]}")
+                    problem(f"{t} build: {got[2][:300]}")
                     continue
-                got = run(how + [exe], d)
+                got = go(how + [exe], d)
                 if got[:2] != want[:2]:
-                    problems.append(f"{t} differs (exit {got[0]}) {got[2][:200]}")
+                    problem(f"{t} differs (exit {got[0]}) {got[2][:200]}")
                 back = os.path.join(d, "back.bt")
-                step = run([BT, "decompile", exe, "-o", back], d)
+                step = go([BT, "decompile", exe, "-o", back], d)
                 if step[0] == 0:
-                    step = run([BT, "build", back, "--target", t, "-o", exe + "2"], d)
+                    step = go([BT, "build", back, "--target", t, "-o", exe + "2"], d)
                 if step[0] != 0:
-                    problems.append(f"{t} round trip: {step[2][:300]}")
+                    problem(f"{t} round trip: {step[2][:300]}")
                     continue
-                got = run(how + [exe + "2"], d)
+                got = go(how + [exe + "2"], d)
                 if got[:2] != want[:2]:
-                    problems.append(f"{t} translated differs (exit {got[0]}) {got[1][-200:]!r}")
+                    problem(f"{t} translated differs (exit {got[0]}) {got[1][-200:]!r}")
             if problems:
                 failures += 1
                 keep = os.path.abspath(f"fuzz-fail-{seed}.bt")
                 open(keep, "w").write(open(src).read())
-                print(f"seed {seed}: " + "; ".join(problems) + f"  (kept {keep})", flush=True)
+                print(f"seed {seed}: kept {keep}", flush=True)
                 if failures >= 5:
                     break
     print(f"{count} programs, {failures} failing")
