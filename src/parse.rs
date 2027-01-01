@@ -1396,10 +1396,18 @@ impl Parser {
                 Tok::Punct(")" | "]" | "}" | ">]") if deep > 0 => deep -= 1,
                 Tok::Punct(":=") if deep == 0 => return true,
                 Tok::Punct(":") if deep == 0 => colon = true,
-                // The comma of `p: Pair<int, int> := ...`, or the one after a map's first value.
-                Tok::Punct(",") if deep == 0 && colon => {}
-                Tok::Newline if deep == 0 && self.continues(i) => {}
-                Tok::Newline | Tok::Punct(";" | "," | "}") if deep == 0 => return !colon,
+                Tok::Newline if deep == 0 => {
+                    let last = i - 1;
+                    while *self.peek_at(i) == Tok::Newline {
+                        i += 1;
+                    }
+                    if !self.continues(last, i) {
+                        return !colon;
+                    }
+                    continue;
+                }
+                // A comma says nothing: it may be one of `a, b := f()`, `Pair<int, int>` or a map.
+                Tok::Punct(";" | "}") if deep == 0 => return !colon,
                 Tok::Eof => return !colon,
                 _ => {}
             }
@@ -1407,16 +1415,9 @@ impl Parser {
         }
     }
 
-    /// Whether an expression may go on after the line that ends there: behind an operator or `->`, and
-    /// before `{` or `else`.
-    fn continues(&self, end: usize) -> bool {
-        let (mut before, mut after) = (end, end);
-        while before > 0 && *self.peek_at(before) == Tok::Newline {
-            before -= 1;
-        }
-        while *self.peek_at(after) == Tok::Newline {
-            after += 1;
-        }
+    /// Whether an expression may go on over the line breaks between these two places: behind an operator
+    /// or `->`, and before `{` or `else`.
+    fn continues(&self, before: usize, after: usize) -> bool {
         let operator = match self.peek_at(before) {
             Tok::Ident(s) => s == "or" || s == "and",
             Tok::Punct(p) => {
