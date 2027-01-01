@@ -1152,6 +1152,12 @@ impl Checker<'_> {
         {
             return err(target, "text cannot be changed in place");
         }
+        if let ExprKind::Field(base, _) = &target.kind
+            && let Ty::Rec(i) = base.ty
+            && self.types.records[i].is_tuple()
+        {
+            return Err(Error::new(target.line, target.col, format!("one part of {} cannot be changed", self.types.records[i].name)).help("make new ones, as in p = (1, p.1)"));
+        }
         if let Some(n) = self.shared_root(target) {
             return err(target, constant_message(n));
         }
@@ -1638,6 +1644,10 @@ impl Checker<'_> {
                     Some(f) => f.1.clone(),
                     None => {
                         let record = &self.types.records[i];
+                        if record.is_tuple() {
+                            let e = Error::new(line, col, format!("{} has no part '{field}'", record.name)).len(field.chars().count());
+                            return Err(e.help(format!("its parts are .0 to .{}", record.fields.len() - 1)));
+                        }
                         let names: Vec<&str> = record.fields.iter().map(|f| f.0.as_str()).collect();
                         let help = closest(field, names.iter().copied()).map(|n| format!("did you mean '{n}'?")).or_else(|| (!names.is_empty()).then(|| format!("'{}' has the fields {}", record.name, names.join(", "))));
                         let e = Error::new(line, col, format!("'{}' has no field '{field}'", record.name)).len(field.chars().count());
@@ -1650,7 +1660,14 @@ impl Checker<'_> {
                 t => {
                     let e = Error::new(line, col, format!("{} has no field '{field}'", self.name_of(&t))).len(field.chars().count());
                     let long = asks_length(field) && matches!(t, Ty::Str | Ty::List(_) | Ty::Map(..));
-                    return Err(if long { e.help("write 'len(...)' around it") } else { e });
+                    let number = field.parse::<u64>().is_ok() && matches!(t, Ty::Str | Ty::List(_));
+                    return Err(if long {
+                        e.help("write 'len(...)' around it")
+                    } else if number {
+                        e.help(format!("write '[{field}]'"))
+                    } else {
+                        e
+                    });
                 }
             },
             ExprKind::Tuple(items) => {

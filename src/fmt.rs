@@ -125,7 +125,8 @@ fn pieces(src: &str, foreign: &[(usize, usize)]) -> Result<Vec<Piece>, Failure> 
 /// Reads a number as the lexer does, without working out its value.
 fn number(chars: &[char], at: &mut usize) {
     let get = |i: usize| chars.get(i).copied();
-    if get(*at) == Some('0') && matches!(get(*at + 1), Some('x' | 'b')) {
+    let part = *at > 1 && chars[*at - 1] == '.' && chars[*at - 2] != '.';
+    if !part && get(*at) == Some('0') && matches!(get(*at + 1), Some('x' | 'b')) {
         *at += 2;
         while get(*at).is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
             *at += 1;
@@ -133,7 +134,7 @@ fn number(chars: &[char], at: &mut usize) {
         return;
     }
     let (mut float, mut digits) = (false, String::new());
-    while let Some(c) = get(*at) {
+    while let Some(c) = get(*at).filter(|c| !part || c.is_ascii_digit()) {
         let exp_sign = matches!(c, '+' | '-') && digits.ends_with(['e', 'E']);
         if c.is_ascii_digit() || exp_sign {
             digits.push(c);

@@ -1,0 +1,9 @@
+p := (1, "a")
+print! p.2
+print! p.x
+p.0 = 5
+p.0 += 5
+xs := [1, 2]
+print! xs.0, "text".1
+n := 3
+print! n.0

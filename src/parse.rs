@@ -1048,7 +1048,14 @@ impl Parser {
                 self.bump();
                 // A mistake in a field or method is shown under its name, not under the dot.
                 let (line, col) = self.here();
-                let name = self.name("a field or method name")?;
+                let name = match *self.peek() {
+                    // `pair.0`
+                    Tok::Int(n) if !self.spaced() => {
+                        self.bump();
+                        n.to_string()
+                    }
+                    _ => self.name("a field or method name")?,
+                };
                 if self.is("(") && !self.spaced() {
                     let mut args = vec![e];
                     args.extend(self.call_args()?);

@@ -151,7 +151,9 @@ impl Lexer {
     fn number(&mut self) -> Result<Tok, Error> {
         let start = self.pos;
         let mut s = String::new();
-        if self.peek() == Some('0') && matches!(self.peek_at(1), Some('x' | 'b')) {
+        // `p.0.1` is part 1 of part 0, not 0.1. `0..2.5` has two dots.
+        let part = start > 1 && self.chars[start - 1] == '.' && self.chars[start - 2] != '.';
+        if !part && self.peek() == Some('0') && matches!(self.peek_at(1), Some('x' | 'b')) {
             self.bump();
             let radix = if self.bump() == Some('x') { 16 } else { 2 };
             while let Some(c) = self.peek().filter(|c| c.is_ascii_alphanumeric() || *c == '_') {
@@ -164,7 +166,7 @@ impl Lexer {
             return Ok(Tok::Int(v as i64));
         }
         let mut float = false;
-        while let Some(c) = self.peek() {
+        while let Some(c) = self.peek().filter(|c| !part || c.is_ascii_digit()) {
             let exp_sign = matches!(c, '+' | '-') && s.ends_with(['e', 'E']);
             if c.is_ascii_digit() || exp_sign {
                 s.push(c);

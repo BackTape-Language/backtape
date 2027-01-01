@@ -347,6 +347,8 @@ print! area(Shape.Rect(2.0, 3.0)), Shape.Empty
 fn divmod(a: int, b: int) -> (int, int) { return a / b, a % b }
 q, r := divmod(17, 5)
 q, r = r, q
+both := divmod(17, 5)
+print! both.0, both.1                    // or by place, counted from 0
 
 // your own filter and order; the characters of a text; decimals
 big := filter(xs, fn(x: int) -> bool { x > 1 })

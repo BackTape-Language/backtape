@@ -1,0 +1,32 @@
+// `.0`, `.1` give one of several values.
+p := (1, "a")
+print! p.0, p.1, p.0 + 1, "{p.1}{p.0}"
+fn divmod(a: int, b: int) -> (int, int) { return a / b, a % b }
+print! divmod(17, 5).1, divmod(17, 5).0 * 2
+// inside another, which is not the number 0.1, and next to a range
+n := ((1, 2.5), (3, (4, "deep")))
+print! n.0.1, n.1.1.1, n.1.0
+for i in n.0.0..n.1.0 { show! i }
+print! ""
+for x in [0.5, 1.5] { show! x + 0.25 }
+print! ""
+// in lists, maps, records, sorting and `each`
+pairs := [(3, "c"), (1, "a"), (2, "b")]
+sort(pairs, fn(a, b) { a.0 < b.0 })
+for q in pairs { show! q.1 }
+print! "", each q in pairs -> q.0 * 10
+print! pairs[1].1, { "k": (7, true) }["k"].1
+type Box { at: (int, int), all: ([int], str) }
+b := Box { at: (4, 5), all: ([1, 2], "t") }
+b.all.0[1] = 9
+push(b.all.0, 3)
+print! b.at.1, b.all.0, b.all.0[1]
+m: (int, str)? := p
+match m {
+    none => print! "none"
+    v => print! v.1
+}
+p = (p.0 + 1, p.1 + "!")
+print! p
+fn first<T, U>(x: (T, U)) -> T { x.0 }
+print! first(("x", 1)), first((2.5, 1))

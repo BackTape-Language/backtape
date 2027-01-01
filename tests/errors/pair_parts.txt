@@ -1,0 +1,24 @@
+pair_parts.bt:2:10: error: (int, str) has no part '2'
+  print! p.2
+           ^
+  help: its parts are .0 to .1
+pair_parts.bt:3:10: error: (int, str) has no part 'x'
+  print! p.x
+           ^
+  help: its parts are .0 to .1
+pair_parts.bt:4:3: error: one part of (int, str) cannot be changed
+  p.0 = 5
+    ^
+  help: make new ones, as in p = (1, p.1)
+pair_parts.bt:5:3: error: one part of (int, str) cannot be changed
+  p.0 += 5
+    ^
+  help: make new ones, as in p = (1, p.1)
+pair_parts.bt:7:11: error: [int] has no field '0'
+  print! xs.0, "text".1
+            ^
+  help: write '[0]'
+pair_parts.bt:9:10: error: int has no field '0'
+  print! n.0
+           ^
+6 mistakes
