@@ -143,6 +143,34 @@ fn modules_say_what_is_wrong_and_where() {
 }
 
 #[test]
+fn match_needs_no_brackets_after_print() {
+    let dir = scratch("print-match");
+    std::fs::write(dir.join("m.bt"), "x := 2\nprint! match x {\n    1 => \"a\"\n    else => \"b\"\n}\nprint! match x { 2 => 5  else => 7 }, 3\n").unwrap();
+    for way in [&["run", "m.bt"][..], &["run", "--interpret", "m.bt"]] {
+        assert_eq!(ok(run(&dir, env!("CARGO_BIN_EXE_bt"), way)), "b\n5 3\n");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_main_that_nothing_calls_is_noted() {
+    let dir = scratch("uncalled-main");
+    let note = "nothing calls 'main!'; a program starts at its first line, so end the file with 'main!()'";
+    for (text, printed, noted) in [
+        ("fn main!() { print! 1 }\n", "", true),
+        ("fn main!() { print! 1 }\nmain!()\n", "1\n", false),
+        ("fn main!() { print! 1 }\nprint! 2\n", "2\n", false),
+        ("fn other!() { print! 1 }\n", "", false),
+    ] {
+        std::fs::write(dir.join("m.bt"), text).unwrap();
+        let o = run(&dir, env!("CARGO_BIN_EXE_bt"), &["run", "m.bt"]);
+        assert_eq!(String::from_utf8_lossy(&o.stderr).contains(note), noted, "{text}");
+        assert_eq!(ok(o), printed, "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn new_mistakes_are_explained() {
     let dir = scratch("new-mistakes");
     let cases = [

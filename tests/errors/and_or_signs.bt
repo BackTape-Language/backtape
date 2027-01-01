@@ -1,0 +1,6 @@
+a := 1
+b := 2
+if a == 1 && b == 2 { print! 1 }
+c := a == 1 || b == 1
+print! a & & b
+assert a == 1 && b == 2

@@ -1,0 +1,17 @@
+match_arms.bt:2:18: error: expected '=>', found '->'
+  y := match x { 1 -> "a"
+                   ^
+  help: an arm of a 'match' is written 'value => result'
+match_arms.bt:4:26: error: no comma goes between the arms of a 'match'
+  z := match x { 1 => "a", else => "b" }
+                           ^^^^
+  help: put each arm on its own line
+match_arms.bt:5:28: error: no comma goes between the arms of a 'match'
+  v := match x { 1 => "a", 2 => "b", else => "c" }
+                             ^^
+  help: put each arm on its own line
+match_arms.bt:6:1: error: a 'match' is over numbers, over text or over names, not a mix
+  match x {
+  ^
+  help: the arm for everything else is written 'else => ...'
+4 mistakes

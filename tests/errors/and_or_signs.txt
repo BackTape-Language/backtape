@@ -1,0 +1,16 @@
+and_or_signs.bt:3:11: error: BackTape has no '&&'
+  if a == 1 && b == 2 { print! 1 }
+            ^^
+  help: write 'and'
+and_or_signs.bt:4:13: error: BackTape has no '||'
+  c := a == 1 || b == 1
+              ^^
+  help: write 'or'
+and_or_signs.bt:5:12: error: expected a value, found '&'
+  print! a & & b
+             ^
+and_or_signs.bt:6:1: error: 'assert' takes only one short value after it
+  assert a == 1 && b == 2
+  ^^^^^^
+  help: put the whole test in brackets: assert(x > 3), assert(x == 4, "message")
+4 mistakes

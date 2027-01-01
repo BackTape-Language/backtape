@@ -1,0 +1,4 @@
+match_underscore.bt:4:1: error: 'Light' has no variant '_'
+    _ => print! 2
+  ^
+  help: the arm for everything else is written 'else => ...'

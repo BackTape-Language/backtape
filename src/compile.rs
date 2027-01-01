@@ -198,6 +198,11 @@ pub fn compile_clib(source: &str, file: &Path, target: Target, name: &str) -> Re
 
 pub fn compile(source: &str, file: &Path, target: Target) -> Result<Module, Error> {
     let (prog, checked) = front(source, target)?;
+    // A file without statements does nothing when it runs, which surprises who comes from C, Rust or Go.
+    if prog.main.is_empty() && let Some(f) = prog.funcs.iter().find(|f| matches!(f.name.as_str(), "main!" | "main") && f.params.is_empty()) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| eprintln!("bt: note: nothing calls '{0}'; a program starts at its first line, so end the file with '{0}()'", f.name));
+    }
     finish(source, file, prog, checked, None)
 }
 

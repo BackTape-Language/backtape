@@ -718,6 +718,20 @@ impl Parser {
                 return say(i, 2, format!("BackTape has no '{sign}{sign}'"), &format!("'{sign}= 1' changes a variable, as a statement of its own"));
             }
         }
+        for (sign, name) in [("&", "and"), ("|", "or")] {
+            if at > start + 1 && is(at - 1, sign) && is(at, sign) && !tok(at).space {
+                return say(at - 1, 2, format!("BackTape has no '{sign}{sign}'"), &format!("write '{name}'"));
+            }
+        }
+        if at > start && is(at, "?") && !matches!(tok(at + 1).tok, Tok::Newline | Tok::Eof) {
+            return say(at, 1, "BackTape has no '? :'".into(), "write 'if a > b { a } else { b }', which is a value too");
+        }
+        if is(at, "->") && e.msg.starts_with("expected '=>'") {
+            return e.help_if_none("an arm of a 'match' is written 'value => result'");
+        }
+        if (start..at).any(|i| word(i) == "match") && (is(at, "=>") && e.msg.starts_with("expected '='") || word(at) == "else" && is(at - 1, ",")) {
+            return say(at, if is(at, "=>") { 2 } else { 4 }, "no comma goes between the arms of a 'match'".into(), "put each arm on its own line");
+        }
         if is(at, ":") && e.msg.starts_with("expected '{'") {
             return e.help_if_none("a block goes between '{' and '}'");
         }
@@ -1114,7 +1128,7 @@ impl Parser {
                 // `sum each ...` reads well for any name; the rest only after an effect.
                 !KEYWORDS.contains(&s.as_str())
                     || matches!(s.as_str(), "each" | "gpu")
-                    || effect && matches!(s.as_str(), "true" | "false" | "not" | "if")
+                    || effect && matches!(s.as_str(), "true" | "false" | "not" | "if" | "match")
             }
             Tok::Punct("(" | "[<" | "$") => effect,
             Tok::Punct("[") => effect,
@@ -1358,7 +1372,7 @@ impl Parser {
         }
         let source = self.iter()?;
         let filter = if self.eat_kw("where") { Some(Box::new(self.expr()?)) } else { None };
-        self.expect("->")?;
+        self.expect("->").map_err(|e| e.help("'each' makes a list, as in each x in xs -> x * 2; to do something with each value, write 'for'"))?;
         self.skip_newlines();
         let body = Box::new(self.expr()?);
         Ok(Expr::new(ExprKind::Each { var, source, filter, body, gpu }, line, col))
@@ -1444,7 +1458,8 @@ impl Parser {
             }
         }
         if usize::from(numbers) + usize::from(!texts.is_empty()) + usize::from(!cases.is_empty()) > 1 {
-            return Err(Error::new(line, col, "a 'match' is over numbers, over text or over names, not a mix".into()));
+            let e = Error::new(line, col, "a 'match' is over numbers, over text or over names, not a mix".into());
+            return Err(if cases.iter().any(|c| c.name == "_") { e.help("the arm for everything else is written 'else => ...'") } else { e });
         }
         if cases.is_empty() {
             let value = if texts.is_empty() {

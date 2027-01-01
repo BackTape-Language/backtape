@@ -277,6 +277,8 @@ gives a new list or text)
   whose first line is `// bt: wrapping` wraps everywhere. Programs decompiled from machine code wrap,
   since machine code does; C, C++ and Rust translated from source stop, as their debug builds would. A
   `gpu each` loop wraps too, because a shader cannot stop.
+- **Shifts never stop.** `<<` and `>>` use the count modulo 64, as the processor does: `1 << 64` is `1`, and bits
+  shifted out are gone. `>>` keeps the sign: `-8 >> 1` is `-4`.
 
 **Outside world:** `print! show! read! write! exists! input! eof! args! exit! clock! sleep! random!`, and for files read a piece at a time `open! create! append! lines! chunks!`
 

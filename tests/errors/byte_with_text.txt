@@ -1,0 +1,16 @@
+byte_with_text.bt:2:9: error: both sides must have the same type, found int and str (use float(), int() or str())
+  if x[0] == "a" { print! 1 }
+          ^
+  help: s[i] is the number of a byte; s[i..i + 1] is text, and "a"[0] is the number of 'a'
+byte_with_text.bt:3:8: error: both sides must have the same type, found str and int (use float(), int() or str())
+  if "a" != x[0] { print! 1 }
+         ^
+  help: s[i] is the number of a byte; s[i..i + 1] is text, and "a"[0] is the number of 'a'
+byte_with_text.bt:4:9: error: both sides must have the same type, found int and str (use float(), int() or str())
+  if x[0] == "ab" { print! 1 }
+          ^
+  help: s[i] is the number of a byte; s[i..i + 1] is text, and "a"[0] is the number of 'a'
+byte_with_text.bt:6:10: error: both sides must have the same type, found int and str (use float(), int() or str())
+  if ys[0] == "a" { print! 1 }
+           ^
+4 mistakes

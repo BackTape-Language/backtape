@@ -1,0 +1,4 @@
+none_test.bt:2:27: error: this is int?, which may be missing: use '??' or 'match' first
+    if x != none { print! x + 1 }
+                            ^
+  help: 'x ?? other' is other when x is missing; in 'match x { none => ...  v => ... }' v is never missing

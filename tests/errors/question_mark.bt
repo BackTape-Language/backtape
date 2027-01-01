@@ -1,0 +1,5 @@
+a := 1
+b := a > 0 ? 1 : 2
+print! a > 0 ? "x" : "y"
+if a > 0 ? true : false { print! 1 }
+c := a ?

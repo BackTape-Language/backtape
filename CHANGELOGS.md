@@ -12,10 +12,13 @@ The newest section is the notes of the next release.
   - `xs[1..3]`, `xs[1..]` and `xs[..3]` copy a part of a list or a text.
   - `[0; 5]` is a list of five zeros. The value is worked out for each place, so `[[0; 9]; 9]` has nine separate rows.
   - Closures may leave out types that are already known: `sort(xs, fn(a, b) { a > b })`.
+  - `print! match x { ... }` works without brackets, as `print! if ...` does.
   - New functions: `reverse`, `replace`, `starts_with`, `ends_with` and `exists!`. `input! "Name? "` asks first. A
     program that has its own function with one of these names keeps using it.
 - **Messages that say what to write instead**, for habits from other languages: `let`, `const`, `def`, `elif`, `n++`,
-  `null`, `True`, `'text'`, `xs.length`, `if x:`. A mistyped variable or command gets "did you mean".
+  `null`, `True`, `'text'`, `xs.length`, `if x:`, `&&`, `||`, `a ? b : c`, `text[0] == "a"`, `range(3)`, and `->`, `,` or
+  `_` in a `match`. A mistyped variable or command gets "did you mean". A file whose `fn main!()` nothing calls runs
+  as before, but `bt` now says why it does nothing.
 - **Fixed:** `sort(xs, rule)` left the list unsorted when the rule pushed to that list. Now `sort` orders the elements
   the list had at the start, and what was pushed follows in the order it came, not compared. If the
   rule takes elements away, the first of the sorted ones stay, as many as the list still holds. A rule that also does

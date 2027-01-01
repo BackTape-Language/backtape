@@ -1,0 +1,4 @@
+range_of_one.bt:1:10: error: 'range' does not work with (int)
+  for i in range(3) { print! i }
+           ^^^^^
+  help: write 0..n, as in for i in 0..n
