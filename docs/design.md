@@ -9,7 +9,9 @@ rewind arenas, code style 1 (cassette symbols), the platforms, BSD-3, the instal
 - One crate `backtape`, one binary `bt`, **zero dependencies** (small compiler, no supply chain).
 - Own front end, own IR, own code generators, own object writers and linker. No clang, no LLVM.
 - The runtime (strings, lists, arenas, printing, files, threads, GPU) is `src/prelude.bt`,
-  written in BackTape. Dead functions are dropped, so binaries carry only what they use.
+  written in BackTape. Dead functions are dropped, so binaries carry only what they use. The front end only reads
+  the first line of each function (`parse::library`). The lowerer has a body parsed and checked when something calls it
+  (`check::Reader`). A test compares that with parsing and checking the whole file, for every target.
 - One semantics: the interpreter runs the same IR the native back ends compile.
 
 ```

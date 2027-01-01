@@ -58,6 +58,59 @@ pub fn parse(src: &str, prog: &mut Program, prelude: bool, os: &[&str]) -> Resul
     if errors.is_empty() { Ok(()) } else { Err(Error::many(errors)) }
 }
 
+/// Parses the prelude, but keeps the functions in it unread, as most programs use few of them. Every item starts
+/// on a line of its own and ends at a line that is indented as much, which a test holds the prelude to.
+pub fn library(src: &'static str, prog: &mut Program, os: &[&str]) -> Result<(), Error> {
+    let mut lines = (1u32..).zip(src.split_inclusive('\n'));
+    let mut at = 0;
+    let mut indent = "";
+    while let Some((line, text)) = lines.next() {
+        let start = at;
+        at += text.len();
+        if text.trim_end() == "}" {
+            indent = ""; // the end of an `os` block
+            continue;
+        }
+        let Some(item) = text.trim_end().strip_prefix(indent).filter(|t| !t.is_empty() && !t.starts_with("//")) else { continue };
+        let col = indent.len() as u32 + 1;
+        // Goes on to the line that closes this item.
+        let mut close = |at: &mut usize| {
+            for (_, text) in lines.by_ref() {
+                *at += text.len();
+                if text.trim_end().strip_prefix(indent) == Some("}") {
+                    return Ok(());
+                }
+            }
+            Err(Error::new(line, col, "this is not closed".into()))
+        };
+        if item.starts_with("fn ") {
+            if !item.ends_with('}') {
+                close(&mut at)?;
+            }
+            let unread = &src[start + indent.len()..at];
+            let Some(brace) = unread.find('{') else { return Err(Error::new(line, col, "this function has no body".into())) };
+            let mut f = function(&format!("{}{{}}", &unread[..brace]), line, col)?;
+            f.unread = Some(unread);
+            prog.funcs.push(f);
+        } else if item.starts_with("os ") {
+            if item.split('"').skip(1).step_by(2).any(|tag| os.contains(&tag)) {
+                indent = "    ";
+            } else {
+                close(&mut at)?;
+            }
+        } else {
+            let mut p = Parser { toks: lex(item, line, col)?, pos: 0, prelude: true, nest: 0, names: Names::default(), errors: Vec::new() };
+            p.items(prog, os, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// One function of the prelude.
+pub fn function(src: &str, line: u32, col: u32) -> Result<Func, Error> {
+    Parser { toks: lex(src, line, col)?, pos: 0, prelude: true, nest: 0, names: Names::default(), errors: Vec::new() }.func()
+}
+
 /// Programs cannot name the runtime's functions: some touch files without ending in `!`.
 fn ours(toks: &[Token]) -> Result<(), Error> {
     for t in toks {
@@ -334,7 +387,7 @@ impl Parser {
         let params = params.into_iter().filter_map(|(name, ty)| Some((name, ty?))).collect();
         self.names.generics.clear();
         let module = self.names.module.clone();
-        Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false, module, generics })
+        Ok(Func { name, params, ret, body, line, prelude: self.prelude, exported: false, module, generics, unread: None })
     }
 
     /// `(a: int) -> int { ... }`, for functions and closures.

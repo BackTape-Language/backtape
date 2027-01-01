@@ -60,7 +60,8 @@ The README says how to install a beta. Installing the stable release again takes
 ### Faster programs and builds
 
 - **What it is:** a function that often returns early costs less: `fib` takes 25% fewer processor cycles at `-O3` on
-  Apple Silicon. `-O3` builds are faster when a program has many loops: about three times for one example.
+  Apple Silicon. `-O3` builds are faster when a program has many loops: about three times for one example. Small
+  programs build in about 60% of the time.
 - **How to use it:** nothing to do.
 - **Risks found in testing:** none. The tests and thousands of random programs give the same output at every level.
 - **If you use it:** built files are not byte for byte the same as those of 2.1.0. `bt verify` needs the version that

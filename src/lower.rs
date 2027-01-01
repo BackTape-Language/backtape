@@ -3,7 +3,7 @@
 
 use crate::Error;
 use crate::ast::*;
-use crate::check::{Checked, expr_unshareable, walk_expr};
+use crate::check::{Reader, Checked, expr_unshareable, walk_expr};
 use crate::ir::{BinK, Block, Import, Inst, Module, Op, Term, UnK, V};
 use crate::ir;
 use crate::trips::{Trips, print_frees};
@@ -305,13 +305,20 @@ impl<'a> Lowerer<'a> {
         lw.module.funcs[main_id] = ir::Func { name: "main".into(), params: 0, nvregs: cx.nv, blocks: cx.blocks };
         lw.module.main = main_id;
 
+        let mut reader = None;
         while let Some(id) = lw.queue.pop() {
             let name = lw.module.funcs[id].name.clone();
             if let Some(f) = lw.generated.get(&name).cloned() {
                 lw.func(id, &f)?;
             } else {
                 let f = lw.sources[&name];
-                lw.func(id, f)?;
+                match f.unread {
+                    Some(source) => {
+                        let f = reader.get_or_insert_with(|| Reader::new(&prog.externs, checked)).read(f, source)?;
+                        lw.func(id, &f)?;
+                    }
+                    None => lw.func(id, f)?,
+                }
             }
         }
         Ok(lw.module)
@@ -522,7 +529,7 @@ impl<'a> Lowerer<'a> {
             return Ok(name);
         }
         // Reserve the name first: a record may contain a list of itself.
-        self.generated.insert(name.clone(), Func { name: String::new(), params: Vec::new(), ret: None, body: Vec::new(), line: 1, prelude: true, exported: false, module: String::new(), generics: Vec::new() });
+        self.generated.insert(name.clone(), Func { name: String::new(), params: Vec::new(), ret: None, body: Vec::new(), line: 1, prelude: true, exported: false, module: String::new(), generics: Vec::new(), unread: None });
         let src = match kind {
             Helper::Promote => self.promote_source(&name, ty)?,
             Helper::Show => self.show_source(&name, ty)?,
