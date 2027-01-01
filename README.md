@@ -191,6 +191,7 @@ said := match name { "tape", "cassette" => "music"  else => "?" }     // the who
 
 // parts of lists and text, and lists of one value
 print! xs[1..3], xs[8..], name[..2]      // each is a copy
+xs += [7, 8]                             // adds to the end of the same list; xs + [7, 8] makes a new one
 row := [0; 5]                            // [0, 0, 0, 0, 0]
 grid := [[0; 9]; 9]                      // nine separate rows: the value is worked out for each place
 

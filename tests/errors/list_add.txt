@@ -1,0 +1,26 @@
+list_add.bt:2:7: error: expected [int], found int
+  xs += 3
+        ^
+  help: '+=' adds the values of another list; put one value in [ ], or use 'push'
+list_add.bt:3:8: error: expected int, found str
+  xs += ["a"]
+         ^
+list_add.bt:4:1: error: this operator does not work on [int]
+  xs -= [1]
+  ^
+list_add.bt:6:1: error: 'fixed' is a $ constant and cannot change
+  fixed += [2]
+  ^
+list_add.bt:9:5: error: 'box' is a $ constant and cannot change; change a copy of it
+  box.items += [2]
+      ^
+list_add.bt:10:25: error: an 'each' body cannot change variables from outside it
+  ys := each x in xs -> { xs += [x]; x }
+                          ^
+list_add.bt:12:1: error: this operator does not work on {int: int}
+  m += {3: 4}
+  ^
+list_add.bt:13:1: error: 'gone' does not exist; use ':=' to create it
+  gone += [1]
+  ^^^^
+8 mistakes
