@@ -1374,8 +1374,46 @@ impl Parser {
         let filter = if self.eat_kw("where") { Some(Box::new(self.expr()?)) } else { None };
         self.expect("->").map_err(|e| e.help("'each' makes a list, as in each x in xs -> x * 2; to do something with each value, write 'for'"))?;
         self.skip_newlines();
-        let body = Box::new(self.expr()?);
+        let body = Box::new(if self.starts_block() { self.block()? } else { self.expr()? });
         Ok(Expr::new(ExprKind::Each { var, source, filter, body, gpu }, line, col))
+    }
+
+    /// Whether the `{` here opens statements and not a map: its first line has a `:=`, or no `:`.
+    fn starts_block(&self) -> bool {
+        if !self.is("{") {
+            return false;
+        }
+        let (mut i, mut deep, mut colon) = (1, 0, false);
+        while *self.peek_at(i) == Tok::Newline {
+            i += 1;
+        }
+        if matches!(self.peek_at(i), Tok::Punct("}")) {
+            return false;
+        }
+        loop {
+            match self.peek_at(i) {
+                Tok::Punct("(" | "[" | "{" | "[<") => deep += 1,
+                Tok::Punct(")" | "]" | "}" | ">]") if deep > 0 => deep -= 1,
+                Tok::Punct(":=") if deep == 0 => return true,
+                Tok::Punct(":") if deep == 0 => colon = true,
+                Tok::Newline | Tok::Punct(";" | "," | "}") if deep == 0 => return !colon,
+                Tok::Eof => return !colon,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    /// Statements that end in a value, as one expression: a `match` with only an `else`.
+    fn block(&mut self) -> R<Expr> {
+        let (line, col) = self.here();
+        let mut body = self.braces()?;
+        if matches!(&body[..], [Stmt::Expr(_)])
+            && let Some(Stmt::Expr(only)) = body.pop()
+        {
+            return Ok(only);
+        }
+        Ok(Expr::new(ExprKind::Match(Box::new(Expr::new(ExprKind::Int(0), line, col)), Vec::new(), body), line, col))
     }
 
     /// `match n { 1, 2 => stmt  3 => { ... }  else => ... }`

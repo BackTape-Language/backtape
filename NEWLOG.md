@@ -20,6 +20,10 @@ The README says how to install a beta. Installing the stable release again takes
     else => print! "what?" }                        // match on text
   xs := [3, 1, 2]
   sort(xs, fn(a, b) { a > b })                      // largest first; no types needed
+  sizes := each x in xs -> {                        // several statements; the last one is the value
+    half := x / 2
+    if half > 9 { 9 } else { half }
+  }
   ```
 
   New functions: `reverse`, `replace`, `starts_with`, `ends_with` and `exists!`. `input! "Name? "` asks first.

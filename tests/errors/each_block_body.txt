@@ -1,0 +1,18 @@
+each_block_body.bt:1:25: error: this gives no value
+  xs := each x in 0..2 -> { y := x }
+                          ^
+each_block_body.bt:2:1: error: an 'each' body cannot return
+  ys := each x in 0..2 -> { return 3; x }
+  ^
+each_block_body.bt:3:27: error: an 'each' body runs in parallel and cannot call 'print!'
+  zs := each x in 0..2 -> { print! x; x }
+                            ^
+each_block_body.bt:6:3: error: an 'each' body cannot change lists or maps
+    sort(parts)
+    ^
+  help: change them in a function of their own, and call that here
+each_block_body.bt:7:1: error: an 'each' body cannot change lists or records
+    parts[0] = "c"
+  ^
+  help: change them in a function of their own, and call that here
+5 mistakes
