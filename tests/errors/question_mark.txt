@@ -1,0 +1,17 @@
+question_mark.bt:2:12: error: BackTape has no '? :'
+  b := a > 0 ? 1 : 2
+             ^
+  help: write 'if a > b { a } else { b }', which is a value too
+question_mark.bt:3:14: error: BackTape has no '? :'
+  print! a > 0 ? "x" : "y"
+               ^
+  help: write 'if a > b { a } else { b }', which is a value too
+question_mark.bt:4:10: error: BackTape has no '? :'
+  if a > 0 ? true : false { print! 1 }
+           ^
+  help: write 'if a > b { a } else { b }', which is a value too
+question_mark.bt:5:8: error: expected end of line, found '?'
+  c := a ?
+         ^
+  help: write one statement on each line, or separate them with ';'
+4 mistakes

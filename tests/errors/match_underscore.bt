@@ -1,0 +1,5 @@
+enum Light { Red, Green }
+match Light.Red {
+  Red => print! 1
+  _ => print! 2
+}

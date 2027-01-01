@@ -1,0 +1,9 @@
+each_block.bt:1:16: error: expected '->', found '{'
+  each i in 0..3 { print! i }
+                 ^
+  help: 'each' makes a list, as in each x in xs -> x * 2; to do something with each value, write 'for'
+each_block.bt:2:22: error: expected '->', found '{'
+  xs := each i in 0..3 { i * 2 }
+                       ^
+  help: 'each' makes a list, as in each x in xs -> x * 2; to do something with each value, write 'for'
+2 mistakes

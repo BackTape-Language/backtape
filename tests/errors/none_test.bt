@@ -1,0 +1,4 @@
+fn f!(x: int?) {
+  if x != none { print! x + 1 }
+}
+f!(3)

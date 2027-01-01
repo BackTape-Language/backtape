@@ -1415,6 +1415,7 @@ impl Checker<'_> {
             } else {
                 match variants.iter().position(|v| v.0 == case.name) {
                     Some(tag) => (tag, case.binds.clone()),
+                    None if case.name == "_" => return Err(Error::new(case.line, 1, format!("'{name}' has no variant '_'")).help("the arm for everything else is written 'else => ...'")),
                     None => return fail(case.line, 1, format!("'{name}' has no variant '{}'", case.name)),
                 }
             };
@@ -1583,14 +1584,26 @@ impl Checker<'_> {
                     return Ok(Ty::Bool);
                 }
                 if let Some(t) = [&ta, &tb].into_iter().find(|t| self.types.inner(t).is_some()) {
-                    return fail(format!("this is {}, which may be missing: use '??' or 'match' first", self.name_of(t)));
+                    let name = [&**a, &**b].into_iter().find_map(|e| if let ExprKind::Var(n) = &e.kind { (e.ty == *t).then_some(n.as_str()) } else { None });
+                    let e = Error::new(line, col, format!("this is {}, which may be missing: use '??' or 'match' first", self.name_of(t)));
+                    return Err(match name {
+                        Some(n) => e.help(format!("'{n} ?? other' is other when {n} is missing; in 'match {n} {{ none => ...  v => ... }}' v is the value inside")),
+                        None => e,
+                    });
                 }
                 if ta != tb && ta != Ty::Never && tb != Ty::Never {
-                    return fail(format!(
+                    let e = Error::new(line, col, format!(
                         "both sides must have the same type, found {} and {} (use float(), int() or str())",
                         self.name_of(&ta),
                         self.name_of(&tb)
                     ));
+                    // `s[0] == "a"`
+                    let byte = |e: &Expr| matches!(&e.kind, ExprKind::Index(s, _) if s.ty == Ty::Str);
+                    return Err(if ta == Ty::Str && byte(b) || tb == Ty::Str && byte(a) {
+                        e.help("s[i] is the number of a byte; s[i..i + 1] is text, and \"a\"[0] is the number of 'a'")
+                    } else {
+                        e
+                    });
                 }
                 let ok = match op {
                     BinOp::Eq | BinOp::Ne => self.comparable(&ta, &mut HashSet::new()),
@@ -2233,6 +2246,7 @@ impl Checker<'_> {
                 if known.contains(&name) {
                     let e = Error::new(line, col, format!("'{name}' does not work with ({})", given.join(", "))).len(name.chars().count());
                     return Err(match (name, types.first()) {
+                        ("range", Some(Int)) if types.len() == 1 => e.help("write 'for i in 0..n' to count, or range(0, n) for a list"),
                         ("push", Some(Ty::List(t))) => e.help(format!("the list holds {}, so push {}", self.name_of(t), self.name_of(t))),
                         _ => e,
                     });

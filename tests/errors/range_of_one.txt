@@ -1,0 +1,9 @@
+range_of_one.bt:1:10: error: 'range' does not work with (int)
+  for i in range(3) { print! i }
+           ^^^^^
+  help: write 'for i in 0..n' to count, or range(0, n) for a list
+range_of_one.bt:2:7: error: 'range' does not work with (int)
+  xs := range(3)
+        ^^^^^
+  help: write 'for i in 0..n' to count, or range(0, n) for a list
+2 mistakes
