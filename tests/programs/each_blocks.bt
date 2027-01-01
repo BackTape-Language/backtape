@@ -18,6 +18,12 @@ print! each x in 0..2 -> {
 }
 print! each x in 0..2 -> { x +
     1: x }
+print! each x in 0..2 -> { x **
+
+    // a note
+    2: x }
+print! each x in 0..2 -> { if x > 0 { 5 }
+    else { 6 }: x }
 empty: [{ str: int }] := each x in 0..2 -> {}
 print! empty
 // a type with a comma in it, for the first name
