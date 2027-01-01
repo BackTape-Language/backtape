@@ -1938,6 +1938,12 @@ impl<'a> Lowerer<'a> {
                 let f = if float(&ty) { "__fixed_float" } else { "__fixed_int" };
                 self.call(cx, f, a, true)?
             }
+            "__hex" => self.call(cx, "__hex_int", a, true)?,
+            "__pad" => {
+                let s = self.to_str(cx, a[0], &ty)?;
+                let fill = if matches!(ty, Ty::Int | Ty::Float) && a[2] == Op::C(0) { Op::C(1) } else { a[2] };
+                self.call(cx, "__pad_str", vec![s, a[1], fill], true)?
+            }
             "sort" if a.len() == 2 => self.call(cx, "__sort_by", a, false)?,
             "sort" => {
                 let f = match elem {

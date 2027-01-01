@@ -22,6 +22,7 @@ The README says how to install a beta. Installing the stable release again takes
   sort(xs, fn(a, b) { a > b })                      // largest first; no types needed
   pair := ("Ada", 36)
   print! pair.0                                     // one of several values, counted from 0
+  print! "{"Ada":8}{36:5}{0.5:8.2}"                 // columns 8, 5 and 8 wide
   sizes := each x in xs -> {                        // several statements; the last one is the value
     half := x / 2
     if half > 9 { 9 } else { half }

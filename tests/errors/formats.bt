@@ -1,0 +1,10 @@
+n := 1
+print! "{n:}"
+print! "{n:abc}"
+print! "{n:>8}"
+print! "{n:.x}"
+print! "{n:.2x}"
+print! "{n:.31}"
+print! "{n:0}"
+print! "{n:1001}"
+print! "{n:99999999999999999999}"

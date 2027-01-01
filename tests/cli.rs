@@ -203,7 +203,7 @@ fn new_mistakes_are_explained() {
         ("a, a := (1, 2)\n", "'a' already exists"),
         ("a, b := $ (1, 2)\nc := $ a + 1\n", "'a' does not exist"),
         ("x := [fn() -> int { 1 }] == []\n", "this operator does not work on [fn() -> int]"),
-        ("print! \"{1.5:.}\"\n", "after ':' write the number of decimals"),
+        ("print! \"{1.5:.}\"\n", "this is not a way to show a value"),
         ("print! \"{\"a\":.2}\"\n", "only numbers have decimals"),
         ("for c in 5 { }\n", "can only loop over"),
         ("xs := [1]\nsort(xs, fn(a: int) -> bool { true })\n", "does not work with"),

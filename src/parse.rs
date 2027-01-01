@@ -1171,8 +1171,10 @@ impl Parser {
                             }
                             let mut sub = Parser { toks, pos: 0, prelude: self.prelude, nest: self.nest, names, errors: Vec::new() };
                             let mut e = sub.expr()?;
-                            if sub.eat(":") {
-                                e = sub.decimals(e)?;
+                            if sub.is(":") {
+                                let from = (sub.here().1 - c) as usize + 1;
+                                e = Self::shown(e, code.chars().skip(from).collect::<String>().trim())?;
+                                sub.pos = sub.toks.len() - 1;
                             }
                             if !matches!(sub.peek(), Tok::Newline | Tok::Eof) {
                                 return sub.err(format!("unexpected {} inside {{...}}", sub.found()));
@@ -1308,16 +1310,35 @@ impl Parser {
         }
     }
 
-    /// The `.2` of `{x:.2}`.
-    fn decimals(&mut self, value: Expr) -> R<Expr> {
+    /// What comes after the `:` of `{x:8.2}`: `0` for zeros in front, a width, `.` and decimals, `x` for hexadecimal.
+    fn shown(value: Expr, how: &str) -> R<Expr> {
         let (line, col) = (value.line, value.col);
-        let dot = self.eat(".");
-        match self.bump() {
-            Tok::Int(n @ 0..=30) if dot => {
-                let n = Expr::new(ExprKind::Int(n), line, col);
-                Ok(Expr::new(ExprKind::Call("__fixed".into(), vec![value, n]), line, col))
-            }
-            _ => Err(Error::new(line, col, "after ':' write the number of decimals, as in {x:.2}".into())),
+        let fail = |help: &str| Err(Error::new(line, col, "this is not a way to show a value".into()).help(help));
+        let all = "a width {n:8}, decimals {x:.2}, both {x:8.2}, zeros in front {n:04}, hexadecimal {n:x}";
+        let (rest, hex) = how.strip_suffix('x').map_or((how, false), |r| (r, true));
+        let (wide, decimals) = rest.split_once('.').map_or((rest, None), |(w, d)| (w, Some(d)));
+        let number = |s: &str, most: i64| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok()).flatten().filter(|n| *n <= most);
+        let call = |name: &str, args: Vec<Expr>| Expr::new(ExprKind::Call(name.into(), args), line, col);
+        let int = |n| Expr::new(ExprKind::Int(n), line, col);
+        if how.is_empty() || hex && decimals.is_some() {
+            return fail(all);
+        }
+        // How to fill a width: 0 as the type says, 1 in front, 2 in front with zeros.
+        let fill = if wide.len() > 1 && wide.starts_with('0') { 2 } else { i64::from(hex || decimals.is_some()) };
+        let mut out = value;
+        if let Some(d) = decimals {
+            let Some(n) = number(d, 30) else { return fail(if number(d, i64::MAX).is_some() { "at most 30 decimals" } else { all }) };
+            out = call("__fixed", vec![out, int(n)]);
+        }
+        if hex {
+            out = call("__hex", vec![out]);
+        }
+        if wide.is_empty() {
+            return Ok(out);
+        }
+        match number(wide, 1000) {
+            Some(n) if n > 0 => Ok(call("__pad", vec![out, int(n), int(fill)])),
+            _ => fail(if wide.bytes().all(|b| b.is_ascii_digit()) { "a width is 1 to 1000" } else { all }),
         }
     }
 

@@ -1188,6 +1188,50 @@ fn __digits_mul(digits: int, len: int, by: int) -> int {
     len
 }
 
+// The 64 bits of `v` in hexadecimal, without zeros in front.
+fn __hex_int(v: int) -> int {
+    end := __global(0) + 70656 + 64
+    at := end
+    while true {
+        d := v & 15
+        at -= 1
+        if d < 10 { poke8(at, 48 + d) } else { poke8(at, 87 + d) }
+        v = ushr(v, 4)
+        if v == 0 { break }
+    }
+    __str_from(at, end - at)
+}
+
+// `s` with spaces after it (fill 0), spaces before it (1) or zeros after its sign (2), until it has `width` characters.
+fn __pad_str(s: int, width: int, fill: int) -> int {
+    n := peek64(s + 8)
+    i := 0
+    while i < n {
+        if peek8(s + 16 + i) & 192 != 128 { width -= 1 }
+        i += 1
+    }
+    if width <= 0 { return s }
+    out := __str_new(n + width)
+    sign := 0
+    mark := 32
+    if fill == 2 {
+        if peek8(s + 16) == 45 { sign = 1 }
+        // not before `inf` and `nan`
+        first := peek8(s + 16 + sign)
+        if first != 105 and first != 110 { mark = 48 } else { sign = 0 }
+    }
+    from := 0
+    if fill == 0 { from = n } else { from = sign }
+    __copy1(out + 16, s + 16, from)
+    i = 0
+    while i < width {
+        poke8(out + 16 + from + i, mark)
+        i += 1
+    }
+    __copy1(out + 16 + from + width, s + 16 + from, n - from)
+    out
+}
+
 fn __fixed_places(places: int) -> int {
     if places < 0 { return 0 }
     if places > 30 { return 30 }

@@ -1,0 +1,14 @@
+format_types.bt:1:10: error: only whole numbers have hexadecimal digits
+  print! "{1.5:x}"
+           ^
+format_types.bt:2:10: error: only numbers can have zeros in front
+  print! "{"a":04}"
+           ^
+format_types.bt:3:10: error: only numbers have decimals
+  print! "{"a":.2}"
+           ^
+format_types.bt:4:10: error: [int] has no width
+  print! "{[1, 2]:8}"
+           ^
+  help: put str(...) around it
+4 mistakes
