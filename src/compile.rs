@@ -203,7 +203,11 @@ pub fn compile(source: &str, file: &Path, target: Target) -> Result<Module, Erro
     let empty = prog.main.iter().all(|s| matches!(s, Stmt::Let { name, .. } if name.contains('.')));
     if empty && let Some(f) = prog.funcs.iter().find(|f| matches!(f.name.as_str(), "main!" | "main") && f.params.is_empty()) {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| eprintln!("bt: note: nothing calls '{0}'; a program starts at its first line, so end the file with '{0}()'", f.name));
+        ONCE.call_once(|| {
+            use std::io::Write;
+            // A note that cannot be written must not stop the build, as `eprintln!` would.
+            let _ = writeln!(std::io::stderr(), "bt: note: nothing calls '{0}'; a program starts at its first line, so end the file with '{0}()'", f.name);
+        });
     }
     finish(source, file, prog, checked, None)
 }
