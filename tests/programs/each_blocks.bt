@@ -29,6 +29,7 @@ print! empty
 // a type with a comma in it, for the first name
 type Pair<A, B> { first: A, second: B }
 print! each x in 0..3 -> { p: Pair<int, int> := Pair { first: x, second: 5 }; p.first + p.second }
+print! each x in 0..2 -> { fn() -> Pair<int, int> { Pair { first: x, second: 0 } }().first: x }
 // text, a filter, loops, two names at once, one inside another
 print! each w in ["b a", "c", ""] where len(w) > 0 -> {
     parts := split(w, " ")
