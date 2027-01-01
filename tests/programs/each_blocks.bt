@@ -16,8 +16,13 @@ print! each x in 0..2 -> {
     "a": x,
     "b": if x > 0 { 1 } else { 2 }
 }
+print! each x in 0..2 -> { x +
+    1: x }
 empty: [{ str: int }] := each x in 0..2 -> {}
 print! empty
+// a type with a comma in it, for the first name
+type Pair<A, B> { first: A, second: B }
+print! each x in 0..3 -> { p: Pair<int, int> := Pair { first: x, second: 5 }; p.first + p.second }
 // text, a filter, loops, two names at once, one inside another
 print! each w in ["b a", "c", ""] where len(w) > 0 -> {
     parts := split(w, " ")
