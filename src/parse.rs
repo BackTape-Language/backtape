@@ -1405,8 +1405,7 @@ impl Parser {
                 Tok::Punct(":") if deep == 0 => colon = true,
                 // The comma of `p: Pair<int, int> := ...`, or the one after a map's first value.
                 Tok::Punct(",") if deep == 0 && colon => {}
-                // An operator at the end of a line continues on the next one.
-                Tok::Newline if deep == 0 && self.operator_at(i - 1) => {}
+                Tok::Newline if deep == 0 && self.continues(i) => {}
                 Tok::Newline | Tok::Punct(";" | "," | "}") if deep == 0 => return !colon,
                 Tok::Eof => return !colon,
                 _ => {}
@@ -1415,13 +1414,24 @@ impl Parser {
         }
     }
 
-    /// Whether the token there is an operator between two values.
-    fn operator_at(&self, i: usize) -> bool {
-        match self.peek_at(i) {
-            Tok::Ident(s) => s == "or" || s == "and",
-            Tok::Punct(p) => matches!(*p, "==" | "!=" | "<" | "<=" | ">" | ">=" | "??" | "|" | "^" | "&" | "<<" | ">>" | "+" | "-" | "*" | "/" | "%"),
-            _ => false,
+    /// Whether an expression may go on after the line that ends there: behind an operator or `->`, and
+    /// before `{` or `else`.
+    fn continues(&self, end: usize) -> bool {
+        let (mut before, mut after) = (end, end);
+        while before > 0 && *self.peek_at(before) == Tok::Newline {
+            before -= 1;
         }
+        while *self.peek_at(after) == Tok::Newline {
+            after += 1;
+        }
+        let operator = match self.peek_at(before) {
+            Tok::Ident(s) => s == "or" || s == "and",
+            Tok::Punct(p) => {
+                matches!(*p, "==" | "!=" | "<" | "<=" | ">" | ">=" | "??" | "|" | "^" | "&" | "<<" | ">>" | "+" | "-" | "*" | "**" | "/" | "%" | "->")
+            }
+            _ => false,
+        };
+        operator || matches!(self.peek_at(after), Tok::Punct("{")) || matches!(self.peek_at(after), Tok::Ident(s) if s == "else")
     }
 
     /// Statements that end in a value, as one expression: a `match` with only an `else`.
