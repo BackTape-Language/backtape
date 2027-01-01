@@ -1,0 +1,25 @@
+// min and max on text, in the order of `<`
+print! min("pear", "apple"), max("pear", "apple")
+print! min("a", "ab"), max("a", "ab"), min("", "x") == "", max("same", "same")
+names := ["Cy", "Ada", "bo", "Bo"]
+print! min(names), max(names), names.min()
+print! min(["one"]), max(split("x y z y", " "))
+// a text that is made in a loop or a function lives on after it
+fn first(n: int) -> str {
+    words: [str] := []
+    for i in 0..n { push(words, "w{(i * 7) % 10}") }
+    min(words)
+}
+low := "zzz"
+high := ""
+for i in 0..1000 {
+    w := "k{(i * 37) % 1000:04}"
+    low = min(low, w)
+    high = max(w, high)
+}
+print! first(9), low, high
+print! max(each i in 0..50 -> "{i:03}")
+found: {str: str} := {}
+for i in 0..20 { found["best"] = max(found.get("best", ""), "v{i % 13:02}") }
+print! found
+print! min(3, 2), max([1.5, 2.5])

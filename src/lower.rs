@@ -1882,13 +1882,16 @@ impl<'a> Lowerer<'a> {
                 }
             }
             "min" | "max" if a.len() == 1 => {
-                let f = format!("__{name}_{}", if float(&elem) { "float" } else { "int" });
+                let f = format!("__{name}_{}", if float(&elem) { "float" } else if elem == Ty::Str { "str" } else { "int" });
                 let place = self.place(cx, e.line);
                 self.call(cx, &f, vec![a[0], place], true)?
             }
             "min" | "max" => {
                 let k = if float(&ty) { BinK::FLt } else { BinK::Lt };
-                let (x, y) = if name == "min" { (a[1], a[0]) } else { (a[0], a[1]) };
+                let (mut x, mut y) = if name == "min" { (a[1], a[0]) } else { (a[0], a[1]) };
+                if ty == Ty::Str {
+                    (x, y) = (self.call(cx, "__str_cmp", vec![x, y], true)?, Op::C(0));
+                }
                 // second when `x < y`
                 let c = cx.bin(k, x, y);
                 let d = cx.reg();
