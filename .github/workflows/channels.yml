@@ -45,7 +45,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       channel: ${{ steps.name.outputs.channel }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Keep nightly level with main
@@ -93,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: CircleCI passed on this very commit
         run: dist/circleci-result.sh "$SHA"
         env:
@@ -114,7 +114,7 @@ jobs:
     outputs:
       ask: ${{ needs.plan.outputs.channel == 'stable' && inputs.dry_run != true }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: needs.plan.outputs.channel == 'stable' && inputs.dry_run != true
         continue-on-error: true # GitHub sends a message of its own
         run: python3 dist/bot.py ask "$GITHUB_RUN_ID"
@@ -152,7 +152,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 dist/bot.py yeet "$VERSION"
         env:
           VERSION: ${{ needs.plan.outputs.version }}
