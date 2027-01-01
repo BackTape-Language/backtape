@@ -750,7 +750,7 @@ def fuzz_lists(first, count, make=list_loops, target=None):
                     built = timed("building", [BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 900)
                 except subprocess.TimeoutExpired:
                     print(f"seed {seed} of {make.__name__}: {' '.join(flags)} is still building after 900 s", flush=True)
-                    raise
+                    return seed, False, 0
                 try:
                     said.append(timed("running", [exe], d, 3 if make is pair_loops and not said else 60, avx) if built[0] == 0 else ("build", built[2]))
                 except subprocess.TimeoutExpired:
@@ -760,7 +760,10 @@ def fuzz_lists(first, count, make=list_loops, target=None):
             # When several threads stop at once, their messages mix in another way each time.
             if "each i in" in make(seed) and said[0][0] not in (0, "build"):
                 said = [(s[0],) for s in said]
-            return seed, all(s == said[0] for s in said) and said[0][0] != "build" and "DIFFERENT" not in str(said[0][1:2]), said[0][0]
+            good = all(s == said[0] for s in said) and said[0][0] != "build" and "DIFFERENT" not in str(said[0][1:2])
+            if not good:
+                print(f"seed {seed} of {make.__name__}: not the same every way", flush=True)  # now, as the others may take long
+            return seed, good, said[0][0]
     # macOS checks each new program for about 0.3 seconds before its first run, and only waits meanwhile.
     with ThreadPoolExecutor(12 if platform.system() == "Darwin" else 4) as pool:
         results = list(pool.map(one, range(first, first + count)))
