@@ -1403,11 +1403,24 @@ impl Parser {
                 Tok::Punct(")" | "]" | "}" | ">]") if deep > 0 => deep -= 1,
                 Tok::Punct(":=") if deep == 0 => return true,
                 Tok::Punct(":") if deep == 0 => colon = true,
+                // The comma of `p: Pair<int, int> := ...`, or the one after a map's first value.
+                Tok::Punct(",") if deep == 0 && colon => {}
+                // An operator at the end of a line continues on the next one.
+                Tok::Newline if deep == 0 && self.operator_at(i - 1) => {}
                 Tok::Newline | Tok::Punct(";" | "," | "}") if deep == 0 => return !colon,
                 Tok::Eof => return !colon,
                 _ => {}
             }
             i += 1;
+        }
+    }
+
+    /// Whether the token there is an operator between two values.
+    fn operator_at(&self, i: usize) -> bool {
+        match self.peek_at(i) {
+            Tok::Ident(s) => s == "or" || s == "and",
+            Tok::Punct(p) => matches!(*p, "==" | "!=" | "<" | "<=" | ">" | ">=" | "??" | "|" | "^" | "&" | "<<" | ">>" | "+" | "-" | "*" | "/" | "%"),
+            _ => false,
         }
     }
 
