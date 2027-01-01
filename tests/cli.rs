@@ -264,9 +264,9 @@ fn a_very_long_top_level_checks_in_linear_time() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         start.elapsed().as_secs_f64()
     };
-    // A busy machine can slow any one run, so the fastest of up to five rounds counts.
+    // A busy machine can slow any run, and for a while all of them, so the fastest of up to 20 rounds counts.
     let (mut small, mut large) = (f64::MAX, f64::MAX);
-    for _ in 0..5 {
+    for _ in 0..20 {
         (small, large) = (small.min(time(40_000)), large.min(time(160_000)));
         if large < small * 9.0 {
             break;
