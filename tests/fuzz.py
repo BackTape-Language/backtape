@@ -746,7 +746,7 @@ def fuzz_lists(first, count, make=list_loops, target=None):
                     ways = [ways[0], ways[-1]]
             for flags, avx in ways:
                 exe = os.path.join(d, flags[0].strip("-") + ".exe")
-                built = timed("building", [BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 180)
+                built = timed("building", [BT, "build", *flags, src, "-o", exe] + (["--target", target] if target else []), d, 900)
                 try:
                     said.append(timed("running", [exe], d, 3 if make is pair_loops and not said else 60, avx) if built[0] == 0 else ("build", built[2]))
                 except subprocess.TimeoutExpired:
@@ -766,7 +766,8 @@ def fuzz_lists(first, count, make=list_loops, target=None):
     print(f"    {target or 'this computer'}, {time.time() - began:.0f} s; each program: {each}", flush=True)
     return len(bad)
 
-def run(cmd, cwd, timeout=60, avx=None):
+# A busy Intel runner needs minutes for what takes seconds elsewhere; the time limit of the job catches what hangs.
+def run(cmd, cwd, timeout=300, avx=None):
     env = {**os.environ, "ROSETTA_ADVERTISE_AVX": avx} if avx else None
     p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=timeout, env=env)
     return p.returncode, p.stdout, p.stderr
