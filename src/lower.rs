@@ -151,7 +151,7 @@ impl<'a> Fill<'a> {
         }
         let [Stmt::Expr(Expr { kind: ExprKind::Call(name, args), .. })] = body else { return None };
         let [list, value] = args.as_slice() else { return None };
-        if name != "push" || !matches!(&list.kind, ExprKind::Var(l) if l != var) || !matches!(list.ty, Ty::List(_)) {
+        if name.strip_prefix(BUILT_IN).unwrap_or(name) != "push" || !matches!(&list.kind, ExprKind::Var(l) if l != var) || !matches!(list.ty, Ty::List(_)) {
             return None;
         }
         let mut fill = Fill { list, value, reads: Vec::new(), steady: true };
@@ -1710,7 +1710,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn invoke(&mut self, cx: &mut Cx, e: &Expr, name: &str, args: &[Expr]) -> R<Op> {
-        if self.sources.contains_key(name) && (!cx.runtime || name.starts_with("__")) {
+        let own = name.strip_prefix(BUILT_IN);
+        let name = own.unwrap_or(name);
+        if own.is_none() && self.sources.contains_key(name) && (!cx.runtime || name.starts_with("__")) {
             let mut vals = Vec::new();
             for a in args {
                 vals.push(self.expr(cx, a)?);
@@ -1718,7 +1720,7 @@ impl<'a> Lowerer<'a> {
             let returns = self.checked.sigs.get(name).is_none_or(|s| s.ret != Ty::Unit);
             return self.call(cx, name, vals, returns);
         }
-        if let Some(i) = self.prog.externs.iter().position(|x| x.name == name) {
+        if own.is_none() && let Some(i) = self.prog.externs.iter().position(|x| x.name == name) {
             // "vm" calls are the interpreter's; a native program has the runtime's own versions.
             // This is what lets a decompiled .btb run both ways.
             let own = format!("__os_{}", self.prog.externs[i].symbol);

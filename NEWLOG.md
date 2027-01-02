@@ -20,6 +20,7 @@ The README says how to install a beta. Installing the stable release again takes
     else => print! "what?" }                        // match on text
   xs := [3, 1, 2]
   sort(xs, fn(a, b) { a > b })                      // largest first; no types needed
+  xs += [5, 4]                                      // add several values to the end
   pair := ("Ada", 36)
   print! pair.0                                     // one of several values, counted from 0
   print! "{"Ada":8}{36:5}{0.5:8.2}"                 // columns 8, 5 and 8 wide

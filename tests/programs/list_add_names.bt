@@ -1,0 +1,15 @@
+// `+=` on a list is the language's own, whatever the program calls its functions
+fn push(xs: [int], x: int) -> int { x }
+fn len(xs: [int]) -> int { 1 }
+xs := [1]
+ys := [2, 3, 4]
+xs += ys
+xs += [5]
+print! xs, push(xs, 9), len(xs)
+fn work(push: fn(int) -> int) -> [int] {
+    out := [push(1)]
+    for i in 0..3 { out += [i, push(i)] }
+    out += out
+    out
+}
+print! work(fn(x: int) -> int { x * 10 })

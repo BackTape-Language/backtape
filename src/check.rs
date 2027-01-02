@@ -1023,7 +1023,16 @@ impl Checker<'_> {
                 self.scopes.last_mut().unwrap().push(Var { name: name.clone(), ty, constant, shared, at: (*line, *col) });
             }
             Stmt::Assign { target, op, value, line } => {
-                let ty = self.target(target, *line)?;
+                let add = *op == Some(BinOp::Add);
+                let ty = self.target(target, *line, add)?;
+                if add && let Ty::List(t) = &ty {
+                    let one = (**t).clone();
+                    self.expect(value, &ty).map_err(|e| {
+                        if value.ty == one { e.help("'+=' adds the values of another list; put one value in [ ], or use 'push'") } else { e }
+                    })?;
+                    *s = self.pushes(target.clone(), value.clone())?;
+                    return Ok(());
+                }
                 self.expect(value, &ty)?;
                 if let Some(op) = op {
                     let ok = match op {
@@ -1112,8 +1121,79 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks what an assignment writes to and gives its type.
-    fn target(&mut self, target: &mut Expr, line: u32) -> R<Ty> {
+    /// `xs += ys` on lists, both checked already, as one `push` for each value of `ys`. Adding to the same
+    /// list, and not making a longer one, keeps a loop of these from copying the whole list on each trip.
+    fn pushes(&mut self, target: Expr, more: Expr) -> R<Stmt> {
+        let (line, col) = (target.line, target.col);
+        let new = |kind| Expr::new(kind, line, col);
+        let var = |name: &str| new(ExprKind::Var(name.into()));
+        let call = |name: &str, args| new(ExprKind::Call(format!("{BUILT_IN}{name}"), args));
+        let keep = |name: &str, value| Stmt::Let { name: name.into(), ann: None, value, line, col };
+        let known = |name: &str, ty: &Ty| Var { name: name.into(), ty: ty.clone(), constant: false, shared: false, at: (0, 0) };
+        // A variable is named itself, so that the rules for `push` see which one it is.
+        let to = if let ExprKind::Var(name) = &target.kind { var(name) } else { var("__to") };
+        // The types are those of the target: a value that always leaves, as `return` does, has none of its own.
+        let target_ty = target.ty.clone();
+        let Ty::List(one) = &target_ty else { return err(&target, "internal: += on a list") };
+        let mut names = vec![known("__to", &target_ty)];
+        let mut body = Vec::new();
+        // The order is that of `+=` on a number: the place, then the value, and then what is at the place by now.
+        let mut target = target;
+        let mut first = |name: &str, e: &mut Expr| {
+            let mut named = Expr::new(ExprKind::Var(name.into()), e.line, e.col);
+            named.ty = e.ty.clone();
+            body.push(keep(name, std::mem::replace(e, named)));
+        };
+        match &mut target.kind {
+            ExprKind::Index(base, at) => {
+                first("__in", base);
+                first("__at", at);
+                // An index outside the list stops the program before the value is worked out; a missing key after it.
+                if matches!(base.ty, Ty::List(_)) {
+                    body.push(keep("__was", target.clone()));
+                }
+            }
+            ExprKind::Field(base, _) => first("__in", base),
+            _ => {}
+        }
+        // All values are worked out before the first is added, and the length is taken once: `xs += xs` ends.
+        let mut adds = Vec::new();
+        match more.kind {
+            // A short list that is written out is never made.
+            ExprKind::List(items) if items.len() <= 8 => {
+                for (i, item) in items.into_iter().enumerate() {
+                    let name = format!("__more{i}");
+                    adds.push(Stmt::Expr(call("push", vec![to.clone(), var(&name)])));
+                    names.push(known(&name, one));
+                    body.push(keep(&name, item));
+                }
+            }
+            _ => {
+                names.push(known("__more", &target_ty));
+                body.push(keep("__more", more));
+                let item = new(ExprKind::Index(Box::new(var("__more")), Box::new(var("__i"))));
+                let push = Stmt::Expr(call("push", vec![to, item]));
+                let iter = Iter::Range(Box::new(new(ExprKind::Int(0))), Box::new(call("len", vec![var("__more")])));
+                adds.push(Stmt::For { place: None, var: "__i".into(), iter, body: vec![push] });
+            }
+        }
+        if !matches!(target.kind, ExprKind::Var(_)) {
+            body.push(keep("__to", target));
+        }
+        self.scopes.push(names.into_iter().collect());
+        let result = adds.iter_mut().try_for_each(|s| self.stmt(s));
+        self.scopes.pop();
+        result?;
+        body.extend(adds);
+        let mut zero = new(ExprKind::Int(0));
+        zero.ty = Ty::Int;
+        let mut block = new(ExprKind::Match(Box::new(zero), Vec::new(), body));
+        block.ty = Ty::Unit;
+        Ok(Stmt::Expr(block))
+    }
+
+    /// Checks what an assignment writes to and gives its type. With `add` it is the target of a `+=`.
+    fn target(&mut self, target: &mut Expr, line: u32, add: bool) -> R<Ty> {
         if let ExprKind::Var(name) = &mut target.kind {
             self.qualify(name);
         }
@@ -1132,7 +1212,9 @@ impl Checker<'_> {
             if var.constant {
                 return err(target, format!("'{name}' is a $ constant and cannot change"));
             }
-            if self.lambdas.last().is_some_and(|l| depth < l.0) {
+            // `+=` on a list changes the list and not the variable, as `push` does.
+            let list = add && matches!(var.ty, Ty::List(_));
+            if !list && self.lambdas.last().is_some_and(|l| depth < l.0) {
                 return err(target, format!("a closure has its own copy of '{name}' and cannot change it"));
             }
             if depth < self.each_floor {
@@ -1152,9 +1234,11 @@ impl Checker<'_> {
         {
             return err(target, "text cannot be changed in place");
         }
+        // The list in a part can grow: the part stays the same list.
         if let ExprKind::Field(base, _) = &target.kind
             && let Ty::Rec(i) = base.ty
             && self.types.records[i].is_tuple()
+            && !(add && matches!(ty, Ty::List(_)))
         {
             return Err(Error::new(target.line, target.col, format!("one part of {} cannot be changed", self.types.records[i].name)).help("make new ones, as in p = (1, p.1)"));
         }
@@ -1171,7 +1255,7 @@ impl Checker<'_> {
         } else {
             let mut types = Vec::new();
             for t in targets.iter_mut() {
-                types.push(self.target(t, line)?);
+                types.push(self.target(t, line, false)?);
             }
             Some(Ty::Rec(self.types.tuple(types, line)?))
         };
@@ -2078,6 +2162,8 @@ impl Checker<'_> {
     }
 
     fn call(&mut self, name: &str, args: &mut [Expr], want: Option<&Ty>, line: u32, col: u32) -> R<Ty> {
+        let own = name.strip_prefix(BUILT_IN);
+        let name = own.unwrap_or(name);
         let fail = |msg: String| Err::<Ty, _>(Error::new(line, col, msg));
         let opener = std::mem::take(&mut self.in_opener);
         let opens = matches!(name, "open!" | "create!" | "append!");
@@ -2087,7 +2173,7 @@ impl Checker<'_> {
         if matches!(name, "lines!" | "chunks!") {
             return fail(format!("'{name}' only works in a for loop: for x in {name}(f) {{ ... }}"));
         }
-        let visible = self.visible(name);
+        let visible = own.is_none() && self.visible(name);
         let user = self.sigs.get(name).filter(|_| visible).map(|s| (s.params.clone(), s.ret.clone()));
         let external = self.externs.iter().find(|x| visible && x.name == name);
         // Not stopping here, so the arguments are checked too and their mistakes are reported with it.

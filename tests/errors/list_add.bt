@@ -1,0 +1,13 @@
+xs := [1, 2]
+xs += 3
+xs += ["a"]
+xs -= [1]
+fixed := $ [1]
+fixed += [2]
+type Box { items: [int] }
+box := $ Box { items: [1] }
+box.items += [2]
+ys := each x in xs -> { xs += [x]; x }
+m := {1: 2}
+m += {3: 4}
+gone += [1]

@@ -1,0 +1,78 @@
+// `xs += ys` adds the values of one list to the end of another, as `push` does for one value.
+xs := [1, 2]
+same := xs
+xs += [3, 4]
+print! xs, same
+xs += []
+xs += xs
+print! xs, len(same)
+// in a record, in a list, in a map
+type Box { items: [str] }
+b := Box { items: [] }
+b.items += ["a", "b"]
+b.items += split("c d", " ")
+print! b.items
+rows := [[1], [2]]
+rows[1] += rows[0]
+rows[0] += [7]
+print! rows
+m: {str: [float]} := {"k": [0.5]}
+m["k"] += [1.0, 2.5]
+print! m
+// the place is worked out once
+fn next(at: [int]) -> int { at[0] += 1; at[0] - 1 }
+at := [0]
+rows[next(at)] += [8, 9]
+print! rows, at
+// bools, lists of lists, values that may be missing
+flags := [true]
+flags += [false, true]
+print! flags
+deep := [[1]]
+deep += [[2, 3], []]
+deep[0] += [9]
+print! deep
+maybe: [int?] := [none]
+maybe += [4, none]
+print! maybe
+// in a function, in a closure, and many times over with text that lives longer than its loop
+fn grow(out: [str], n: int) { for i in 0..n { out += ["n{i}", "-"] } }
+words: [str] := []
+grow(words, 3)
+print! words
+add := fn(n: int) { xs += [n] }
+add(5)
+print! len(xs), xs[8]
+big: [int] := []
+for i in 0..200000 { big += [i, i + 1] }
+print! len(big), sum(big)
+pair := (1, [2])
+pair.1 += [3, 4]
+print! pair
+// numbers and text as before
+n := 1
+n += 2
+s := "a"
+s += "b"
+print! n, s
+// a value that always leaves the function adds nothing
+fn stop(xs: [int], how: int) -> int {
+    if how == 0 { xs += [1, if len(xs) > 1 { return 10 } else { return 11 }] }
+    if how == 1 { xs += if len(xs) > 1 { return 20 } else { return 21 } }
+    xs += [7]
+    len(xs)
+}
+few := [0]
+print! stop(few, 0), stop(few, 1), stop(few, 2), stop(few, 0), few
+// the order is that of numbers: the place, then the value, and then what is at the place by now
+type Both { n: int, l: [int] }
+both := Both { n: 1, l: [1] }
+both.n += if true { both.n = 5; 2 } else { 3 }
+both.l += if true { both.l = [5]; [2] } else { [3] }
+spots := [[1], [10]]
+turn := [0]
+spots[next(turn)] += if true { spots[0] = [5]; [next(turn), 2] } else { [3] }
+keyed := {"k": [1]}
+keyed["k"] += if true { keyed["k"] = [5]; [2] } else { [3] }
+few += if true { few = [5]; [2] } else { [3] }
+print! both, spots, keyed, few
