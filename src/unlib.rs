@@ -40,7 +40,7 @@ impl Writer {
     fn stub(&self, out: &mut String, f: &Function) {
         let (ints, floats, shadow) = convention(self.arch, self.os);
         let params: Vec<String> = f.params.chars().enumerate().map(|(i, c)| format!("p{i}: {}", bt_type(c))).collect();
-        let arrow = if f.ret == 'v' { String::new() } else { format!(" -> {}", bt_type(f.ret)) };
+        let arrow = if f.ret == 'v' { String::new() } else { format!(" -> {}{}", bt_type(f.ret), if f.optional { "?" } else { "" }) };
         let _ = writeln!(out, "\nexport fn {}!({}){arrow} {{\n    lifted_ready()", f.symbol, params.join(", "));
 
         // What C would pass, and which of it is floating point.
@@ -70,8 +70,7 @@ impl Writer {
                 let _ = writeln!(out, "    if len(p{i}) < 0 {{\n        p{i}[0] = p{i}[0]\n    }}");
             }
         }
-        let list = matches!(f.ret, 'I' | 'F');
-        if list {
+        if f.has_out() {
             words.push("lifted_state + 8".into());
         }
         let _ = writeln!(out, "    values := lifted_values()");
@@ -84,16 +83,22 @@ impl Writer {
             };
         }
         let _ = writeln!(out, "    r := lifted_machine!({:#x}, values)\n    lifted_check!()", f.at);
+        let (before, given) = f.or_none("r[0]".into());
+        out.push_str(&before);
+        if let Some(value) = f.through() {
+            let _ = writeln!(out, "    {value}\n}}");
+            return;
+        }
         match f.ret {
             'i' => out.push_str("    r[0]\n"),
             'b' => out.push_str("    (r[0] & 255) != 0\n"),
             'f' => out.push_str("    frombits(r[1])\n"),
             's' => {
-                let _ = writeln!(out, "    given := r[0]\n    text := lifted_text(given)\n    lifted_free!(given)\n    text");
+                let _ = writeln!(out, "    given := {given}\n    text := lifted_text(given)\n    lifted_free!(given)\n    text");
             }
             'I' | 'F' => {
                 let item = if f.ret == 'F' { "frombits(peek64(given + 8 * i))" } else { "peek64(given + 8 * i)" };
-                let _ = writeln!(out, "    given := r[0]\n    count := peek64(lifted_state + 8)\n    result := each i in 0..count -> {item}\n    lifted_free!(given)\n    result");
+                let _ = writeln!(out, "    given := {given}\n    count := peek64(lifted_state + 8)\n    result := each i in 0..count -> {item}\n    lifted_free!(given)\n    result");
             }
             _ => {}
         }

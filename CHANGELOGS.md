@@ -16,6 +16,8 @@ The newest section is the notes of the next release.
   - `xs += [1, 2]` adds several values to the end of a list, as `push` does for one.
   - `min` and `max` work on text too, in the order of `<`: `max("pear", "apple")`, `min(names)`.
   - `copy` works on records too: `b := copy(a)`. Like a copy of a list it goes one level deep.
+  - A function in a C library (`bt build --lib`) can give `T?`: `NULL` when there is no text or list, and for `int?`, `float?`
+    and `bool?` true or false, with the value stored through a pointer.
   - `pair.0` and `pair.1` give one of several values: `divmod(17, 5).1`, `for p in pairs { print! p.0 }`.
   - Columns: `{n:8}` makes a value at least 8 characters wide, numbers to the right and text to the left. `{x:8.2}` has
     decimals too, `{n:04}` zeros in front, and `{n:x}` and `{n:04x}` are hexadecimal.
@@ -32,6 +34,10 @@ The newest section is the notes of the next release.
   that, or puts the list itself in another order, can lose what it pushes.
 - **Fixed:** `2 ** 3` and `x **= 3` called the program's own function if it had one named `pow`. And
   `xs[f()] **= 2` called `f` twice, so it could read one element and change another.
+- **Fixed:** a Python module could lose a change to an array. It took the same `float32` array given twice, and a
+  function inside the module with more than 32 parameters. Such a module could also refuse a read-only array.
+- **Fixed:** the header of a C library did not compile if a parameter was called `_Bool`, `typename` or another word of
+  newer C or C++. And a library may now be called `double` or `int`.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Fixed:** a function that calls itself without end inside an `each` crashed the program without a message. Now it says
   "recursion is too deep", as it does everywhere else.

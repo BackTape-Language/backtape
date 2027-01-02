@@ -63,6 +63,36 @@ const loud = lib.shout(hello);
 assert.equal(text(loud), 'HéLLO');
 lib.demo_free(loud);
 
+// A result that may be none: 0 and nothing written, or a null pointer.
+view().setBigInt64(count, 80n, true);
+assert.equal(lib.place(xs, 3n, 5n, count), 0);
+assert.equal(view().getBigInt64(count, true), 80n);
+assert.equal(lib.place(xs, 3n, 6n, count), 1);
+assert.equal(view().getBigInt64(count, true), 2n);
+assert.equal(lib.root(9, count), 1);
+assert.equal(view().getFloat64(count, true), 3);
+assert.equal(lib.root(-1, count), 0);
+bytes().fill(1, count, count + 3);
+assert.equal(lib.positive(-4n, count + 1), 1);
+assert.deepEqual([...bytes().subarray(count, count + 3)], [1, 0, 1]);
+assert.equal(lib.positive(0n, count), 0);
+const nobody = give('nobody');
+assert.equal(lib.nick(nobody), 0);
+const small = lib.nick(hello);
+assert.equal(text(small), 'héllo');
+lib.demo_free(small);
+const below = lib.below(0n, count);
+assert.notEqual(below, 0);
+assert.equal(view().getBigInt64(count, true), 0n);
+lib.demo_free(below);
+assert.equal(lib.below(-1n, count), 0);
+const steps = lib.steps(2n, count);
+assert.deepEqual(read(steps, 2, 'getFloat64'), [0, 0.5]);
+lib.demo_free(steps);
+assert.equal(error(), null);
+assert.equal(lib.maybe_prime(100n, count), 0);
+assert.match(error(), /index 100 is out of bounds/);
+
 // A failing call gives 0, says why, and leaves the library usable.
 assert.equal(lib.prime(100n), 0n);
 assert.match(error(), /index 100 is out of bounds/);

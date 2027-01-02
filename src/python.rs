@@ -18,8 +18,8 @@ pub struct Export {
     pub py_name: String,
     pub params: Vec<Ty>,
     pub ret: Ty,
-    /// Bit `i`: list parameter `i` is written to (see `written_params`).
-    pub writes: u32,
+    /// The list parameters that are written to (see `written_params`).
+    pub writes: HashSet<usize>,
 }
 
 /// Modules Python carries inside itself: `import` finds these first, whatever we build.
@@ -69,7 +69,7 @@ fn nested(t: &Ty) -> bool {
 }
 
 /// The type inside an optional one, `T` of `T?`, if it is one.
-fn inner<'a>(t: &Ty, checked: &'a Checked) -> Option<&'a Ty> {
+pub fn inner<'a>(t: &Ty, checked: &'a Checked) -> Option<&'a Ty> {
     match t {
         Ty::Rec(i) if checked.records[*i].is_optional() => checked.records[*i].variants.get(1).and_then(|v| v.1.first()),
         _ => None,
@@ -148,31 +148,30 @@ pub fn exports(prog: &Program, checked: &Checked, source: &str) -> Result<Vec<Ex
     Ok(out)
 }
 
-/// Bit `i` is set unless every use of list parameter `i` of `func` only reads it: an index read, the
+/// The places of the list parameters of `func` that it may write. One is left out if every use only reads it: an index read, the
 /// source of `for` or `each`, `len sum min max contains join copy filter`, or an argument to a function
-/// whose own bit for that place is clear. A row of a 2-D array shares its memory, so rows are
+/// that does not write that place. A row of a 2-D array shares its memory, so rows are
 /// followed the same way, and anything that keeps one counts as a write. Python then lends read-only arrays without a writable
-/// request. Recursion starts clear and the whole thing repeats until nothing changes.
-pub fn written_params(prog: &Program, func: &str) -> u32 {
+/// request. Recursion starts with none and the whole thing repeats until nothing changes.
+pub fn written_params(prog: &Program, func: &str) -> HashSet<usize> {
     let funcs: Vec<&Func> = prog.funcs.iter().filter(|f| !f.prelude).collect();
-    let mut bits: HashMap<&str, u32> = funcs.iter().map(|f| (f.name.as_str(), 0)).collect();
+    let mut written: HashMap<&str, HashSet<usize>> = funcs.iter().map(|f| (f.name.as_str(), HashSet::new())).collect();
     loop {
         let mut changed = false;
         for f in &funcs {
-            let old = bits[f.name.as_str()];
-            let now = old | writes(f, &bits);
-            if now != old {
-                bits.insert(f.name.as_str(), now);
-                changed = true;
-            }
+            let found = writes(f, &written);
+            let known = written.get_mut(f.name.as_str()).expect("every function has a set");
+            let before = known.len();
+            known.extend(found);
+            changed |= known.len() > before;
         }
         if !changed {
-            return bits.get(func).copied().unwrap_or(0);
+            return written.remove(func).unwrap_or_default();
         }
     }
 }
 
-fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
+fn writes(f: &Func, written: &HashMap<&str, HashSet<usize>>) -> HashSet<usize> {
     let lists: Vec<(usize, &str)> = f
         .params
         .iter()
@@ -182,13 +181,13 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
         .map(|(i, (n, _))| (i, n.as_str()))
         .collect();
     if lists.is_empty() {
-        return 0;
+        return HashSet::new();
     }
     // Nodes are told apart by address, so look at one copy of the body throughout.
     let body = Expr::new(ExprKind::Rewind(f.body.clone()), 1, 1);
     let safe: RefCell<HashSet<*const Expr>> = RefCell::default();
     let targets: RefCell<HashSet<*const Expr>> = RefCell::default();
-    let bad = RefCell::new(0u32);
+    let bad: RefCell<HashSet<usize>> = RefCell::default();
     let mark = |e: &Expr| {
         safe.borrow_mut().insert(e as *const Expr);
     };
@@ -200,7 +199,7 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
                 if let ExprKind::Var(n) = &base.kind
                     && let Some((i, _)) = lists.iter().find(|(_, p)| p == n)
                 {
-                    *bad.borrow_mut() |= 1 << i;
+                    bad.borrow_mut().insert(*i);
                 }
                 mark(base);
             }
@@ -208,7 +207,7 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
                 if let Some((i, _)) = lists.iter().find(|(_, p)| p == n)
                     && !safe.borrow().contains(&(e as *const Expr))
                 {
-                    *bad.borrow_mut() |= 1 << i;
+                    bad.borrow_mut().insert(*i);
                 }
             }
             ExprKind::Index(base, _) if !targets.borrow().contains(&(e as *const Expr)) => mark(base),
@@ -218,9 +217,9 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
                 let shallow = matches!(name.as_str(), "copy" | "filter") && args.first().is_some_and(|a| nested(&a.ty) || matches!(a.ty, Ty::Rec(_)));
                 if matches!(name.as_str(), "len" | "sum" | "min" | "max" | "contains" | "join" | "copy" | "filter") && !shallow {
                     args.first().map(mark);
-                } else if let Some(callee) = bits.get(name.as_str()) {
+                } else if let Some(callee) = written.get(name.as_str()) {
                     for (i, a) in args.iter().enumerate() {
-                        if callee >> i & 1 == 0 {
+                        if !callee.contains(&i) {
                             mark(a);
                         }
                     }
@@ -318,7 +317,7 @@ pub fn glue(name: &str, exports: &[Export], stack: i64, module_doc: &str) -> Str
         let mut view = 0;
         for (k, t) in e.params.iter().enumerate() {
             let o = format!("peek64(argv + {})", 8 * k);
-            let write = e.writes >> k & 1;
+            let write = u32::from(e.writes.contains(&k));
             let convert = match t {
                 Ty::Float => format!("__py_float({o})"),
                 Ty::Bool => format!("__py_bool({o})"),

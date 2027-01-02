@@ -24,3 +24,16 @@ export fn shout(s: str) -> str { upper(s) }
 export fn down(n: int) -> int { if n == 0 { 0 } else { 1 + down(n - 1) } }
 export fn stop!() { exit! 3 }
 export fn say!(s: str) { print! "{s} from BackTape" }
+export fn place(xs: [int], x: int) -> int? {
+    for i in 0..len(xs) { if xs[i] == x { return i } }
+    none
+}
+export fn root(x: float) -> float? { if x < 0.0 { none } else { sqrt(x) } }
+export fn positive(x: int) -> bool? { if x == 0 { none } else { x > 0 } }
+export fn nick(s: str) -> str? { if s == "nobody" { none } else { lower(s) } }
+export fn below(n: int) -> [int]? { if n < 0 { none } else { range(0, n) } }
+export fn steps(n: int) -> [float]? { if n < 0 { none } else { each i in 0..n -> float(i) / 2.0 } }
+export fn maybe_prime(i: int) -> int? {
+    found := primes[i]
+    found
+}

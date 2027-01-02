@@ -64,6 +64,35 @@ stop()
 assert error() == b"exit 3"
 assert halves(None, 2, c.byref(n)) is None and n.value == 0 and b"an array is NULL" in error()
 
+# A result that may be none: false and nothing written, or NULL. Only a failure leaves a message.
+place, root = of("place", B, c.POINTER(I), I, I, c.POINTER(I)), of("root", B, F, c.POINTER(F))
+positive, nick = of("positive", B, I, c.POINTER(B)), of("nick", P, c.c_char_p)
+below, steps = of("below", P, I, c.POINTER(I)), of("steps", P, I, c.POINTER(I))
+maybe_prime = of("maybe_prime", B, I, c.POINTER(I))
+at, r, yes = I(80), F(0), (B * 3)(True, True, True)
+assert not place(xs, 3, 5, c.byref(at)) and at.value == 80 and error() is None
+assert place(xs, 3, 6, c.byref(at)) and at.value == 2 and place(xs, 3, 6, None)
+assert root(9.0, c.byref(r)) and r.value == 3.0 and not root(-1.0, c.byref(r)) and r.value == 3.0
+assert positive(-4, c.cast(c.addressof(yes) + 1, c.POINTER(B))) and list(yes) == [True, False, True]
+assert not positive(0, yes) and nick(b"nobody") is None and error() is None
+for given, wanted in (b"ADA", b"ada"), (b"", b""):
+    got = nick(given)
+    assert got and c.string_at(got) == wanted
+    free(got)
+got = below(3, c.byref(n))
+assert list((I * n.value).from_address(got)) == [0, 1, 2]
+free(got)
+got = below(0, c.byref(n))
+assert got and n.value == 0
+free(got)
+n.value = 7
+assert below(-1, c.byref(n)) is None and n.value == 0 and error() is None
+got = steps(2, c.byref(n))
+assert list((F * n.value).from_address(got)) == [0.0, 0.5]
+free(got)
+assert maybe_prime(0, c.byref(at)) and at.value == 2
+assert not maybe_prime(100, c.byref(at)) and at.value == 2 and b"index 100 is out of bounds" in error()
+
 # Many threads at once: every answer and every error is the caller's own.
 wrong = []
 

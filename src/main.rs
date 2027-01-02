@@ -390,8 +390,7 @@ fn c_library(source: &str, path: &Path, target: Target, name: &str, file: &str, 
             .iter()
             .map(|s| {
                 let mut words = s.split(' ');
-                let ret = words.next().and_then(|w| w.chars().next()).unwrap_or('v');
-                wasm::Signature::of(ret, words.next().unwrap_or("-"))
+                wasm::Signature::of(words.next().unwrap_or("v"), words.next().unwrap_or("-"))
             })
             .collect();
         let bytes = wasm::write(&module, wasm::Kind::Library(&shapes, &table))

@@ -40,7 +40,7 @@ pub struct Signature {
 
 impl Signature {
     /// From the letters of a library's table: what it gives and what it takes, as in `clib`.
-    pub fn of(ret: char, params: &str) -> Signature {
+    pub fn of(gives: &str, params: &str) -> Signature {
         let value = |c| match c {
             'i' => Value::Int,
             'f' => Value::Float,
@@ -54,7 +54,10 @@ impl Signature {
                 _ => words.push(value(c)),
             }
         }
-        if matches!(ret, 'I' | 'F') {
+        // A number or a bool that may be none goes through a pointer, as the length of an array does.
+        let through = matches!(gives, "?i" | "?f" | "?b");
+        let ret = if through { 'b' } else { gives.trim_start_matches('?').chars().next().unwrap_or('v') };
+        if through || matches!(ret, 'I' | 'F') {
             words.push(Value::Pointer);
         }
         let result = (ret != 'v').then(|| value(ret));

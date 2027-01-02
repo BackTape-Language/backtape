@@ -7,13 +7,27 @@ use crate::check::Checked;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-/// Words that cannot name a function in C or C++.
+/// Words no exported function may have as its name.
 const C_WORDS: &[&str] = &[
     "auto", "bool", "break", "case", "catch", "char", "class", "const", "continue", "default", "delete", "do", "double",
     "else", "enum", "extern", "false", "float", "for", "goto", "if", "inline", "int", "long", "namespace", "new",
     "operator", "private", "protected", "public", "register", "restrict", "return", "short", "signed", "sizeof",
     "static", "struct", "switch", "template", "this", "throw", "true", "try", "typedef", "union", "unsigned",
     "virtual", "void", "volatile", "while",
+    "_Alignas", "_Alignof", "_Atomic", "_Bool", "_Complex", "_Generic", "_Imaginary", "_Noreturn", "_Static_assert",
+    "_Thread_local",
+    // Not a word of the language, but the headers use it: a parameter of that name would hide the type.
+    "int64_t",
+];
+
+/// More words, of C++ or of newer C only. A function may have them, as older C can call it, but the
+/// header does not use them for parameters.
+const NEWER_WORDS: &[&str] = &[
+    "alignas", "alignof", "and", "and_eq", "asm", "bitand", "bitor", "char16_t", "char32_t", "char8_t", "co_await",
+    "co_return", "co_yield", "compl", "concept", "const_cast", "consteval", "constexpr", "constinit", "decltype",
+    "dynamic_cast", "explicit", "export", "friend", "mutable", "noexcept", "not", "not_eq", "nullptr", "or", "or_eq",
+    "reinterpret_cast", "requires", "static_assert", "static_cast", "thread_local", "typeid", "typename", "typeof",
+    "typeof_unqual", "using", "wchar_t", "xor", "xor_eq",
 ];
 
 /// Functions that `<stdlib.h>`, `<stdio.h>`, `<string.h>` and `<math.h>` declare.
@@ -37,7 +51,10 @@ pub struct Export {
     /// What C calls it.
     pub symbol: String,
     params: Vec<(String, Ty)>,
+    /// What it gives, without the `?` of a result that may be none.
     ret: Ty,
+    /// The result may be none.
+    optional: bool,
     /// Bit `i` set: list parameter `i` may be written.
     writes: u32,
 }
@@ -46,7 +63,17 @@ impl Export {
     fn signature(&self) -> String {
         let params: String = self.params.iter().map(|p| letter(&p.1)).collect();
         let params = if params.is_empty() { "-".into() } else { params };
-        format!("{} {params} {}", letter(&self.ret), self.writes)
+        format!("{}{} {params} {}", if self.optional { "?" } else { "" }, letter(&self.ret), self.writes)
+    }
+
+    /// `T?` of a number or a bool: C gets whether there is one, and the value through a pointer.
+    fn through(&self) -> bool {
+        self.optional && matches!(self.ret, Ty::Int | Ty::Float | Ty::Bool)
+    }
+
+    /// The last C value is a pointer to where part of the result goes.
+    fn has_out(&self) -> bool {
+        self.through() || matches!(self.ret, Ty::List(_))
     }
 
     /// Which C values are floats, by position, and whether the result is one.
@@ -59,7 +86,7 @@ impl Export {
             }
             at += words(t);
         }
-        (mask, self.ret == Ty::Float)
+        (mask, self.ret == Ty::Float && !self.optional)
     }
 }
 
@@ -120,9 +147,9 @@ fn identifier(s: &str) -> bool {
     !s.starts_with(|c: char| c.is_ascii_digit()) && !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// A library's name is part of two C names and of its file.
+/// A library's name is part of two C names and of its file, so a word of C is fine: `double_error`.
 pub fn check_name(name: &str) -> Result<(), String> {
-    if identifier(name) && !C_WORDS.contains(&name) {
+    if identifier(name) {
         return Ok(());
     }
     Err(format!("'{name}' cannot name a library: use letters, digits and '_', or give another name with -o"))
@@ -160,11 +187,10 @@ pub fn exports(name: &str, prog: &Program, checked: &Checked, alloc: bool) -> Re
         if let Some(t) = sig.params.iter().find(|t| !takes(t)) {
             return fail(format!("'{}' cannot take {} from C yet", f.name, shown(t)));
         }
-        if sig.ret != Ty::Unit && !takes(&sig.ret) {
+        let inner = crate::python::inner(&sig.ret, checked);
+        let ret = inner.unwrap_or(&sig.ret);
+        if sig.ret != Ty::Unit && !takes(ret) {
             return fail(format!("'{}' cannot give {} to C yet", f.name, shown(&sig.ret)));
-        }
-        if sig.params.iter().map(words).sum::<usize>() + usize::from(matches!(sig.ret, Ty::List(_))) > MOST {
-            return fail(format!("'{}' takes too many values for C", f.name));
         }
         // Apple packs the values that do not fit in registers, a bool into one byte.
         let mut whole = 0;
@@ -176,13 +202,19 @@ pub fn exports(name: &str, prog: &Program, checked: &Checked, alloc: bool) -> Re
                 whole += words(t);
             }
         }
-        out.push(Export {
+        let export = Export {
             name: f.name.clone(),
             symbol,
             params: f.params.iter().map(|p| p.0.clone()).zip(sig.params.iter().cloned()).collect(),
-            ret: sig.ret.clone(),
-            writes: crate::python::written_params(prog, &f.name),
-        });
+            ret: ret.clone(),
+            optional: inner.is_some(),
+            // One with more than `MOST` is refused below.
+            writes: crate::python::written_params(prog, &f.name).iter().filter(|i| **i < MOST).fold(0, |bits, i| bits | 1 << i),
+        };
+        if sig.params.iter().map(words).sum::<usize>() + usize::from(export.has_out()) > MOST {
+            return fail(format!("'{}' takes too many values for C", f.name));
+        }
+        out.push(export);
     }
     if out.is_empty() {
         return Err(Error::new(1, 1, "no 'export fn' to put in the library".into()));
@@ -202,7 +234,7 @@ pub fn glue(exports: &[Export], stack: i64) -> String {
     let _ = writeln!(s, "fn __lib_stack_size() -> int {{ {stack} }}");
     for (i, e) in exports.iter().enumerate() {
         let lists = matches!(e.ret, Ty::List(_));
-        let n = e.params.iter().map(|p| words(&p.1)).sum::<usize>() + usize::from(lists);
+        let n = e.params.iter().map(|p| words(&p.1)).sum::<usize>() + usize::from(e.has_out());
         let taken: Vec<String> = (0..n).map(|k| format!("p{k}: int")).collect();
         let _ = writeln!(s, "fn __lib_w{i}({}) -> int {{", taken.join(", "));
         if lists {
@@ -236,6 +268,19 @@ pub fn glue(exports: &[Export], stack: i64) -> String {
         let args: Vec<String> = (0..e.params.len()).map(|k| format!("a{k}")).collect();
         let call = format!("{}({})", e.name, args.join(", "));
         let _ = match &e.ret {
+            // An optional is a record: its tag, then the value if there is one.
+            t if e.optional => {
+                let value = "peek64(addr(r) + 16)";
+                let give = match t {
+                    Ty::Str => format!("__lib_set(7, __lib_give_str({value}))"),
+                    Ty::List(_) => format!("__lib_set(7, __lib_give_list({value}, __lib_get({at})))"),
+                    _ => {
+                        let poke = if *t == Ty::Bool { "poke8" } else { "poke64" };
+                        format!("if __lib_get({at}) != 0 {{ {poke}(__lib_get({at}), {value}) }}\n        __lib_set(7, 1)")
+                    }
+                };
+                writeln!(s, "    r := {call}\n    if peek64(addr(r) + 8) != 0 {{\n        {give}\n    }}")
+            }
             Ty::Unit => writeln!(s, "    {call}"),
             Ty::Float => writeln!(s, "    __lib_set(7, bits({call}))"),
             Ty::Bool => writeln!(s, "    r := {call}\n    __lib_set(7, if r {{ 1 }} else {{ 0 }})"),
@@ -284,7 +329,9 @@ pub fn header(name: &str, exports: &[Export], alloc: bool) -> String {
         "/* {name}: a BackTape library. Calls run one at a time.\n\
          \x20* A call that fails returns 0 or NULL, and {name}_error() then tells the thread that made it why,\n\
          \x20* until that thread calls again. An array is written in place unless it is const.\n\
-         \x20* A returned str or array is yours: free it with {name}_free. */\n\
+         \x20* A returned str or array is yours: free it with {name}_free.\n\
+         \x20* Where there may be no value, a str or an array is NULL, and a number or a bool goes to *out:\n\
+         \x20* true if there is one, false (and *out as it was) if not. {name}_error() is NULL for both. */\n\
          #ifndef {guard}\n#define {guard}\n\n#include <stdbool.h>\n#include <stdint.h>\n\n\
          #ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n\
          const char *{name}_error(void);\nvoid {name}_free(void *result);\n\n"
@@ -295,24 +342,35 @@ pub fn header(name: &str, exports: &[Export], alloc: bool) -> String {
     }
     for e in exports {
         let mut values = Vec::new();
+        let plain = |p: &String| identifier(p) && !C_WORDS.contains(&p.as_str()) && !NEWER_WORDS.contains(&p.as_str());
+        let mut names: HashSet<String> = e.params.iter().map(|p| p.0.clone()).filter(plain).collect();
+        // A name of the header's own, which no parameter has.
+        let mut own = |mut name: String| {
+            while !names.insert(name.clone()) {
+                name.push('_');
+            }
+            name
+        };
         for (i, (p, t)) in e.params.iter().enumerate() {
-            let p = if C_WORDS.contains(&p.as_str()) || !identifier(p) { format!("p{i}") } else { p.clone() };
+            let p = if plain(p) { p.clone() } else { own(format!("p{i}")) };
             match t {
                 Ty::Str => values.push(format!("const char *{p}")),
                 Ty::List(_) => {
                     let kind = c_type(t);
                     let fixed = if e.writes >> i & 1 == 0 { "const " } else { "" };
                     values.push(format!("{fixed}{}", declare(kind, &p)));
-                    values.push(format!("int64_t {p}_len"));
+                    values.push(format!("int64_t {}", own(format!("{p}_len"))));
                 }
                 _ => values.push(declare(c_type(t), &p)),
             }
         }
         if matches!(e.ret, Ty::List(_)) {
-            values.push("int64_t *out_len".into());
+            values.push(format!("int64_t *{}", own("out_len".into())));
+        } else if e.through() {
+            values.push(format!("{} *{}", c_type(&e.ret), own("out".into())));
         }
         let values = if values.is_empty() { "void".into() } else { values.join(", ") };
-        let _ = writeln!(s, "{}({values});", declare(c_type(&e.ret), &e.symbol));
+        let _ = writeln!(s, "{}({values});", declare(if e.through() { "bool" } else { c_type(&e.ret) }, &e.symbol));
     }
     s.push_str("\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
     s
