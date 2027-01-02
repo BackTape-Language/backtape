@@ -919,6 +919,11 @@ impl<'a> Lowerer<'a> {
             (BitAnd | And, _) => cx.bin(BinK::And, a, b),
             (BitOr | Or, _) => cx.bin(BinK::Or, a, b),
             (BitXor, _) => cx.bin(BinK::Xor, a, b),
+            (Pow, _) if float => self.call(cx, "__pow", vec![a, b], true)?,
+            (Pow, _) => {
+                let place = self.place(cx, line);
+                self.call(cx, "__pow_int", vec![a, b, place, Op::C(cx.wrap as i64)], true)?
+            }
             (Shl, _) => cx.bin(BinK::Shl, a, b),
             (Shr, _) => cx.bin(BinK::Sar, a, b),
             (Eq, _) => cx.bin(if float { BinK::FEq } else { BinK::Eq }, a, b),
