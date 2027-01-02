@@ -1148,6 +1148,10 @@ impl Checker<'_> {
             ExprKind::Index(base, at) => {
                 first("__in", base);
                 first("__at", at);
+                // An index outside the list stops the program before the value is worked out; a missing key after it.
+                if matches!(base.ty, Ty::List(_)) {
+                    body.push(keep("__was", target.clone()));
+                }
             }
             ExprKind::Field(base, _) => first("__in", base),
             _ => {}
