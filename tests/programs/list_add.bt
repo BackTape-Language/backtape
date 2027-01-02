@@ -64,3 +64,15 @@ fn stop(xs: [int], how: int) -> int {
 }
 few := [0]
 print! stop(few, 0), stop(few, 1), stop(few, 2), stop(few, 0), few
+// the order is that of numbers: the place, then the value, and then what is at the place by now
+type Both { n: int, l: [int] }
+both := Both { n: 1, l: [1] }
+both.n += if true { both.n = 5; 2 } else { 3 }
+both.l += if true { both.l = [5]; [2] } else { [3] }
+spots := [[1], [10]]
+turn := [0]
+spots[next(turn)] += if true { spots[0] = [5]; [next(turn), 2] } else { [3] }
+keyed := {"k": [1]}
+keyed["k"] += if true { keyed["k"] = [5]; [2] } else { [3] }
+few += if true { few = [5]; [2] } else { [3] }
+print! both, spots, keyed, few
