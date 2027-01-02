@@ -214,6 +214,10 @@ print! wadd(big, 1)                      // wraps on purpose: -92233720368547758
 
 // transforming lists, on all cores when it pays
 evens := each x in xs where x % 2 == 0 -> x * 3
+sizes := each x in xs -> {               // several statements: the last one is the value
+    half := x / 2
+    if half > 9 { 9 } else { half }
+}
 hot := gpu each x in xs -> x * x         // GPU on macOS (Metal) and Linux (Vulkan), CPU elsewhere
 
 // maps: keys are int or str, and stay in the order they arrived

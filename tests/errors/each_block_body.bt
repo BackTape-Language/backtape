@@ -1,0 +1,9 @@
+xs := each x in 0..2 -> { y := x }
+ys := each x in 0..2 -> { return 3; x }
+zs := each x in 0..2 -> { print! x; x }
+ws := each w in ["b a"] -> {
+  parts := split(w, " ")
+  sort(parts)
+  parts[0] = "c"
+  len(parts)
+}

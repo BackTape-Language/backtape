@@ -1,0 +1,48 @@
+// An `each` body may be a block of statements; its last line is the value.
+n := 3
+xs := each x in 0..5 -> {
+    y := x + n
+    z: int := y * 2
+    if z > 10 { z } else { -z }
+}
+print! xs
+// on one line, with one value only, with a typed name first
+print! each x in 0..3 -> { y := x * x; y + 1 }, each x in 0..3 -> { x * 2 }
+print! each x in 0..3 -> { z: int := x * 2; z + 1 }
+// still maps
+k := "k"
+print! each x in 0..2 -> { "a": x, k: 2 }
+print! each x in 0..2 -> {
+    "a": x,
+    "b": if x > 0 { 1 } else { 2 }
+}
+print! each x in 0..2 -> { x +
+    1: x }
+print! each x in 0..2 -> { x **
+
+    // a note
+    2: x }
+print! each x in 0..2 -> { if x > 0 { 5 }
+    else { 6 }: x }
+empty: [{ str: int }] := each x in 0..2 -> {}
+print! empty
+// a type with a comma in it, for the first name
+type Pair<A, B> { first: A, second: B }
+print! each x in 0..3 -> { p: Pair<int, int> := Pair { first: x, second: 5 }; p.first + p.second }
+print! each x in 0..2 -> { fn() -> Pair<int, int> { Pair { first: x, second: 0 } }().first: x }
+print! each x in 0..2 -> {; "a": x }
+// text, a filter, loops, two names at once, one inside another
+print! each w in ["b a", "c", ""] where len(w) > 0 -> {
+    parts := split(w, " ")
+    "{len(parts)}: {join(parts, "-")}"
+}
+fn divmod(a: int, b: int) -> (int, int) { return a / b, a % b }
+print! each i in 0..4 -> { q, r := divmod(i, 2); q * 10 + r }
+print! each y in 0..3 -> { row := each x in 0..3 -> { c := x * y; c + 1 }; row }
+// big enough for all cores and for the graphics card
+print! sum(each i in 0..300000 -> {
+        t := 0
+        for j in 0..i % 7 { t += j * i }
+        t
+    })
+print! sum(gpu each i in 0..100000 -> { i * 2 }), sum(gpu each i in 0..100000 -> { y := i * 2; y + 1 })

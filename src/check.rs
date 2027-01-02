@@ -1143,7 +1143,7 @@ impl Checker<'_> {
             return Ok(ty);
         }
         if self.each_floor > 0 {
-            return err_at(line, "an 'each' body cannot change lists or records");
+            return Err(Error::new(line, 1, "an 'each' body cannot change lists or records".into()).help("change them in a function of their own, and call that here"));
         }
         // Not `expr`: writing to `xs[i]` still stops the program when `i` is out of range.
         let ty = self.expr(target, None)?;
@@ -2271,7 +2271,7 @@ impl Checker<'_> {
         };
         if matches!(name, "push" | "pop" | "sort" | "remove") && !self.prelude {
             if self.each_floor > 0 {
-                return fail("an 'each' body cannot change lists or maps".into());
+                return fail("an 'each' body cannot change lists or maps".into()).map_err(|e| e.help("change them in a function of their own, and call that here"));
             }
             if let Some(n) = args.first().and_then(|a| self.shared_root(a)) {
                 return fail(constant_message(n));
