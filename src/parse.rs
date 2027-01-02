@@ -1412,7 +1412,7 @@ impl Parser {
             return false;
         }
         let (mut i, mut deep, mut colon) = (1, 0, false);
-        while *self.peek_at(i) == Tok::Newline {
+        while matches!(self.peek_at(i), Tok::Newline | Tok::Punct(";")) {
             i += 1;
         }
         if matches!(self.peek_at(i), Tok::Punct("}")) {
