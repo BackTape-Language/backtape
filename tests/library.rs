@@ -193,10 +193,10 @@ fn a_library_named_with_its_prefix_does_not_get_it_twice() {
 #[test]
 fn a_header_gives_every_value_its_own_name() {
     let dir = scratch("names");
-    std::fs::write(dir.join("demo.bt"), "export fn f(out: int, out_len: int) -> [int] { [out, out_len] }\nexport fn g(out: int) -> int? { out }\nexport fn h(xs: [int], xs_len: int) -> int { xs_len + len(xs) }\nexport fn k(p1: int, double: int) -> int { p1 + double }\n").unwrap();
+    std::fs::write(dir.join("demo.bt"), "export fn f(out: int, out_len: int) -> [int] { [out, out_len] }\nexport fn g(out: int) -> int? { out }\nexport fn h(xs: [int], xs_len: int) -> int { xs_len + len(xs) }\nexport fn k(p1: int, double: int) -> int { p1 + double }\nexport fn m(int64_t: int) -> int? { int64_t }\n").unwrap();
     ok(run(&dir, BT, &["build", "demo.bt", "--lib"]));
     let header = std::fs::read_to_string(dir.join("demo.h")).unwrap();
-    for line in ["int64_t *f(int64_t out, int64_t out_len, int64_t *out_len_);", "bool g(int64_t out, int64_t *out_);", "int64_t h(const int64_t *xs, int64_t xs_len_, int64_t xs_len);", "int64_t k(int64_t p1, int64_t p1_);"] {
+    for line in ["int64_t *f(int64_t out, int64_t out_len, int64_t *out_len_);", "bool g(int64_t out, int64_t *out_);", "int64_t h(const int64_t *xs, int64_t xs_len_, int64_t xs_len);", "int64_t k(int64_t p1, int64_t p1_);", "bool m(int64_t p0, int64_t *out);"] {
         assert!(header.contains(line), "{line} in\n{header}");
     }
     std::fs::remove_dir_all(&dir).unwrap();

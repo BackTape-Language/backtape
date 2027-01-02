@@ -172,6 +172,11 @@ pub fn written_params(prog: &Program, func: &str) -> u32 {
     }
 }
 
+/// Parameter `i` in such a set. Past 32 two share a bit: if one is written, both count as written.
+fn bit(i: usize) -> u32 {
+    1 << (i % 32)
+}
+
 fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
     let lists: Vec<(usize, &str)> = f
         .params
@@ -200,7 +205,7 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
                 if let ExprKind::Var(n) = &base.kind
                     && let Some((i, _)) = lists.iter().find(|(_, p)| p == n)
                 {
-                    *bad.borrow_mut() |= 1 << i;
+                    *bad.borrow_mut() |= bit(*i);
                 }
                 mark(base);
             }
@@ -208,7 +213,7 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
                 if let Some((i, _)) = lists.iter().find(|(_, p)| p == n)
                     && !safe.borrow().contains(&(e as *const Expr))
                 {
-                    *bad.borrow_mut() |= 1 << i;
+                    *bad.borrow_mut() |= bit(*i);
                 }
             }
             ExprKind::Index(base, _) if !targets.borrow().contains(&(e as *const Expr)) => mark(base),
@@ -220,7 +225,7 @@ fn writes(f: &Func, bits: &HashMap<&str, u32>) -> u32 {
                     args.first().map(mark);
                 } else if let Some(callee) = bits.get(name.as_str()) {
                     for (i, a) in args.iter().enumerate() {
-                        if callee >> i & 1 == 0 {
+                        if callee & bit(i) == 0 {
                             mark(a);
                         }
                     }
@@ -318,7 +323,7 @@ pub fn glue(name: &str, exports: &[Export], stack: i64, module_doc: &str) -> Str
         let mut view = 0;
         for (k, t) in e.params.iter().enumerate() {
             let o = format!("peek64(argv + {})", 8 * k);
-            let write = e.writes >> k & 1;
+            let write = u32::from(e.writes & bit(k) != 0);
             let convert = match t {
                 Ty::Float => format!("__py_float({o})"),
                 Ty::Bool => format!("__py_bool({o})"),

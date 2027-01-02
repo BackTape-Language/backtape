@@ -830,8 +830,8 @@ speed_free(loud);
 | `int?`, `float?`, `bool?` given | `bool`: whether there is one, with the value stored through the last argument |
 
 ```c
-int64_t at = 80;                            /* export fn place(xs: [int], x: int) -> int? */
-if (place(xs, 3, 5, &at)) printf("found at %lld\n", (long long)at);    /* no 5: at is still 80 */
+int64_t ids[] = {7, 8, 9}, at = 80;         /* export fn place(xs: [int], x: int) -> int? */
+if (place(ids, 3, 5, &at)) puts("found");   /* no 5 in it: false, and at is still 80 */
 ```
 
 - A returned `str` or array is the caller's: free it with `NAME_free`.

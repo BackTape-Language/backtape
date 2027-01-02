@@ -14,6 +14,8 @@ const C_WORDS: &[&str] = &[
     "operator", "private", "protected", "public", "register", "restrict", "return", "short", "signed", "sizeof",
     "static", "struct", "switch", "template", "this", "throw", "true", "try", "typedef", "union", "unsigned",
     "virtual", "void", "volatile", "while",
+    // Not a word of the language, but the headers use it: a parameter of that name would hide the type.
+    "int64_t",
 ];
 
 /// Functions that `<stdlib.h>`, `<stdio.h>`, `<string.h>` and `<math.h>` declare.
