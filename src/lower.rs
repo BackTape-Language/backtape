@@ -1996,6 +1996,17 @@ impl<'a> Lowerer<'a> {
                 let _ = place;
                 cx.load(a[0], 16, 1)
             }
+            // Like a copy of a list, one level deep: a list in a field is the same list in both.
+            "copy" if matches!(ty, Ty::Rec(_)) => {
+                let Ty::Rec(r) = ty else { return internal(e.line, "internal: copy of a record".into()) };
+                let n = self.checked.records[r].fields.len() as i64;
+                let rec = self.call(cx, "__record", vec![Op::C(8 * (n + 1))], true)?;
+                for off in (1..=n).map(|i| 8 * i) {
+                    let v = cx.load(a[0], off, 8);
+                    cx.emit(Inst::Store(rec, off, v, 8));
+                }
+                rec
+            }
             "copy" if elem == Ty::Bool => self.call(cx, "__list_bcopy", a, true)?,
             "copy" => self.call(cx, "__list_copy", a, true)?,
             "assert" => {

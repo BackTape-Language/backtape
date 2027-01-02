@@ -1,0 +1,7 @@
+record_copy.bt:3:8: error: 'copy' does not work with (Color)
+  print! copy(Color.Blue(1)), copy(5), copy("text")
+         ^^^^
+record_copy.bt:5:8: error: 'copy' does not work with (Point, int)
+  q := p.copy(2)
+         ^^^^
+2 mistakes

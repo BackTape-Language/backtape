@@ -1,0 +1,41 @@
+// `copy` of a record: new fields, one level deep like a copy of a list or a map
+type Point { x: int, y: float, name: str, on: bool }
+a := Point { x: 1, y: 2.5, name: "a", on: true }
+b := copy(a)
+b.x = 9
+b.name = "b"
+b.on = false
+print! a, b, a == copy(a)
+type Team { names: [str], lead: Point, best: int? }
+t := Team { names: ["Ada"], lead: a, best: none }
+u := t.copy()
+u.best = 3
+push(u.names, "Bo")           // the same inner list
+u.lead = copy(u.lead)         // now one of its own
+u.lead.x = 50
+u.names = copy(u.names)
+push(u.names, "Cy")
+print! t
+print! u
+// generic, in lists and maps, out of functions and loops
+type Pair<A, B> { first: A, second: B }
+p := Pair { first: [1], second: "s" }
+q := copy(p)
+q.second = "{p.second}{len(p.first)}"
+print! p, q
+fn moved(p: Point, by: int) -> Point {
+    out := copy(p)
+    out.x += by
+    out.name = "{p.name}+{by}"
+    out
+}
+steps := [a]
+for i in 1..4 { push(steps, moved(steps[i - 1], i)) }
+print! steps
+now := a
+for i in 0..1000 { next := copy(now); next.x += 1; next.name = "n{i}"; now = next }
+print! now, a
+origin := $ Point { x: 0, y: 0.0, name: "o", on: true }
+mine := copy(origin)
+mine.x = 4
+print! origin.x, mine.x

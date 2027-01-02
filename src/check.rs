@@ -2325,6 +2325,7 @@ impl Checker<'_> {
             ("ord", [Str]) => Int,
             ("range", [Int, Int]) => list(Int),
             ("copy", [t @ List(_)]) => t.clone(),
+            ("copy", [t @ Rec(i)]) if self.types.records[*i].variants.is_empty() => t.clone(),
             ("assert", [Bool]) | ("assert", [Bool, Str]) => Unit,
             // The back side: raw memory and unsigned arithmetic.
             ("peek8" | "peek16" | "peek32" | "peek64" | "bytes", [Int]) => Int,

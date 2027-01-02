@@ -1,0 +1,5 @@
+type Point { x: int }
+enum Color { Red, Blue(int) }
+print! copy(Color.Blue(1)), copy(5), copy("text")
+p := Point { x: 1 }
+q := p.copy(2)
