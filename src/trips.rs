@@ -135,11 +135,12 @@ impl Trips {
                     // What the code of another library does is not known.
                     ExprKind::Call(n, _) if self.externs.contains(n) => facts.keeps = true,
                     ExprKind::Call(n, args) => {
-                        facts.keeps |= !PLAIN.contains(&n.as_str())
+                        let n = n.strip_prefix(BUILT_IN).unwrap_or(n);
+                        facts.keeps |= !PLAIN.contains(&n)
                             || args.iter().any(|a| matches!(a.ty, Ty::Fn(..)))
                             || n == "push" && can_change(&args[1].ty);
                         let makes = e.ty == Ty::Str || e.ty == Ty::List(Box::new(Ty::Str));
-                        facts.texts |= loud && makes && !matches!(n.as_str(), "get" | "pop");
+                        facts.texts |= loud && makes && !matches!(n, "get" | "pop");
                     }
                     _ => {}
                 }
