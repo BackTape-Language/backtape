@@ -28,7 +28,8 @@ The newest section is the notes of the next release.
   the list had at the start, and what was pushed follows in the order it came, not compared. If the
   rule takes elements away, the first of the sorted ones stay, as many as the list still holds. A rule that also does
   that, or puts the list itself in another order, can lose what it pushes.
-- **Fixed:** `2 ** 3` and `x **= 3` called the program's own function if it had one named `pow`.
+- **Fixed:** `2 ** 3` and `x **= 3` called the program's own function if it had one named `pow`. And
+  `xs[f()] **= 2` called `f` twice, so it could read one element and change another.
 - **Fixed:** arms of a `match` on one line whose value is a name, as in `1 => a  2 => b`. It read `a 2` as a call.
 - **Fixed:** a function that calls itself without end inside an `each` crashed the program without a message. Now it says
   "recursion is too deep", as it does everywhere else.

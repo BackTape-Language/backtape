@@ -1,0 +1,21 @@
+// `x **= n` works out its place once, as `*=` does
+fn next(at: [int]) -> int { at[0] += 1; at[0] - 1 }
+at := [0]
+v := [3, 4, 5]
+v[next(at)] **= 2
+v[next(at)] **= next(at)
+print! v, at
+type P { n: int, f: float }
+ps := [P { n: 2, f: 2.0 }, P { n: 3, f: 9.0 }]
+ps[next(at) - 3].n **= 10
+ps[1].f **= 0.5
+m := {"k": 2}
+m["k"] **= if true { m["k"] = 3; 4 } else { 1 }
+print! ps, m, at
+x := 7
+x **= 0
+y := 1.5
+y **= 2.0
+// in loops, and in functions that several threads run
+fn tower(n: int) -> int { t := 2; for i in 0..n { t **= 2 }; t }
+print! x, y, each i in 0..6 -> tower(i)

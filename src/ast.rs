@@ -55,6 +55,8 @@ pub enum BinOp {
     BitXor,
     Shl,
     Shr,
+    /// Only in `x **= n`; `x ** n` is a call of `pow`.
+    Pow,
     Eq,
     Ne,
     Lt,
