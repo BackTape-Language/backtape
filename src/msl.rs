@@ -159,7 +159,7 @@ impl Gen<'_> {
                 }
                 if self.lang == Lang::Ops { format!("{} {name}", parts.join(" ")) } else { format!("{name}({})", parts.join(", ")) }
             }
-            ExprKind::Call(name, _) if name == "pow" => return self.no("it uses ** or pow: the GPU only has min, max and abs"),
+            ExprKind::Call(name, _) if name.strip_prefix(BUILT_IN).unwrap_or(name) == "pow" => return self.no("it uses ** or pow: the GPU only has min, max and abs"),
             ExprKind::Call(name, _) => return self.no(format!("it calls '{name}': the GPU only has min, max and abs")),
             ExprKind::Float(_) => return self.no("it uses a float: floats here are 64 bits wide and the GPU has 32, so the answers would differ"),
             ExprKind::Match(_, arms, _) if arms.is_empty() => return self.no("its body is a block of statements: the GPU does one expression"),

@@ -1,0 +1,7 @@
+// `**` is the language's own power, also in a program that has a function named `pow`
+fn pow(a: float) -> float { a * 100.0 }
+x := 3
+x **= 2
+print! 2 ** 10, 2.0 ** 0.5, x, pow(2.0), each i in 0..4 -> i ** 2
+fn cube(pow: int) -> int { pow ** 3 }
+print! cube(3)
