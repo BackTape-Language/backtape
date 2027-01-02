@@ -1368,6 +1368,8 @@ fn slices_and_filled_lists_stop_where_they_should() {
         ("n := -1\nprint! [0; n]\n", "p.bt:2: a list cannot have a length of -1"),
         ("n := 0\nprint! [str(n); n - 5]\n", "p.bt:2: a list cannot have a length of -5"),
         ("print! len([0; 9000000000000000000])\n", "out of memory"),
+        // the index is checked before the value is worked out, as for numbers
+        ("rows := [[1]]\nrows[1] += if true { push(rows, [2]); [3] } else { [4] }\n", "p.bt:2: index 1 is out of bounds (length 1)"),
         ("print! [1, 2][1..5]\n", "p.bt:1: slice 1..5 is outside length 2"),
         ("print! \"abc\"[4..]\n", "p.bt:1: slice 4..3 is outside length 3"),
     ] {
