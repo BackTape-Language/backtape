@@ -1137,8 +1137,20 @@ impl Checker<'_> {
         let Ty::List(one) = &target_ty else { return err(&target, "internal: += on a list") };
         let mut names = vec![known("__to", &target_ty)];
         let mut body = Vec::new();
-        if !matches!(target.kind, ExprKind::Var(_)) {
-            body.push(keep("__to", target));
+        // The order is that of `+=` on a number: the place, then the value, and then what is at the place by now.
+        let mut target = target;
+        let mut first = |name: &str, e: &mut Expr| {
+            let mut named = Expr::new(ExprKind::Var(name.into()), e.line, e.col);
+            named.ty = e.ty.clone();
+            body.push(keep(name, std::mem::replace(e, named)));
+        };
+        match &mut target.kind {
+            ExprKind::Index(base, at) => {
+                first("__in", base);
+                first("__at", at);
+            }
+            ExprKind::Field(base, _) => first("__in", base),
+            _ => {}
         }
         // All values are worked out before the first is added, and the length is taken once: `xs += xs` ends.
         let mut adds = Vec::new();
@@ -1160,6 +1172,9 @@ impl Checker<'_> {
                 let iter = Iter::Range(Box::new(new(ExprKind::Int(0))), Box::new(call("len", vec![var("__more")])));
                 adds.push(Stmt::For { place: None, var: "__i".into(), iter, body: vec![push] });
             }
+        }
+        if !matches!(target.kind, ExprKind::Var(_)) {
+            body.push(keep("__to", target));
         }
         self.scopes.push(names.into_iter().collect());
         let result = adds.iter_mut().try_for_each(|s| self.stmt(s));
