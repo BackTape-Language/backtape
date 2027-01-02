@@ -2208,6 +2208,13 @@ impl Checker<'_> {
             ("__chars", [Str]) => list(Str),
             ("__fixed", [Int | Float, Int]) => Str,
             ("__fixed", _) => return fail("only numbers have decimals".into()),
+            ("__hex", [Int]) => Str,
+            ("__hex", _) => return fail("only whole numbers have hexadecimal digits".into()),
+            ("__pad", [Str | Bool, Int, Int]) if matches!(args[2].kind, ExprKind::Int(2)) && !matches!(&args[0].kind, ExprKind::Call(n, _) if n == "__hex" || n == "__fixed") => {
+                return fail("only numbers can have zeros in front".into());
+            }
+            ("__pad", [Int | Float | Str | Bool, Int, Int]) => Str,
+            ("__pad", _) => return Err(Error::new(line, col, format!("{} has no width", self.name_of(&types[0]))).help("put str(...) around it")),
             ("split", [Str, Str]) => list(Str),
             ("lines" | "words", [Str]) => list(Str),
             ("join", [List(a), Str]) if **a == Str => Str,

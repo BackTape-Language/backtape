@@ -14,6 +14,8 @@ The newest section is the notes of the next release.
   - Closures may leave out types that are already known: `sort(xs, fn(a, b) { a > b })`.
   - `each x in xs -> { ... }` takes several statements; the last one is the value. `{"a": x}` is still a map.
   - `pair.0` and `pair.1` give one of several values: `divmod(17, 5).1`, `for p in pairs { print! p.0 }`.
+  - Columns: `{n:8}` makes a value at least 8 characters wide, numbers to the right and text to the left. `{x:8.2}` has
+    decimals too, `{n:04}` zeros in front, and `{n:x}` and `{n:04x}` are hexadecimal.
   - `print! match x { ... }` works without brackets, as `print! if ...` does.
   - New functions: `reverse`, `replace`, `starts_with`, `ends_with` and `exists!`. `input! "Name? "` asks first. A
     program that has its own function with one of these names keeps using it.

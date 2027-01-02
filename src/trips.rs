@@ -16,7 +16,7 @@ const PLAIN: &[&str] = &[
     "push", "random!", "range", "read!", "remove", "repeat", "replace", "reverse", "round", "show!", "sin", "sleep!",
     "slice", "sort", "split", "sqrt", "starts_with", "str", "sum", "tan", "trim", "udiv", "ule", "ult", "umulh", "upper",
     "urem", "ushr", "values", "wadd", "words", "write!", "wmul", "wsub", "__chars", "__f_chunk!", "__f_line!", "__f_more!",
-    "__filled", "__fixed", "__keys", "__slice", "__text_arm",
+    "__filled", "__fixed", "__hex", "__keys", "__pad", "__slice", "__text_arm",
 ];
 
 /// Whether a copy of such a value could be told from the value.

@@ -1,0 +1,15 @@
+// A width, decimals, zeros in front and hexadecimal in `{...}`.
+for name, n in { "Hiss": 3, "Hum": 1200, "a much longer name": -45 } {
+    print! "{name:10}|{n:6}|{n:06}|{float(n) / 7.0:9.3}|{n > 0:6}|"
+}
+print! "{"héé":5}|{"":3}|{"12345":5}|{"123456":5}|"
+print! "{7:03} {-7:04} {255:x} {255:04x} {255:6x}| {-1:x} {0:x} {0xdead_beef:x}"
+print! "{1.0 / 0.0:06} {-1.0 / 0.0:06} {0.0 / 0.0:5}| {-2.5:08.2} {2.5:.0} {3:6.1}| {0.1:12.10}|"
+print! "{9223372036854775807:22}|{-9223372036854775807 - 1:x}|{1.5:1}|{ 5 : 4 }|"
+xs := each i in 0..3 -> "{i:2}|"
+print! xs, "{str([1, 2]):8}|"
+// decimals alone may be any way to write a number
+print! "{1.25:.02} {1.25:.0x2} {2.5: . 1}"
+// half a character at the start is one, as it is in `for c in s`
+half := chr(128)
+print! len("{half:1}"), len("{half:3}"), len("{"{half}{half}b":3}")

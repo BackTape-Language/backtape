@@ -1,0 +1,36 @@
+formats.bt:2:10: error: this is not a way to show a value
+  print! "{n:}"
+           ^
+  help: a width {n:8}, decimals {x:.2}, both {x:8.2}, zeros in front {n:04}, hexadecimal {n:x}
+formats.bt:3:10: error: this is not a way to show a value
+  print! "{n:abc}"
+           ^
+  help: a width {n:8}, decimals {x:.2}, both {x:8.2}, zeros in front {n:04}, hexadecimal {n:x}
+formats.bt:4:10: error: this is not a way to show a value
+  print! "{n:>8}"
+           ^
+  help: a width {n:8}, decimals {x:.2}, both {x:8.2}, zeros in front {n:04}, hexadecimal {n:x}
+formats.bt:5:10: error: this is not a way to show a value
+  print! "{n:.x}"
+           ^
+  help: a width {n:8}, decimals {x:.2}, both {x:8.2}, zeros in front {n:04}, hexadecimal {n:x}
+formats.bt:6:10: error: this is not a way to show a value
+  print! "{n:.2x}"
+           ^
+  help: a width {n:8}, decimals {x:.2}, both {x:8.2}, zeros in front {n:04}, hexadecimal {n:x}
+formats.bt:7:10: error: this is not a way to show a value
+  print! "{n:.31}"
+           ^
+  help: at most 30 decimals
+formats.bt:8:10: error: this is not a way to show a value
+  print! "{n:0}"
+           ^
+  help: a width is 1 to 1000
+formats.bt:9:10: error: this is not a way to show a value
+  print! "{n:1001}"
+           ^
+  help: a width is 1 to 1000
+formats.bt:10:32: error: number too large
+  print! "{n:99999999999999999999}"
+                                 ^
+9 mistakes
