@@ -180,6 +180,9 @@ impl Lexer {
             }
             self.bump();
         }
+        if part && s.len() > 1 && s.starts_with('0') {
+            return Err(self.err("a part has no zeros in front").help("the first part is .0, the second .1"));
+        }
         if float {
             s.parse().map(Tok::Float).map_err(|_| self.err("bad number"))
         } else {
