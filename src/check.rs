@@ -1132,7 +1132,10 @@ impl Checker<'_> {
         let known = |name: &str, ty: &Ty| Var { name: name.into(), ty: ty.clone(), constant: false, shared: false, at: (0, 0) };
         // A variable is named itself, so that the rules for `push` see which one it is.
         let to = if let ExprKind::Var(name) = &target.kind { var(name) } else { var("__to") };
-        let mut names = vec![known("__to", &target.ty)];
+        // The types are those of the target: a value that always leaves, as `return` does, has none of its own.
+        let target_ty = target.ty.clone();
+        let Ty::List(one) = &target_ty else { return err(&target, "internal: += on a list") };
+        let mut names = vec![known("__to", &target_ty)];
         let mut body = Vec::new();
         if !matches!(target.kind, ExprKind::Var(_)) {
             body.push(keep("__to", target));
@@ -1145,12 +1148,12 @@ impl Checker<'_> {
                 for (i, item) in items.into_iter().enumerate() {
                     let name = format!("__more{i}");
                     adds.push(Stmt::Expr(call("push", vec![to.clone(), var(&name)])));
-                    names.push(known(&name, &item.ty));
+                    names.push(known(&name, one));
                     body.push(keep(&name, item));
                 }
             }
             _ => {
-                names.push(known("__more", &more.ty));
+                names.push(known("__more", &target_ty));
                 body.push(keep("__more", more));
                 let item = new(ExprKind::Index(Box::new(var("__more")), Box::new(var("__i"))));
                 let push = Stmt::Expr(call("push", vec![to, item]));
