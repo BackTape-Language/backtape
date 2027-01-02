@@ -1212,9 +1212,11 @@ impl Checker<'_> {
         {
             return err(target, "text cannot be changed in place");
         }
+        // The list in a part can grow: the part stays the same list.
         if let ExprKind::Field(base, _) = &target.kind
             && let Ty::Rec(i) = base.ty
             && self.types.records[i].is_tuple()
+            && !(add && matches!(ty, Ty::List(_)))
         {
             return Err(Error::new(target.line, target.col, format!("one part of {} cannot be changed", self.types.records[i].name)).help("make new ones, as in p = (1, p.1)"));
         }
