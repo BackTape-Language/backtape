@@ -20,6 +20,8 @@ The README says how to install a beta. Installing the stable release again takes
     else => print! "what?" }                        // match on text
   xs := [3, 1, 2]
   sort(xs, fn(a, b) { a > b })                      // largest first; no types needed
+  pair := ("Ada", 36)
+  print! pair.0                                     // one of several values, counted from 0
   sizes := each x in xs -> {                        // several statements; the last one is the value
     half := x / 2
     if half > 9 { 9 } else { half }

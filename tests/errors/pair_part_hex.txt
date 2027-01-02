@@ -1,0 +1,4 @@
+pair_part_hex.bt:2:11: error: expected end of line, found 'x1'
+  print! p.0x1
+            ^^
+  help: write one statement on each line, or separate them with ';'

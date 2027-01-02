@@ -151,7 +151,10 @@ impl Lexer {
     fn number(&mut self) -> Result<Tok, Error> {
         let start = self.pos;
         let mut s = String::new();
-        if self.peek() == Some('0') && matches!(self.peek_at(1), Some('x' | 'b')) {
+        // `p.0.1` is part 1 of part 0, not 0.1. `0..2.5` has two dots, and the 2 of "{x:.2}" counts decimals.
+        let before = |end: usize| self.chars[..end].iter().rev().find(|c| !matches!(c, ' ' | '\t'));
+        let part = start > 1 && self.chars[start - 1] == '.' && !matches!(before(start - 1), Some('.' | ':'));
+        if !part && self.peek() == Some('0') && matches!(self.peek_at(1), Some('x' | 'b')) {
             self.bump();
             let radix = if self.bump() == Some('x') { 16 } else { 2 };
             while let Some(c) = self.peek().filter(|c| c.is_ascii_alphanumeric() || *c == '_') {
@@ -164,7 +167,7 @@ impl Lexer {
             return Ok(Tok::Int(v as i64));
         }
         let mut float = false;
-        while let Some(c) = self.peek() {
+        while let Some(c) = self.peek().filter(|c| !part || c.is_ascii_digit()) {
             let exp_sign = matches!(c, '+' | '-') && s.ends_with(['e', 'E']);
             if c.is_ascii_digit() || exp_sign {
                 s.push(c);
@@ -177,6 +180,9 @@ impl Lexer {
                 break;
             }
             self.bump();
+        }
+        if part && s.len() > 1 && s.starts_with('0') {
+            return Err(self.err("a part has no zeros in front").help("the first part is .0, the second .1"));
         }
         if float {
             s.parse().map(Tok::Float).map_err(|_| self.err("bad number"))

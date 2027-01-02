@@ -1,0 +1,4 @@
+pair_part_zero.bt:2:12: error: a part has no zeros in front
+  print! p.01
+             ^
+  help: the first part is .0, the second .1
