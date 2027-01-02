@@ -151,8 +151,9 @@ impl Lexer {
     fn number(&mut self) -> Result<Tok, Error> {
         let start = self.pos;
         let mut s = String::new();
-        // `p.0.1` is part 1 of part 0, not 0.1. `0..2.5` has two dots.
-        let part = start > 1 && self.chars[start - 1] == '.' && self.chars[start - 2] != '.';
+        // `p.0.1` is part 1 of part 0, not 0.1. `0..2.5` has two dots, and the 2 of "{x:.2}" counts decimals.
+        let before = |end: usize| self.chars[..end].iter().rev().find(|c| !matches!(c, ' ' | '\t'));
+        let part = start > 1 && self.chars[start - 1] == '.' && !matches!(before(start - 1), Some('.' | ':'));
         if !part && self.peek() == Some('0') && matches!(self.peek_at(1), Some('x' | 'b')) {
             self.bump();
             let radix = if self.bump() == Some('x') { 16 } else { 2 };
