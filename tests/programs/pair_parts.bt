@@ -28,5 +28,9 @@ match m {
 }
 p = (p.0 + 1, p.1 + "!")
 print! p
+// a part that is a function, and decimals in text, which are no parts
+fs := (fn(x: int) -> int { x + 1 }, [fn(x: int) -> int { x * 2 }])
+print! fs.0(2), fs.1[0](5), (fn() -> (int, int) { (8, 9) }, 0).0().1
+print! "{1.25:.02} {p.0:.1} {2.5: .1}"
 fn first<T, U>(x: (T, U)) -> T { x.0 }
 print! first(("x", 1)), first((2.5, 1))
