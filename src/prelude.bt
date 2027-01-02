@@ -1209,7 +1209,7 @@ fn __pad_str(s: int, width: int, fill: int) -> int {
     n := peek64(s + 8)
     i := 0
     while i < n {
-        if peek8(s + 16 + i) & 192 != 128 { width -= 1 }
+        if i == 0 or peek8(s + 16 + i) & 192 != 128 { width -= 1 }
         i += 1
     }
     if width <= 0 { return s }
