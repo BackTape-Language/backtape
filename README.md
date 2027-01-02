@@ -826,15 +826,23 @@ speed_free(loud);
 | `str` | `const char *` in, `char *` out, both UTF-8 ending in a zero |
 | `[int]`, `[float]` taken | a pointer and a length; written in place unless the header says `const` |
 | `[int]`, `[float]` given | a pointer, with the length stored through the last argument |
+| `str?`, `[int]?`, `[float]?` given | the same, or `NULL` when there is none |
+| `int?`, `float?`, `bool?` given | `bool`: whether there is one, with the value stored through the last argument |
+
+```c
+int64_t at = 80;                            /* export fn place(xs: [int], x: int) -> int? */
+if (place(xs, 3, 5, &at)) printf("found at %lld\n", (long long)at);    /* no 5: at is still 80 */
+```
 
 - A returned `str` or array is the caller's: free it with `NAME_free`.
 - A call that fails returns 0 or `NULL`. `NAME_error()` then tells the thread that made it why,
-  until that thread calls again. `exit! 3` is the error `exit 3`; the host is never ended.
+  until that thread calls again. It gives `NULL` when nothing failed and there was just no value.
+  `exit! 3` is the error `exit 3`; the host is never ended.
 - One call runs at a time; other threads wait. `each` and `gpu each` run on the calling thread.
 - An exported name cannot be one the C library uses (`free`, `write`, `exit`, ...).
 - A library only defines things: top-level code other than `$` constants is refused.
   `$ bytes(n)` is memory that lasts between calls.
-- Records, enums, `T?`, tuples, maps, closures and other lists cannot cross.
+- Records, enums, tuples, maps, closures and other lists cannot cross, and `T?` only as a result.
 - On Windows a `NAME.def` comes too, for Microsoft's linker: `lib /def:NAME.def /machine:x64` (or `arm64`).
 
 **Decompiling.** A library does not carry its source. `bt decompile libspeed.dylib` translates the

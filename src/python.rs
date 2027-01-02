@@ -69,7 +69,7 @@ fn nested(t: &Ty) -> bool {
 }
 
 /// The type inside an optional one, `T` of `T?`, if it is one.
-fn inner<'a>(t: &Ty, checked: &'a Checked) -> Option<&'a Ty> {
+pub fn inner<'a>(t: &Ty, checked: &'a Checked) -> Option<&'a Ty> {
     match t {
         Ty::Rec(i) if checked.records[*i].is_optional() => checked.records[*i].variants.get(1).and_then(|v| v.1.first()),
         _ => None,

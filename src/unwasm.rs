@@ -507,7 +507,7 @@ fn stubs(out: &mut String, m: &Module, library: &Library) {
     out.push_str("\n// What the call that escaped would have reported.\nfn lifted_escaped!(area: int) {\n    if peek64(area - 32) == 2 {\n        exit! peek64(area - 24)\n    }\n    assert(false, lifted_text(peek64(area - 24)))\n}\n");
     for f in offered {
         let params: Vec<String> = f.params.chars().enumerate().map(|(i, c)| format!("p{i}: {}", bt_type(c))).collect();
-        let arrow = if f.ret == 'v' { String::new() } else { format!(" -> {}", bt_type(f.ret)) };
+        let arrow = if f.ret == 'v' { String::new() } else { format!(" -> {}{}", bt_type(f.ret), if f.optional { "?" } else { "" }) };
         let _ = writeln!(out, "\nexport fn {}!({}){arrow} {{\n    lifted_ready()", f.symbol, params.join(", "));
         let mut words = vec!["mem".to_string()];
         for (i, c) in f.params.chars().enumerate() {
@@ -531,10 +531,16 @@ fn stubs(out: &mut String, m: &Module, library: &Library) {
                 let _ = writeln!(out, "    if len(p{i}) < 0 {{\n        p{i}[0] = p{i}[0]\n    }}");
             }
         }
-        if matches!(f.ret, 'I' | 'F') {
+        if f.has_out() {
             words.push("lifted_state + 8".into());
         }
         let call = format!("lifted_f{}!({})", f.at, words.join(", "));
+        let (before, call) = f.or_none(call);
+        out.push_str(&before);
+        if let Some(value) = f.through() {
+            let _ = writeln!(out, "    {value}\n}}");
+            continue;
+        }
         let _ = match f.ret {
             'v' => writeln!(out, "    {call}"),
             'i' => writeln!(out, "    {call}"),

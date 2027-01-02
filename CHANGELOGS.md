@@ -16,6 +16,8 @@ The newest section is the notes of the next release.
   - `xs += [1, 2]` adds several values to the end of a list, as `push` does for one.
   - `min` and `max` work on text too, in the order of `<`: `max("pear", "apple")`, `min(names)`.
   - `copy` works on records too: `b := copy(a)`. Like a copy of a list it goes one level deep.
+  - A function in a C library (`bt build --lib`) can give `T?`: `NULL` when there is no text or list, and for `int?`, `float?`
+    and `bool?` true or false, with the value stored through a pointer.
   - `pair.0` and `pair.1` give one of several values: `divmod(17, 5).1`, `for p in pairs { print! p.0 }`.
   - Columns: `{n:8}` makes a value at least 8 characters wide, numbers to the right and text to the left. `{x:8.2}` has
     decimals too, `{n:04}` zeros in front, and `{n:x}` and `{n:04x}` are hexadecimal.

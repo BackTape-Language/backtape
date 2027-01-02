@@ -57,9 +57,39 @@ pub struct Function {
     pub symbol: String,
     pub at: u64,
     pub ret: char,
+    /// The result may be none.
+    pub optional: bool,
     pub params: String,
     /// Bit `i`: array parameter `i` is written.
     pub writes: u32,
+}
+
+impl Function {
+    /// The value C finds through the last pointer when a number or a bool may be none, read from
+    /// where a translation points it.
+    pub fn through(&self) -> Option<&'static str> {
+        match self.ret {
+            'i' if self.optional => Some("peek64(lifted_state + 8)"),
+            'f' if self.optional => Some("frombits(peek64(lifted_state + 8))"),
+            'b' if self.optional => Some("peek8(lifted_state + 8) != 0"),
+            _ => None,
+        }
+    }
+
+    /// The last C value is a pointer to where part of the result goes.
+    pub fn has_out(&self) -> bool {
+        self.through().is_some() || matches!(self.ret, 'I' | 'F')
+    }
+
+    /// For a translation: what to write before the result is used, and what the result then is.
+    /// `given` is what C would get.
+    pub fn or_none(&self, given: String) -> (String, String) {
+        if !self.optional {
+            return (String::new(), given);
+        }
+        let none = if self.through().is_some() { "(found & 255) == 0" } else { "found == 0" };
+        (format!("    found := {given}\n    if {none} {{\n        return none\n    }}\n"), "found".into())
+    }
 }
 
 /// The table `bt build --lib` leaves in a library, with addresses from where `code` starts.
@@ -75,11 +105,13 @@ pub fn library(file: &[u8], code: u64) -> Option<Library> {
         let mut words = line.split(' ');
         let symbol = words.next()?.to_string();
         let at = code.checked_add(words.next()?.parse().ok()?)?;
-        let ret = words.next()?.chars().next().filter(|c| "vifbsIF".contains(*c))?;
+        let gives = words.next()?;
+        let optional = gives.starts_with('?');
+        let ret = gives.trim_start_matches('?').chars().next().filter(|c| "vifbsIF".contains(*c))?;
         let params = words.next()?.trim_matches('-').to_string();
         let writes = words.next()?.parse().ok()?;
         let good = identifier(&symbol) && params.len() <= 32 && params.chars().all(|c| "ifbsIF".contains(c));
-        good.then_some(Function { symbol, at, ret, params, writes })
+        good.then_some(Function { symbol, at, ret, optional, params, writes })
     };
     let functions: Vec<Function> = lines.map(function).collect::<Option<_>>()?;
     (identifier(&name) && functions.len() > 2).then_some(Library { name, functions })

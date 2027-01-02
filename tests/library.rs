@@ -96,7 +96,7 @@ fn a_library_can_be_called() {
     let bytes = std::fs::read(dir.join(LIBRARY)).unwrap();
     assert!(!bytes.windows(14).any(|w| w == b"SECRET-COMMENT"), "the source is not inside");
     let header = std::fs::read_to_string(dir.join("demo.h")).unwrap();
-    for line in ["int64_t add(int64_t a, int64_t b);", "double half(double x);", "int64_t total(const int64_t *xs, int64_t xs_len);", "void double_all(int64_t *xs, int64_t xs_len);", "int64_t *squares(int64_t n, int64_t *out_len);"] {
+    for line in ["int64_t add(int64_t a, int64_t b);", "double half(double x);", "int64_t total(const int64_t *xs, int64_t xs_len);", "void double_all(int64_t *xs, int64_t xs_len);", "int64_t *squares(int64_t n, int64_t *out_len);", "bool place(const int64_t *xs, int64_t xs_len, int64_t x, int64_t *out);", "bool root(double x, double *out);", "bool positive(int64_t x, bool *out);", "char *nick(const char *s);", "double *steps(int64_t n, int64_t *out_len);"] {
         assert!(header.contains(line), "{line} in\n{header}");
     }
     call(&dir);
@@ -141,6 +141,8 @@ fn library_mistakes_are_explained() {
         ("fn f() -> int { 1 }\n", "no 'export fn'"),
         ("export fn f(xs: [str]) { }\n", "cannot take [str]"),
         ("export fn f() -> {str: int} { m: {str: int} := {}\nm }\n", "cannot give"),
+        ("export fn f(x: int?) { }\n", "cannot take int? from C"),
+        ("export fn f() -> [str]? { none }\n", "cannot give [str]? to C"),
         ("export fn f() -> int { 1 }\nprint! 2\n", "a library only defines things"),
         ("export fn demo_error() -> int { 1 }\n", "'demo_error' is taken"),
         ("export fn int() -> int { 1 }\n", "int"),
@@ -184,5 +186,18 @@ fn a_library_named_with_its_prefix_does_not_get_it_twice() {
         .status()
         .unwrap();
     assert!(status.success() && dir.join("libdemo.so").exists() && dir.join("demo.h").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// C has no second parameter of the same name, so the ones the header adds step aside.
+#[test]
+fn a_header_gives_every_value_its_own_name() {
+    let dir = scratch("names");
+    std::fs::write(dir.join("demo.bt"), "export fn f(out: int, out_len: int) -> [int] { [out, out_len] }\nexport fn g(out: int) -> int? { out }\nexport fn h(xs: [int], xs_len: int) -> int { xs_len + len(xs) }\nexport fn k(p1: int, double: int) -> int { p1 + double }\n").unwrap();
+    ok(run(&dir, BT, &["build", "demo.bt", "--lib"]));
+    let header = std::fs::read_to_string(dir.join("demo.h")).unwrap();
+    for line in ["int64_t *f(int64_t out, int64_t out_len, int64_t *out_len_);", "bool g(int64_t out, int64_t *out_);", "int64_t h(const int64_t *xs, int64_t xs_len_, int64_t xs_len);", "int64_t k(int64_t p1, int64_t p1_);"] {
+        assert!(header.contains(line), "{line} in\n{header}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
