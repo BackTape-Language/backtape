@@ -82,6 +82,10 @@ pub enum StrPart {
     Expr(Box<Expr>),
 }
 
+/// Goes before the name in a call that the compiler writes itself, as `push` for `xs += ys`. It always means the
+/// built-in function, also in a program that has its own with that name. No program can write this one.
+pub const BUILT_IN: &str = "built-in ";
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),

@@ -1127,7 +1127,7 @@ impl Checker<'_> {
         let (line, col) = (target.line, target.col);
         let new = |kind| Expr::new(kind, line, col);
         let var = |name: &str| new(ExprKind::Var(name.into()));
-        let call = |name: &str, args| new(ExprKind::Call(name.into(), args));
+        let call = |name: &str, args| new(ExprKind::Call(format!("{BUILT_IN}{name}"), args));
         let keep = |name: &str, value| Stmt::Let { name: name.into(), ann: None, value, line, col };
         let known = |name: &str, ty: &Ty| Var { name: name.into(), ty: ty.clone(), constant: false, shared: false, at: (0, 0) };
         // A variable is named itself, so that the rules for `push` see which one it is.
@@ -2140,6 +2140,8 @@ impl Checker<'_> {
     }
 
     fn call(&mut self, name: &str, args: &mut [Expr], want: Option<&Ty>, line: u32, col: u32) -> R<Ty> {
+        let own = name.strip_prefix(BUILT_IN);
+        let name = own.unwrap_or(name);
         let fail = |msg: String| Err::<Ty, _>(Error::new(line, col, msg));
         let opener = std::mem::take(&mut self.in_opener);
         let opens = matches!(name, "open!" | "create!" | "append!");
@@ -2149,7 +2151,7 @@ impl Checker<'_> {
         if matches!(name, "lines!" | "chunks!") {
             return fail(format!("'{name}' only works in a for loop: for x in {name}(f) {{ ... }}"));
         }
-        let visible = self.visible(name);
+        let visible = own.is_none() && self.visible(name);
         let user = self.sigs.get(name).filter(|_| visible).map(|s| (s.params.clone(), s.ret.clone()));
         let external = self.externs.iter().find(|x| visible && x.name == name);
         // Not stopping here, so the arguments are checked too and their mistakes are reported with it.
