@@ -838,7 +838,7 @@ impl Parser {
                 }
                 // x **= n is x = x ** n
                 let n = self.expr()?;
-                let value = Expr::new(ExprKind::Call("pow".into(), vec![e.clone(), n]), e.line, e.col);
+                let value = Expr::new(ExprKind::Call(format!("{BUILT_IN}pow"), vec![e.clone(), n]), e.line, e.col);
                 return Ok(Stmt::Assign { target: e, op: None, value, line });
             }
             Tok::Punct("/=") => Some(BinOp::Div),
@@ -1018,7 +1018,7 @@ impl Parser {
         self.bump();
         self.skip_newlines();
         let exp = self.unary()?;
-        Ok(Expr::new(ExprKind::Call("pow".into(), vec![base, exp]), line, col))
+        Ok(Expr::new(ExprKind::Call(format!("{BUILT_IN}pow"), vec![base, exp]), line, col))
     }
 
     fn postfix(&mut self) -> R<Expr> {
