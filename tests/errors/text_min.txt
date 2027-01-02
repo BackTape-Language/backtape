@@ -1,0 +1,10 @@
+text_min.bt:1:8: error: 'min' does not work with (str, int)
+  print! min("a", 1)
+         ^^^
+text_min.bt:2:8: error: 'max' does not work with ([bool])
+  print! max([true])
+         ^^^
+text_min.bt:4:20: error: 'min' does not work with (bool, bool)
+  print! len(empty), min(true, false)
+                     ^^^
+3 mistakes

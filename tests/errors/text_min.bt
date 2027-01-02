@@ -1,0 +1,4 @@
+print! min("a", 1)
+print! max([true])
+empty: [str] := []
+print! len(empty), min(true, false)

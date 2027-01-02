@@ -697,6 +697,8 @@ fn __min_int(list: int, place: int) -> int { __pick(list, 0, false, place) }
 fn __max_int(list: int, place: int) -> int { __pick(list, 0, true, place) }
 fn __min_float(list: int, place: int) -> int { __pick(list, 1, false, place) }
 fn __max_float(list: int, place: int) -> int { __pick(list, 1, true, place) }
+fn __min_str(list: int, place: int) -> int { __pick(list, 2, false, place) }
+fn __max_str(list: int, place: int) -> int { __pick(list, 2, true, place) }
 
 // Heapsort: in place, no worst case, no extra memory.
 fn __sink(data: int, start: int, n: int, kind: int) {
