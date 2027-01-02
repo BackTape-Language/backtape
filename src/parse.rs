@@ -1174,7 +1174,12 @@ impl Parser {
                             let mut e = sub.expr()?;
                             if sub.is(":") {
                                 let from = (sub.here().1 - c) as usize + 1;
-                                e = Self::shown(e, code.chars().skip(from).collect::<String>().trim())?;
+                                let how = match (sub.peek_at(1), sub.peek_at(2), sub.peek_at(3)) {
+                                    // Decimals alone may be any way to write a number, as in {x:.0x2}.
+                                    (Tok::Punct("."), Tok::Int(n), Tok::Newline | Tok::Eof) => format!(".{n}"),
+                                    _ => code.chars().skip(from).collect::<String>(),
+                                };
+                                e = Self::shown(e, how.trim())?;
                                 sub.pos = sub.toks.len() - 1;
                             }
                             if !matches!(sub.peek(), Tok::Newline | Tok::Eof) {
