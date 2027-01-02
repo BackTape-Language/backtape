@@ -10,3 +10,6 @@ xs := each i in 0..3 -> "{i:2}|"
 print! xs, "{str([1, 2]):8}|"
 // decimals alone may be any way to write a number
 print! "{1.25:.02} {1.25:.0x2} {2.5: . 1}"
+// half a character at the start is one, as it is in `for c in s`
+half := chr(128)
+print! len("{half:1}"), len("{half:3}"), len("{"{half}{half}b":3}")

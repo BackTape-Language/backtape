@@ -356,7 +356,7 @@ sort(big, fn(a: int, b: int) -> bool { a > b })
 for c in "héllo" { show! c }
 print! " {area(Shape.Circle(1.0)):.2}"   // 3.14
 
-// columns: at least 8 characters wide, numbers to the right, text to the left; zeros in front; hexadecimal
+// columns: `:8` is at least 8 characters wide, numbers to the right, text to the left; zeros in front; hexadecimal
 print! "{"Hiss":8}{3.14159:8.2}{42:6}"   // Hiss        3.14    42
 print! "{7:03} {255:x} {255:04x}"        // 007 ff 00ff
 ```
