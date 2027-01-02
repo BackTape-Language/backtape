@@ -2646,7 +2646,7 @@ pub fn expr_unshareable(e: &Expr, user: &HashSet<String>, bad: &HashSet<String>)
             ExprKind::Lambda { .. } | ExprKind::Invoke(..) | ExprKind::Method { .. } => found = true,
             ExprKind::Binary(BinOp::Add, ..) if x.ty.is_heap() => found = true,
             ExprKind::Call(n, _) if user.contains(n) => found |= bad.contains(n),
-            ExprKind::Call(n, _) if !SHAREABLE.contains(&n.as_str()) => found = true,
+            ExprKind::Call(n, _) if !SHAREABLE.contains(&n.strip_prefix(BUILT_IN).unwrap_or(n)) => found = true,
             _ => {}
         },
         &mut |s| writes |= writes_memory(s),
@@ -2696,6 +2696,17 @@ fn unshareable(prog: &Program) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A function with `**` in it may run on several threads, also next to a `pow` of the program's own that may not.
+    #[test]
+    fn a_power_can_run_on_all_cores() {
+        let text = "fn a(x: int) -> int { x ** 3 }\nfn b(x: int) -> int { x **= 3; x }\nfn pow(x: int) -> int { xs := [x]; xs[0] }\nfn c(x: int) -> int { pow(x) }\n";
+        let mut prog = Program::default();
+        crate::parse::parse(text, &mut prog, false, &[]).unwrap();
+        let mut bad: Vec<String> = unshareable(&prog).into_iter().collect();
+        bad.sort();
+        assert_eq!(bad, ["c", "pow"]);
+    }
 
     #[test]
     fn near_names_are_suggested_and_far_ones_are_not() {
