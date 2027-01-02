@@ -1037,7 +1037,7 @@ impl Checker<'_> {
                 if let Some(op) = op {
                     let ok = match op {
                         BinOp::Add => matches!(ty, Ty::Int | Ty::Float | Ty::Str),
-                        BinOp::Sub | BinOp::Mul | BinOp::Div => matches!(ty, Ty::Int | Ty::Float),
+                        BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow => matches!(ty, Ty::Int | Ty::Float),
                         _ => ty == Ty::Int,
                     };
                     if !ok {
