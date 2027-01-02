@@ -7,15 +7,27 @@ use crate::check::Checked;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-/// Words that cannot name a function in C or C++.
+/// Words no exported function may have as its name.
 const C_WORDS: &[&str] = &[
     "auto", "bool", "break", "case", "catch", "char", "class", "const", "continue", "default", "delete", "do", "double",
     "else", "enum", "extern", "false", "float", "for", "goto", "if", "inline", "int", "long", "namespace", "new",
     "operator", "private", "protected", "public", "register", "restrict", "return", "short", "signed", "sizeof",
     "static", "struct", "switch", "template", "this", "throw", "true", "try", "typedef", "union", "unsigned",
     "virtual", "void", "volatile", "while",
+    "_Alignas", "_Alignof", "_Atomic", "_Bool", "_Complex", "_Generic", "_Imaginary", "_Noreturn", "_Static_assert",
+    "_Thread_local",
     // Not a word of the language, but the headers use it: a parameter of that name would hide the type.
     "int64_t",
+];
+
+/// More words, of C++ or of newer C only. A function may have them, as older C can call it, but the
+/// header does not use them for parameters.
+const NEWER_WORDS: &[&str] = &[
+    "alignas", "alignof", "and", "and_eq", "asm", "bitand", "bitor", "char16_t", "char32_t", "char8_t", "co_await",
+    "co_return", "co_yield", "compl", "concept", "const_cast", "consteval", "constexpr", "constinit", "decltype",
+    "dynamic_cast", "explicit", "export", "friend", "mutable", "noexcept", "not", "not_eq", "nullptr", "or", "or_eq",
+    "reinterpret_cast", "requires", "static_assert", "static_cast", "thread_local", "typeid", "typename", "typeof",
+    "typeof_unqual", "using", "wchar_t", "xor", "xor_eq",
 ];
 
 /// Functions that `<stdlib.h>`, `<stdio.h>`, `<string.h>` and `<math.h>` declare.
@@ -135,9 +147,9 @@ fn identifier(s: &str) -> bool {
     !s.starts_with(|c: char| c.is_ascii_digit()) && !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// A library's name is part of two C names and of its file.
+/// A library's name is part of two C names and of its file, so a word of C is fine: `double_error`.
 pub fn check_name(name: &str) -> Result<(), String> {
-    if identifier(name) && !C_WORDS.contains(&name) {
+    if identifier(name) {
         return Ok(());
     }
     Err(format!("'{name}' cannot name a library: use letters, digits and '_', or give another name with -o"))
@@ -196,7 +208,8 @@ pub fn exports(name: &str, prog: &Program, checked: &Checked, alloc: bool) -> Re
             params: f.params.iter().map(|p| p.0.clone()).zip(sig.params.iter().cloned()).collect(),
             ret: ret.clone(),
             optional: inner.is_some(),
-            writes: crate::python::written_params(prog, &f.name),
+            // One with more than `MOST` is refused below.
+            writes: crate::python::written_params(prog, &f.name).iter().filter(|i| **i < MOST).fold(0, |bits, i| bits | 1 << i),
         };
         if sig.params.iter().map(words).sum::<usize>() + usize::from(export.has_out()) > MOST {
             return fail(format!("'{}' takes too many values for C", f.name));
@@ -329,7 +342,7 @@ pub fn header(name: &str, exports: &[Export], alloc: bool) -> String {
     }
     for e in exports {
         let mut values = Vec::new();
-        let plain = |p: &String| identifier(p) && !C_WORDS.contains(&p.as_str());
+        let plain = |p: &String| identifier(p) && !C_WORDS.contains(&p.as_str()) && !NEWER_WORDS.contains(&p.as_str());
         let mut names: HashSet<String> = e.params.iter().map(|p| p.0.clone()).filter(plain).collect();
         // A name of the header's own, which no parameter has.
         let mut own = |mut name: String| {

@@ -201,3 +201,29 @@ fn a_header_gives_every_value_its_own_name() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_word_of_c_or_cpp_is_no_name_in_the_header() {
+    let dir = scratch("words");
+    std::fs::write(dir.join("int64_t.bt"), "export fn f(_Bool: int, typename: int) -> int? { _Bool + typename }\nexport fn xor(a: int, b: int) -> int { a ^ b }\n").unwrap();
+    ok(run(&dir, BT, &["build", "int64_t.bt", "--lib"]));
+    let header = std::fs::read_to_string(dir.join("int64_t.h")).unwrap();
+    for line in ["bool f(int64_t p0, int64_t p1, int64_t *out);", "const char *int64_t_error(void);", "int64_t xor(int64_t a, int64_t b);"] {
+        assert!(header.contains(line), "{line} in\n{header}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Parameters 1 and 33 of a function are told apart when looking for what it writes.
+#[test]
+fn only_the_array_that_is_written_loses_its_const() {
+    let dir = scratch("many");
+    let params: String = (1..32).map(|i| format!("p{i}: int, ")).collect();
+    let zeros = "0, ".repeat(31);
+    std::fs::write(dir.join("many.bt"), format!("fn inner(a: [int], {params}b: [int]) {{ a[0] = b[0] }}\nexport fn outer(a: [int], b: [int]) {{ inner(a, {zeros}b) }}\n")).unwrap();
+    ok(run(&dir, BT, &["build", "many.bt", "--lib"]));
+    let header = std::fs::read_to_string(dir.join("many.h")).unwrap();
+    let line = "void outer(int64_t *a, int64_t a_len, const int64_t *b, int64_t b_len);";
+    assert!(header.contains(line), "{line} in\n{header}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
